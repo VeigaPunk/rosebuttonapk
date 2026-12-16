@@ -486,3 +486,16 @@ no su); `bridge_command` is the bridge command string for bridge/rumble actions;
 - Emulator: on andypip vanilla ROM, install APK, launch, verify activity resumed, WebView loads
   rosebutton/xxt/bridge tabs, loopback API `/health`/`/state`/`/frame`/`/command` respond, profile
   resolution works, screenshots saved under `/fast/scratch/rosebuttonapk/evidence/`.
+
+## 4. Transport topology (andypip vanilla ROM)
+
+The andypip vanilla guest has no USB passthrough and no Bluetooth stack, so the live DualSense
+path on the emulator is: host `tools/dualsense-bridge` reads the host DualSense hidraw (or
+`--fixture` replay) and the APK consumes frames/commands over loopback HTTP — either the host
+pushes into the APK server via `adb forward tcp:5190 tcp:5190` (`POST /frame`, `/command`,
+`/calibration`, `/correlation`), or the APK calls `syncHost("http://10.0.2.2:5189")`
+(`RosebuttonNative.syncHost` / host bridge `GET /state`). The APK also exposes its own
+`UsbManager` path for real Android devices with USB OTG. Emulator hardware (`-no-audio`,
+`hw.accelerometer=no`, `hw.gyroscope=no`) is not required: the bridge is the component source.
+The owner app uid has prompt-free `su` on andypip vanilla, so resolved profile actions can run
+`su -c 'input keyevent ...'`; without `su` the resolved command is only returned/logged.
