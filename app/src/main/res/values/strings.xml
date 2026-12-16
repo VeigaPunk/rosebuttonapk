@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">rosebutton</string>
+    <string name="tab_rosebutton">rosebutton</string>
+    <string name="tab_rosebuttonxxt">rosebuttonxxt</string>
+    <string name="tab_bridge">bridge</string>
+</resources>
