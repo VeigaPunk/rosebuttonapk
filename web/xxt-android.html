@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+    <title>rosebuttonxxt — fonts &amp; colors</title>
+    <link rel="icon" type="image/png" href="./icons/icon32.png">
+    <link rel="stylesheet" href="./src/panel.css">
+    <style>
+      /* Page layout for the standalone offline Android rosebuttonxxt page. Component
+         styling (tokens, buttons, rows, families, swatches, fields) comes from panel.css. */
+      .xxt-main {
+        display: grid;
+        gap: 16px;
+        align-content: start;
+        width: 100%;
+        max-width: 920px;
+        margin: 0 auto;
+      }
+
+      .tool-section {
+        min-width: 0;
+        padding: 14px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--bg-1);
+      }
+
+      .section-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 10px;
+        margin-bottom: 12px;
+      }
+
+      .section-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0;
+        font-size: 1rem;
+        line-height: 1.35;
+        color: var(--text);
+      }
+
+      .section-title::before {
+        content: "";
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--rose);
+      }
+
+      .section-hint {
+        margin: 0;
+        font-size: 0.74rem;
+        line-height: 1.5;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+
+      .field-label {
+        display: block;
+        margin: 0;
+        font-size: 0.7rem;
+        line-height: 1.4;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+
+      .text-input,
+      select {
+        min-width: 0;
+        min-height: 36px;
+        padding: 6px 10px;
+        border: 1px solid var(--line-2);
+        border-radius: var(--radius-sm);
+        background: var(--bg-2);
+        color: var(--text);
+        font: inherit;
+        font-size: 0.84rem;
+        line-height: 1.4;
+      }
+
+      .text-input::placeholder {
+        color: var(--dim);
+      }
+
+      .text-input:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--rose-2);
+        outline-offset: 2px;
+      }
+
+      .control-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .color-form {
+        display: grid;
+        gap: 4px;
+      }
+
+      #color-input {
+        flex: 1 1 220px;
+      }
+
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
+
+      .chip {
+        min-height: 30px;
+        padding-inline: 9px;
+        font-size: 0.7rem;
+      }
+
+      .chip[aria-pressed="true"] {
+        border-color: var(--rose);
+        color: var(--rose-2);
+      }
+
+      .result-slot {
+        min-width: 0;
+        margin-top: 12px;
+      }
+
+      .definitions-heading + .result-slot {
+        margin-top: 6px;
+      }
+
+      /* ── Pixel section ───────────────────────────────────────────────── */
+
+      .pixel-layout {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 16px;
+        align-items: start;
+      }
+
+      @media (max-width: 620px) {
+        .pixel-layout {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+
+      .pixel-preview {
+        position: relative;
+        display: inline-block;
+        justify-self: start;
+        max-width: 100%;
+        margin: 0;
+        line-height: 0;
+        overflow: hidden;
+        border: 1px solid var(--line-2);
+        border-radius: var(--radius-sm);
+        background: repeating-conic-gradient(var(--check-a) 0 25%, var(--check-b) 0 50%) 0 0 / 8px 8px;
+      }
+
+      .pixel-preview img {
+        display: block;
+        width: auto;
+        max-width: 100%;
+        height: auto;
+        cursor: crosshair;
+        image-rendering: pixelated;
+        user-select: none;
+        -webkit-user-drag: none;
+      }
+
+      .pixel-marker {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 14px;
+        height: 14px;
+        border: 2px solid var(--rose);
+        border-radius: 2px;
+        box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.65);
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        forced-color-adjust: none;
+      }
+
+      .pixel-controls {
+        display: grid;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .pixel-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .file-btn {
+        position: relative;
+        overflow: hidden;
+      }
+
+      .coord-form {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: end;
+        gap: 8px;
+      }
+
+      .coord-field {
+        display: grid;
+        gap: 3px;
+        flex: 0 1 110px;
+        min-width: 0;
+      }
+
+      .coord-form .btn {
+        min-height: 36px;
+      }
+
+      /* ── Font section ────────────────────────────────────────────────── */
+
+      .font-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: end;
+        gap: 10px;
+      }
+
+      .control-field {
+        display: grid;
+        gap: 3px;
+        min-width: 0;
+      }
+
+      .control-field.grow {
+        flex: 1 1 220px;
+      }
+
+      .control-field select {
+        min-width: 96px;
+      }
+
+      .control-field .size-input {
+        width: 88px;
+      }
+
+      .sample-box {
+        margin: 12px 0;
+        padding: 12px;
+        overflow-x: auto;
+        border: 1px solid var(--line-2);
+        border-radius: var(--radius-sm);
+        background: var(--bg-2);
+      }
+
+      .sample-box .field-label {
+        margin-bottom: 6px;
+      }
+
+      /* The measured span uses the bundled @font-face declared in panel.css. */
+      .sample-text {
+        display: inline-block;
+        min-width: 1ch;
+        min-height: 1.5em;
+        font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
+        font-weight: 600;
+        font-style: normal;
+        font-size: 16px;
+        letter-spacing: normal;
+        line-height: 1.5;
+        color: var(--text);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .definitions-heading {
+        margin-top: 14px;
+      }
+
+      @media (pointer: coarse) {
+        .text-input,
+        select,
+        .coord-form .btn {
+          min-height: 44px;
+        }
+
+        .chip {
+          min-height: 44px;
+        }
+      }
+    </style>
+    <script type="module" src="./xxt-android.js"></script>
+  </head>
+  <body data-page="xxt-android">
+    <header class="top">
+      <div class="top-row">
+        <h1 class="brand">
+          <svg class="logo" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+            <circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".5"/>
+            <circle cx="16" cy="16" r="8" fill="currentColor"/>
+            <path class="logo-ink" d="M16 10.4c1.7 1.3 2.6 3.2 2.6 5.7M16 10.4c-1.7 1.3-2.6 3.2-2.6 5.7M12.6 14.5c2-.5 4.8-.5 6.8 0" fill="none" stroke-width="1.1" stroke-linecap="round"/>
+          </svg>
+          <span class="brand-text">
+            <span class="brand-name">rosebuttonxxt</span>
+            <span class="brand-sub">fonts &amp; colors · offline</span>
+          </span>
+        </h1>
+      </div>
+    </header>
+    <main class="xxt-main">
+      <section class="tool-section" id="color-section" data-tool="color" aria-labelledby="color-heading">
+        <div class="section-head">
+          <h2 class="section-title" id="color-heading">Color</h2>
+          <p class="section-hint">Enter any supported notation to see all 43 registered notations.</p>
+        </div>
+        <form class="color-form" id="color-form" data-color-form>
+          <label class="field-label" for="color-input">Color notation</label>
+          <div class="control-row">
+            <input class="text-input" id="color-input" data-color-input type="text" value="rgb(255, 128, 0)" spellcheck="false" autocomplete="off" autocapitalize="none">
+            <button class="btn" id="color-submit" data-color-submit type="submit">Format color</button>
+          </div>
+        </form>
+        <div class="chips" id="color-presets" data-color-presets role="group" aria-label="Color presets">
+          <button class="btn chip" type="button" data-color-preset="rgb(255, 128, 0)" aria-pressed="true">rgb(255, 128, 0)</button>
+          <button class="btn chip" type="button" data-color-preset="#ff5c8a" aria-pressed="false">#ff5c8a</button>
+          <button class="btn chip" type="button" data-color-preset="hsl(340 100% 68%)" aria-pressed="false">hsl(340 100% 68%)</button>
+          <button class="btn chip" type="button" data-color-preset="oklch(0.72 0.17 350)" aria-pressed="false">oklch(0.72 0.17 350)</button>
+          <button class="btn chip" type="button" data-color-preset="color(display-p3 1 0.5 0)" aria-pressed="false">color(display-p3 1 0.5 0)</button>
+          <button class="btn chip" type="button" data-color-preset="rebeccapurple" aria-pressed="false">rebeccapurple</button>
+          <button class="btn chip" type="button" data-color-preset="rgb(0 0 0 / 50%)" aria-pressed="false">rgb(0 0 0 / 50%)</button>
+        </div>
+        <div class="result-slot" id="color-result" data-color-result></div>
+      </section>
+
+      <section class="tool-section" id="pixel-section" data-tool="pixel" aria-labelledby="pixel-heading">
+        <div class="section-head">
+          <h2 class="section-title" id="pixel-heading">Pixel</h2>
+          <p class="section-hint">Sample a device pixel from ./sample.png or a PNG you choose.</p>
+        </div>
+        <div class="pixel-layout">
+          <figure class="pixel-preview" id="pixel-preview" data-pixel-preview>
+            <img id="pixel-preview-img" data-pixel-preview-img src="./sample.png" width="200" height="200" alt="Sample PNG preview" draggable="false">
+            <span class="pixel-marker" id="pixel-marker" data-pixel-marker aria-hidden="true" hidden></span>
+          </figure>
+          <div class="pixel-controls">
+            <div class="pixel-actions">
+              <button class="btn" id="pixel-sample-btn" data-pixel-sample type="button">Load sample.png</button>
+              <label class="btn file-btn">Choose PNG…
+                <input class="sr-only" id="pixel-file" data-pixel-file type="file" accept="image/png">
+              </label>
+            </div>
+            <p class="section-hint" id="pixel-source" data-pixel-source>Source: sample.png · 200×200 px</p>
+            <form class="coord-form" id="pixel-form" data-pixel-form>
+              <label class="coord-field" for="pixel-x">
+                <span class="field-label">X (device px)</span>
+                <input class="text-input coord-input" id="pixel-x" data-pixel-x type="number" inputmode="numeric" min="0" step="1" value="100">
+              </label>
+              <label class="coord-field" for="pixel-y">
+                <span class="field-label">Y (device px)</span>
+                <input class="text-input coord-input" id="pixel-y" data-pixel-y type="number" inputmode="numeric" min="0" step="1" value="100">
+              </label>
+              <button class="btn" id="pixel-submit" data-pixel-submit type="submit">Sample pixel</button>
+            </form>
+            <p class="section-hint" id="pixel-readout" data-pixel-readout>Device pixel (100, 100) · 200×200 preview</p>
+          </div>
+        </div>
+        <div class="result-slot" id="pixel-result" data-pixel-result></div>
+      </section>
+
+      <section class="tool-section" id="font-section" data-tool="font" aria-labelledby="font-heading">
+        <div class="section-head">
+          <h2 class="section-title" id="font-heading">Font</h2>
+          <p class="section-hint">Measure the live sample span and report all 70 font definitions.</p>
+        </div>
+        <form class="font-controls" id="font-form" data-font-form>
+          <label class="control-field grow" for="font-text">
+            <span class="field-label">Sample text</span>
+            <input class="text-input" id="font-text" data-font-text type="text" value="Rosebutton fonts 0123" spellcheck="false" autocomplete="off">
+          </label>
+          <label class="control-field" for="font-weight">
+            <span class="field-label">Weight</span>
+            <select id="font-weight" data-font-weight>
+              <option value="400">400</option>
+              <option value="600" selected>600</option>
+              <option value="700">700</option>
+            </select>
+          </label>
+          <label class="control-field" for="font-style">
+            <span class="field-label">Style</span>
+            <select id="font-style" data-font-style>
+              <option value="normal" selected>normal</option>
+              <option value="italic">italic</option>
+            </select>
+          </label>
+          <label class="control-field" for="font-size">
+            <span class="field-label">Size (px)</span>
+            <input class="text-input size-input" id="font-size" data-font-size type="number" inputmode="decimal" min="8" max="96" step="1" value="16">
+          </label>
+          <label class="control-field" for="font-letter-spacing">
+            <span class="field-label">Letter spacing</span>
+            <select id="font-letter-spacing" data-font-letter-spacing>
+              <option value="normal" selected>normal</option>
+              <option value="0.5px">0.5px</option>
+              <option value="1px">1px</option>
+              <option value="2px">2px</option>
+            </select>
+          </label>
+        </form>
+        <div class="sample-box" data-font-sample-box>
+          <p class="field-label" id="font-sample-label">Rendered sample</p>
+          <span class="sample-text" id="font-sample" data-font-sample aria-labelledby="font-sample-label">Rosebutton fonts 0123</span>
+        </div>
+        <p class="meta" id="font-meta" data-font-meta></p>
+        <h3 class="definitions-heading">Computed style</h3>
+        <dl class="fields" id="font-summary" data-font-summary></dl>
+        <h3 class="definitions-heading">Every font definition</h3>
+        <div class="result-slot" id="font-result" data-font-result></div>
+      </section>
+    </main>
+    <p class="sr-only" data-announce aria-live="polite" aria-atomic="true"></p>
+  </body>
+</html>
