@@ -1,0 +1,29 @@
+{
+  "name": "rosebutton-dualsense-bridge",
+  "version": "0.1.0",
+  "description": "Host-side rosebutton DualSense integration bridge: report parsing, physics, force outputs, strict commands, omegag Android profile, AFT stereo correlation, loopback HTTP/SSE server",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "rosebutton-dualsense-bridge": "./bin/rosebutton-dualsense-bridge.mjs"
+  },
+  "exports": {
+    ".": "./src/state.mjs",
+    "./reports": "./src/reports.mjs",
+    "./physics": "./src/physics.mjs",
+    "./force": "./src/force.mjs",
+    "./commands": "./src/commands.mjs",
+    "./profile": "./src/profile.mjs",
+    "./aft": "./src/aft.mjs",
+    "./correlate": "./src/correlate.mjs",
+    "./hid": "./src/hid.mjs",
+    "./server": "./src/server.mjs",
+    "./state": "./src/state.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
