@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>rosebutton dualsense integration bridge</title>
+<link rel="icon" type="image/svg+xml" href="../rosebutton/favicon.svg">
+<style>
+/* JetBrainsMonoNL Nerd Font Mono, self-hosted offline (SIL OFL 1.1). */
+@font-face {
+  font-family: "JetBrainsMonoNL Nerd Font Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src:
+    url("../rosebuttonxxt/src/assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.woff2") format("woff2"),
+    local("JetBrainsMonoNL NFM Regular"),
+    local("JetBrainsMonoNLNFM-Regular");
+  unicode-range: U+0000-DFFF, U+F900-EFFFF;
+}
+@font-face {
+  font-family: "JetBrainsMonoNL Nerd Font Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src:
+    url("../rosebuttonxxt/src/assets/fonts/JetBrainsMonoNLNerdFontMono-SemiBold.woff2") format("woff2"),
+    local("JetBrainsMonoNL NFM SemiBold"),
+    local("JetBrainsMonoNLNFM-SemiBold");
+  unicode-range: U+0000-DFFF, U+F900-EFFFF;
+}
+@font-face {
+  font-family: "JetBrainsMonoNL Nerd Font Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src:
+    url("../rosebuttonxxt/src/assets/fonts/JetBrainsMonoNLNerdFontMono-Bold.woff2") format("woff2"),
+    local("JetBrainsMonoNL NFM Bold"),
+    local("JetBrainsMonoNLNFM-Bold");
+  unicode-range: U+0000-DFFF, U+F900-EFFFF;
+}
+:root {
+  color-scheme: dark;
+  --bg: #0b0c0f;
+  --bg-1: #111318;
+  --bg-2: #161921;
+  --bg-3: #1c2029;
+  --line: #242936;
+  --line-2: #323848;
+  --text: #e8eaf0;
+  --text-2: #c2c7d3;
+  --muted: #8d95a8;
+  --dim: #5f6679;
+  --accent: #ffb347;
+  --accent-2: #ff8c00;
+  --accent-wash: rgba(255, 179, 71, 0.12);
+  --cyan: #4fd6e8;
+  --cyan-wash: rgba(79, 214, 232, 0.12);
+  --good: #5fd38d;
+  --good-wash: rgba(95, 211, 141, 0.12);
+  --bad: #ff6b6b;
+  --bad-wash: rgba(255, 107, 107, 0.12);
+  --font: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
+  --radius: 10px;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(1100px 520px at 15% -8%, rgba(255, 140, 0, 0.08), transparent 62%),
+    radial-gradient(900px 480px at 95% 0%, rgba(79, 214, 232, 0.06), transparent 58%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(11, 12, 15, 0.92);
+  backdrop-filter: blur(8px);
+}
+.topbar h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+}
+.topbar h1 .brand { color: var(--accent); }
+.topbar .sub { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+.top-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.banner {
+  max-width: 1400px;
+  margin: 12px auto 0;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.banner.error { border-color: rgba(255, 107, 107, 0.6); background: var(--bad-wash); color: #ffd6d6; }
+.banner.ok { border-color: rgba(95, 211, 141, 0.45); background: var(--good-wash); color: #c9f3da; }
+.banner.warn { border-color: rgba(255, 179, 71, 0.5); background: var(--accent-wash); color: #ffe2b8; }
+.layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 16px;
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--bg-1), var(--bg-1));
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+.card.span-2 { grid-column: 1 / -1; }
+.card > h2 {
+  margin: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+.hint, .hint-text { color: var(--muted); font-size: 11.5px; margin: 0; overflow-wrap: anywhere; }
+h3 { margin: 6px 0 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.09em; color: var(--muted); }
+h4 { margin: 4px 0 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+.output-stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+button {
+  font: inherit;
+  font-weight: 600;
+  min-height: 38px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+  color: var(--text);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:hover { border-color: var(--accent); color: var(--accent); }
+button:active { transform: translateY(1px); }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: #1b1203; }
+button.primary:hover { background: #ffc266; color: #1b1203; }
+input, select, textarea {
+  width: 100%;
+  font: inherit;
+  font-size: 12.5px;
+  min-height: 38px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--text);
+}
+textarea { min-height: 96px; resize: vertical; line-height: 1.45; }
+input::placeholder, textarea::placeholder { color: var(--dim); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 180px; min-width: 0; }
+.field.narrow { flex: 0 1 130px; }
+.field.tiny { flex: 0 1 110px; }
+.field > label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+.field.grow { flex: 1 1 260px; }
+.kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.kv { min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
+.kv .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.kv .v { margin-top: 2px; color: var(--text); font-size: 12.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.kv .v.break { word-break: break-all; }
+.msg { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.msg.error { border-color: rgba(255, 107, 107, 0.55); background: var(--bad-wash); color: #ffd6d6; }
+.msg.ok { border-color: rgba(95, 211, 141, 0.45); background: var(--good-wash); color: #c9f3da; }
+.msg.info { border-color: var(--line-2); color: var(--text-2); }
+.msg.empty { color: var(--muted); border-style: dashed; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  min-width: 0;
+}
+.badge.available, .badge.ok, .badge.click-on, .badge.good { color: #bff2d3; background: var(--good-wash); border-color: rgba(95, 211, 141, 0.4); }
+.badge.unavailable, .badge.error, .badge.click-off, .badge.bad { color: #ffc9c9; background: var(--bad-wash); border-color: rgba(255, 107, 107, 0.4); }
+.badge.still { color: #1b1203; background: var(--accent); border-color: var(--accent); }
+.badge.moving { color: var(--cyan); background: var(--cyan-wash); border-color: rgba(79, 214, 232, 0.4); }
+.badge.source { color: var(--cyan); background: var(--cyan-wash); border-color: rgba(79, 214, 232, 0.4); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.chip { padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-3); color: var(--text-2); font-size: 10.5px; overflow-wrap: anywhere; }
+.chip.replaces { background: var(--accent-wash); border-color: rgba(255, 179, 71, 0.3); color: #ffd9a0; }
+.comp-list { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.comp-card { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
+.comp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.comp-id { font-weight: 700; font-size: 12.5px; color: var(--text); }
+.chip-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; margin-top: 6px; }
+.chip-row .label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-right: 2px; }
+.trigger-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+.subcard { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
+.subcard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.swatch { display: inline-block; width: 42px; height: 22px; border-radius: 6px; border: 1px solid var(--line-2); vertical-align: middle; margin-right: 6px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
+table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+th { text-align: left; padding: 7px 9px; background: var(--bg-2); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; }
+td { padding: 7px 9px; border-bottom: 1px solid var(--line); color: var(--text-2); vertical-align: top; overflow-wrap: anywhere; }
+tr:last-child td { border-bottom: none; }
+td.mono { color: var(--text); word-break: break-all; }
+pre {
+  margin: 0;
+  padding: 10px;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #08090c;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+pre.hex { word-break: break-all; color: #ffd9a0; max-height: 180px; }
+details.raw { border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); padding: 0 10px; }
+details.raw > summary { cursor: pointer; padding: 8px 0; color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; user-select: none; }
+details.raw[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+details.raw > pre { margin-bottom: 10px; }
+.touch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.touch-surface {
+  position: relative;
+  width: 100%;
+  max-width: 720px;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background-color: #08090c;
+  background-image:
+    linear-gradient(to right, rgba(141, 149, 168, 0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(141, 149, 168, 0.09) 1px, transparent 1px),
+    linear-gradient(to right, rgba(141, 149, 168, 0.2) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(141, 149, 168, 0.2) 1px, transparent 1px);
+  background-size: 5% 5%, 5% 5%, 25% 25%, 25% 25%;
+  overflow: hidden;
+  user-select: none;
+}
+.touch-surface::before, .touch-surface::after { content: ""; position: absolute; background: rgba(79, 214, 232, 0.18); pointer-events: none; }
+.touch-surface::before { left: 50%; top: 0; bottom: 0; width: 1px; }
+.touch-surface::after { top: 50%; left: 0; right: 0; height: 1px; }
+.touch-label { position: absolute; padding: 3px 5px; font-size: 9.5px; color: var(--dim); pointer-events: none; white-space: nowrap; }
+.touch-label.tl { left: 0; top: 0; }
+.touch-label.tr { right: 0; top: 0; }
+.touch-label.bl { left: 0; bottom: 0; }
+.touch-label.br { right: 0; bottom: 0; }
+.touch-label.mid-top { left: 50%; top: 0; transform: translateX(-50%); }
+.touch-label.mid-left { left: 0; top: 50%; transform: translateY(-50%); }
+.touch-contact {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: rgba(255, 179, 71, 0.22);
+  box-shadow: 0 0 0 4px rgba(255, 179, 71, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.touch-contact.slot1 { border-color: var(--cyan); background: rgba(79, 214, 232, 0.22); box-shadow: 0 0 0 4px rgba(79, 214, 232, 0.14); }
+.touch-dot-label { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); margin-top: 2px; padding: 1px 4px; border-radius: 4px; background: rgba(11, 12, 15, 0.88); color: var(--text); font-size: 9.5px; white-space: nowrap; }
+.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.list li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); font-size: 11.5px; overflow-wrap: anywhere; }
+.history-cmd { color: var(--text); font-weight: 600; }
+.history-meta { color: var(--muted); font-size: 10.5px; }
+.history-hex { color: #ffd9a0; word-break: break-all; margin-top: 2px; }
+.form-block { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); min-width: 0; }
+.form-block > h3 { margin: 0; }
+.row-wrap { display: flex; flex-wrap: wrap; gap: 12px; }
+.row-wrap > .form-block { flex: 1 1 320px; }
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; padding: 12px; gap: 12px; }
+  .card.span-2 { grid-column: auto; }
+  .card { padding: 12px; }
+  .topbar { padding: 10px 12px; }
+  .banner { margin: 12px 12px 0; }
+  .kv-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+}
+@media (pointer: coarse) {
+  button, input, select, textarea { min-height: 44px; }
+  .field > label { font-size: 11px; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div>
+    <h1><span class="brand">rosebutton</span> dualsense integration bridge</h1>
+    <p class="sub">offline APK WebView dashboard &middot; DualSense motion, force, touchpad, profile, correlation &amp; host sync</p>
+  </div>
+  <div class="top-actions">
+    <button type="button" id="refresh-all" data-testid="refresh-all">Refresh</button>
+  </div>
+</header>
+<div id="native-banner" class="banner" data-testid="native-banner" role="status" aria-live="polite">checking native bridge&hellip;</div>
+<main class="layout">
+<section id="section-status" class="card" data-testid="section-status" aria-labelledby="heading-status">
+  <h2 id="heading-status">Status</h2>
+  <p class="hint">Result of <code>RosebuttonNative.status()</code> and the current bridge API version.</p>
+  <div id="status-output" class="output-stack" data-testid="status-output"></div>
+</section>
+
+<section id="section-components" class="card" data-testid="section-components" aria-labelledby="heading-components">
+  <h2 id="heading-components">Components</h2>
+  <p class="hint">Components supplied by the bridge and the andypip vanilla ROM gaps they replace.</p>
+  <div id="components-output" class="output-stack" data-testid="components-output"></div>
+</section>
+
+<section id="section-physics" class="card span-2" data-testid="section-physics" aria-labelledby="heading-physics">
+  <h2 id="heading-physics">Physics</h2>
+  <p class="hint">Live motion window from <code>state().physics</code>: accelerometer, gyroscope, pitch/roll/tilt and derived axes.</p>
+  <div id="physics-output" class="output-stack" data-testid="physics-output"></div>
+</section>
+
+<section id="section-force" class="card span-2" data-testid="section-force" aria-labelledby="heading-force">
+  <h2 id="heading-force">Force</h2>
+  <p class="hint">Output state from <code>state().force</code>: motors, adaptive triggers, lightbar, player LEDs, audio, wire frames and command history.</p>
+  <div id="force-output" class="output-stack" data-testid="force-output"></div>
+</section>
+
+<section id="section-touchpad" class="card" data-testid="section-touchpad" aria-labelledby="heading-touchpad">
+  <h2 id="heading-touchpad">Touchpad</h2>
+  <p class="hint">DualSense touchpad surface (1920&times;1080 landscape, up to 2 contacts) and click state from <code>state().touchpad</code>.</p>
+  <div id="touchpad-output" class="output-stack" data-testid="touchpad-output"></div>
+</section>
+
+<section id="section-profile" class="card span-2" data-testid="section-profile" aria-labelledby="heading-profile">
+  <h2 id="heading-profile">Profile</h2>
+  <p class="hint">Active shortcut profile, button mappings, TOML reload and dry-run press resolution.</p>
+  <div id="profile-output" class="output-stack" data-testid="profile-output"></div>
+  <h3>Button mappings</h3>
+  <div id="mapping-output" class="output-stack" data-testid="mapping-output"></div>
+  <div class="row-wrap">
+    <div class="form-block">
+      <h3>Load profile (TOML)</h3>
+      <div class="field">
+        <label for="load-profile-text">Profile TOML</label>
+        <textarea id="load-profile-text" data-testid="load-profile-text" spellcheck="false" autocomplete="off" rows="10"></textarea>
+      </div>
+      <div class="controls">
+        <button type="button" id="load-profile" data-testid="load-profile">Load profile</button>
+      </div>
+      <div id="load-profile-output" class="output-stack" data-testid="load-profile-output"></div>
+    </div>
+    <div class="form-block">
+      <h3>Dry-run press resolution</h3>
+      <div class="controls">
+        <div class="field">
+          <label for="press-control">Control</label>
+          <input id="press-control" data-testid="press-control" list="press-control-options" value="cross" autocomplete="off" spellcheck="false" placeholder="cross">
+          <datalist id="press-control-options">
+            <option value="cross"></option>
+            <option value="circle"></option>
+            <option value="square"></option>
+            <option value="triangle"></option>
+            <option value="l1"></option>
+            <option value="r1"></option>
+            <option value="l2"></option>
+            <option value="r2"></option>
+            <option value="l2_full"></option>
+            <option value="r2_full"></option>
+            <option value="l3"></option>
+            <option value="r3"></option>
+            <option value="share"></option>
+            <option value="options"></option>
+            <option value="ps"></option>
+            <option value="touchpad"></option>
+            <option value="mute"></option>
+            <option value="dpad_up"></option>
+            <option value="dpad_down"></option>
+            <option value="dpad_left"></option>
+            <option value="dpad_right"></option>
+            <option value="cross_long"></option>
+            <option value="circle_long"></option>
+            <option value="square_long"></option>
+            <option value="triangle_long"></option>
+            <option value="l1_long"></option>
+            <option value="r1_long"></option>
+            <option value="l2_long"></option>
+            <option value="r2_long"></option>
+            <option value="share_long"></option>
+            <option value="options_long"></option>
+            <option value="ps_long"></option>
+            <option value="touchpad_long"></option>
+            <option value="mute_long"></option>
+          </datalist>
+        </div>
+        <div class="field narrow">
+          <label for="press-event">Event</label>
+          <select id="press-event" data-testid="press-event">
+            <option value="press">press</option>
+            <option value="release">release</option>
+          </select>
+        </div>
+        <div class="field tiny">
+          <label for="press-duration">durationMs</label>
+          <input id="press-duration" data-testid="press-duration" type="number" min="0" step="1" value="80">
+        </div>
+        <button type="button" class="primary" id="press-run" data-testid="press-run">Resolve press</button>
+      </div>
+      <div id="press-output" class="output-stack" data-testid="press-output"></div>
+    </div>
+  </div>
+</section>
+
+<section id="section-command" class="card" data-testid="section-command" aria-labelledby="heading-command">
+  <h2 id="heading-command">Command console</h2>
+  <p class="hint">Strict bridge command grammar: <code>rumble</code>, <code>trigger</code>, <code>lightbar</code>, <code>player-leds</code>, <code>haptic-power</code>, <code>audio</code>, <code>stop-all</code>.</p>
+  <div class="controls">
+    <div class="field grow">
+      <label for="command-input">Bridge command</label>
+      <input id="command-input" data-testid="command-input" type="text" value="rumble 0 96 60" placeholder="e.g. rumble 0 96 60 &middot; lightbar 255 140 0 &middot; trigger r2 feedback 1023 5" autocomplete="off" spellcheck="false">
+    </div>
+    <button type="button" class="primary" id="command-send" data-testid="command-send">Send</button>
+  </div>
+  <div id="command-output" class="output-stack" data-testid="command-output"></div>
+</section>
+
+<section id="section-replay" class="card" data-testid="section-replay" aria-labelledby="heading-replay">
+  <h2 id="heading-replay">Fixture replay &amp; calibration</h2>
+  <p class="hint">Feed DualSense wire hex frames into <code>feedFrame()</code> and apply feature 0x05 calibration hex via <code>calibration()</code>.</p>
+  <div class="field narrow">
+    <label for="frame-preset">Fixture preset</label>
+    <select id="frame-preset" data-testid="frame-preset">
+      <option value="rest">rest</option>
+      <option value="cross-pressed">cross-pressed</option>
+      <option value="r2-half">r2-half</option>
+      <option value="touch-two">touch-two</option>
+    </select>
+  </div>
+  <div class="field">
+    <label for="frame-hex">Fixture frame hex (one report per line)</label>
+    <textarea id="frame-hex" data-testid="frame-hex" spellcheck="false" autocomplete="off" rows="5"></textarea>
+  </div>
+  <div class="controls">
+    <button type="button" id="frame-feed" data-testid="frame-feed">Feed frame</button>
+  </div>
+  <div id="frame-output" class="output-stack" data-testid="frame-output"></div>
+  <div class="field">
+    <label for="calibration-hex">Calibration hex (feature 0x05, 40/41 bytes)</label>
+    <textarea id="calibration-hex" data-testid="calibration-hex" spellcheck="false" autocomplete="off" rows="2"></textarea>
+  </div>
+  <div class="controls">
+    <button type="button" id="calibration-apply" data-testid="calibration-apply">Apply calibration</button>
+  </div>
+  <div id="calibration-output" class="output-stack" data-testid="calibration-output"></div>
+</section>
+
+<section id="section-correlation" class="card span-2" data-testid="section-correlation" aria-labelledby="heading-correlation">
+  <h2 id="heading-correlation">Correlation</h2>
+  <p class="hint">Latest <code>rosebutton.correlation.v1</code> report: rumble schedule, motion &amp; stereo-audio envelopes, derived-axis pairs and notes.</p>
+  <div id="correlation-output" class="output-stack" data-testid="correlation-output"></div>
+  <div class="controls">
+    <button type="button" class="primary" id="measure-demo" data-testid="measure-demo">Measure demo</button>
+  </div>
+  <div id="correlation-action-output" class="output-stack" data-testid="correlation-action-output"></div>
+  <div class="form-block">
+    <div class="field">
+      <label for="correlation-json">Paste correlation report JSON</label>
+      <textarea id="correlation-json" data-testid="correlation-json" spellcheck="false" autocomplete="off" rows="5" placeholder="Paste correlation report JSON&hellip;"></textarea>
+    </div>
+    <div class="controls">
+      <button type="button" id="correlation-set" data-testid="correlation-set">Set correlation</button>
+    </div>
+  </div>
+</section>
+
+<section id="section-host" class="card span-2" data-testid="section-host" aria-labelledby="heading-host">
+  <h2 id="heading-host">Host sync</h2>
+  <p class="hint">Pull <code>GET &lt;url&gt;/state</code> from the host bridge into <code>state().host_state</code> (loopback loop, e.g. <code>http://10.0.2.2:5189</code>).</p>
+  <div class="controls">
+    <div class="field grow">
+      <label for="sync-url">Host bridge URL</label>
+      <input id="sync-url" data-testid="sync-url" type="url" value="http://10.0.2.2:5189" placeholder="http://10.0.2.2:5189" autocomplete="off" spellcheck="false">
+    </div>
+    <button type="button" id="sync-host" data-testid="sync-host">Sync host</button>
+  </div>
+  <div id="sync-output" class="output-stack" data-testid="sync-output"></div>
+  <h3>Host state</h3>
+  <div id="host-state-output" class="output-stack" data-testid="host-state-output"></div>
+</section>
+</main>
+<script type="module" src="./bridge.js"></script>
+</body>
+</html>

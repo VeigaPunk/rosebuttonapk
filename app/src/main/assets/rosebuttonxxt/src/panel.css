@@ -1,0 +1,1399 @@
+/* rosebutton — fonts & colors, panel (side panel, Firefox sidebar, or a tab).
+   Tokens and component language come from rosebutton's src/styles/main.css and the color
+   picker panel. Every dynamic color is painted on a canvas; no style attributes exist here. */
+
+/* JetBrainsMonoNL Nerd Font Mono, self-hosted (SIL OFL 1.1, see ./assets/fonts/OFL.txt).
+   Text weights only: the panel uses no Nerd Font glyphs, so the Icons face is not shipped.
+   Declarations follow rosebutton's src/styles/fonts.css; URLs point at this package. */
+@font-face {
+  font-family: "JetBrainsMonoNL Nerd Font Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src:
+    url("./assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.woff2") format("woff2"),
+    local("JetBrainsMonoNL NFM Regular"),
+    local("JetBrainsMonoNLNFM-Regular");
+  unicode-range: U+0000-DFFF, U+F900-EFFFF;
+}
+@font-face {
+  font-family: "JetBrainsMonoNL Nerd Font Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src:
+    url("./assets/fonts/JetBrainsMonoNLNerdFontMono-SemiBold.woff2") format("woff2"),
+    local("JetBrainsMonoNL NFM SemiBold"),
+    local("JetBrainsMonoNLNFM-SemiBold");
+  unicode-range: U+0000-DFFF, U+F900-EFFFF;
+}
+@font-face {
+  font-family: "JetBrainsMonoNL Nerd Font Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src:
+    url("./assets/fonts/JetBrainsMonoNLNerdFontMono-Bold.woff2") format("woff2"),
+    local("JetBrainsMonoNL NFM Bold"),
+    local("JetBrainsMonoNLNFM-Bold");
+  unicode-range: U+0000-DFFF, U+F900-EFFFF;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #0b0c0f;
+  --bg-1: #111318;
+  --bg-2: #161921;
+  --bg-3: #1c2029;
+  --bg-veil: rgba(11, 12, 15, 0.86);
+  --line: #242936;
+  --line-2: #323848;
+  --line-3: #414859;
+  --text: #e8eaf0;
+  --text-2: #c2c7d3;
+  --muted: #8d95a8;
+  --dim: #5f6679;
+  --rose: #ff5c8a;
+  --rose-2: #ff8fac;
+  --rose-ink: #2a0d17;
+  --rose-wash: rgba(255, 92, 138, 0.12);
+  --rose-haze: rgba(255, 92, 138, 0.09);
+  --ok: #5fe0a4;
+  --warn: #f3c562;
+  --bad: #ff6b6b;
+  --info: #72c8ff;
+  /* Transparency checker: light enough that dark translucent colors read against it. */
+  --check-a: var(--text-2);
+  --check-b: var(--muted);
+  --radius: 10px;
+  --radius-sm: 6px;
+  --mono: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--rose-2);
+  --pad: clamp(12px, 4vw, 16px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html {
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  -webkit-text-size-adjust: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) var(--bg);
+}
+
+/* The flex column keeps the shortcut foot at the bottom on short results. */
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+  overflow-x: clip;
+  font: 1rem/1.55 var(--mono);
+  font-variant-ligatures: none;
+  background:
+    radial-gradient(520px 240px at 50% -100px, var(--rose-haze), transparent 70%),
+    var(--bg);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+button,
+code,
+kbd,
+pre {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+kbd,
+.kbd {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 0.82em;
+  font-weight: 600;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+:focus-visible {
+  outline: 2px solid var(--rose-2);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--rose);
+  color: var(--rose-ink);
+}
+
+.sr-only {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── Sticky top: brand, switch ──────────────────────────────────────────── */
+
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: calc(10px + var(--safe-t)) calc(var(--pad) + var(--safe-r)) 10px calc(var(--pad) + var(--safe-l));
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-veil);
+  backdrop-filter: blur(10px);
+}
+
+@supports not (backdrop-filter: blur(2px)) {
+  .top {
+    background: var(--bg);
+  }
+}
+
+.top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.logo {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  color: var(--rose);
+}
+
+.logo-ink {
+  stroke: var(--bg);
+}
+
+.brand-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.brand-name {
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.brand-sub {
+  font-size: 0.64rem;
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* A native checkbox, visually a switch. Off is neutral; only on is rose. */
+.switch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin-left: auto;
+  padding: 2px 0;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.switch-ui {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--line-2);
+  box-shadow: inset 0 0 0 1px var(--line-3);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.switch-ui::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+.switch input:checked + .switch-ui {
+  background: var(--rose);
+  box-shadow: inset 0 0 0 1px var(--rose);
+}
+
+.switch input:checked + .switch-ui::after {
+  transform: translateX(14px);
+  background: var(--rose-ink);
+}
+
+.switch input:focus-visible {
+  outline: none;
+}
+
+.switch input:focus-visible + .switch-ui {
+  box-shadow: var(--focus);
+}
+
+.switch-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.switch input:checked ~ .switch-label {
+  color: var(--text);
+}
+
+.switch input:checked ~ .switch-label [data-switch-word] {
+  color: var(--rose-2);
+}
+
+.switch input:disabled ~ .switch-ui {
+  opacity: 0.5;
+}
+
+.switch input:disabled ~ .switch-label {
+  opacity: 0.6;
+}
+
+[data-switch-word] {
+  font-weight: 600;
+}
+
+/* The panel's own line of state, e.g. why the picker is off. */
+.status {
+  margin: 0;
+  padding: 8px calc(var(--pad) + var(--safe-r)) 8px calc(var(--pad) + var(--safe-l));
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-1);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.status:empty {
+  display: none;
+}
+
+.status[data-tone="picking"]::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--rose);
+  vertical-align: 1px;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.status[data-tone="on"]::before,
+.status[data-tone="off"]::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+
+.status[data-tone="on"]::before {
+  background: var(--rose);
+}
+
+.status[data-tone="off"]::before {
+  background: var(--dim);
+}
+
+.status[data-tone="bad"] {
+  color: var(--bad);
+}
+
+.status[data-tone="ok"] {
+  color: var(--ok);
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* ── Result surface ─────────────────────────────────────────────────────── */
+
+main {
+  flex: 1;
+  min-width: 0;
+  padding: 14px calc(var(--pad) + var(--safe-r)) 20px calc(var(--pad) + var(--safe-l));
+}
+
+.result {
+  min-width: 0;
+}
+
+.pixel-result,
+.font-result {
+  min-width: 0;
+}
+
+.result > *,
+.font-run > *,
+.fields > *,
+.report-notes > * {
+  min-width: 0;
+}
+
+.result-title {
+  margin: 0 0 8px;
+  font-size: 0.92rem;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.eyebrow::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rose);
+}
+
+.notations {
+  min-width: 0;
+}
+
+.notations > .families {
+  margin-top: 12px;
+}
+
+.quick-answers {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+}
+
+.quick-label {
+  margin: 0 0 4px;
+  color: var(--rose-2);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.quick-rows .row {
+  padding: 6px 0;
+}
+
+.quick-rows .value {
+  color: var(--text);
+}
+
+/* The answer over a checker: alpha shows as the checker coming through. */
+.swatch {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: repeating-conic-gradient(var(--check-a) 0 25%, var(--check-b) 0 50%) 0 0 / 8px 8px;
+  forced-color-adjust: none;
+}
+
+.swatch-fill,
+.swatch > canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.swatch.is-empty {
+  border-style: dashed;
+  background: var(--bg);
+}
+
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  min-width: 0;
+  margin: 0 0 4px;
+}
+
+.hero .swatch {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius);
+  background-size: 14px 14px;
+}
+
+.hero-main {
+  display: grid;
+  gap: 1px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.hero-value {
+  font-size: 1.28rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.hero-sub {
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.hero .copy {
+  align-self: center;
+}
+
+.meta {
+  margin: 8px 0 0;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.meta b {
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.sample-point {
+  display: block;
+  margin: 4px 0 0;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The selected text that produced the font report. */
+.selection-sample {
+  margin: 0 0 4px;
+  padding: 8px 10px 8px 12px;
+  border-left: 2px solid var(--rose);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--bg-1);
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* ── One distinct font run ──────────────────────────────────────────────── */
+
+.font-run {
+  margin: 12px 0 0;
+  padding: 10px 11px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-1);
+}
+
+.run-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* The computed text color of the run. */
+.run-color {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.run-color h4 {
+  margin: 0 0 6px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.color-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.all-color {
+  margin-top: 8px;
+  min-width: 0;
+}
+
+.all-color > summary {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-2);
+  font-size: 0.72rem;
+  color: var(--text-2);
+}
+
+.all-color[open] > summary {
+  border-bottom-color: var(--line-3);
+}
+
+.all-color .families {
+  margin-top: 8px;
+}
+
+.rendered-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  margin-top: 8px;
+}
+
+.rendered-headline .rendered-family {
+  flex: 1 1 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.rendered-headline .meta {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.rendered-family {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.run-sample {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-left: 2px solid var(--line-2);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--bg-2);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.declared-stack {
+  display: block;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.callout.run-note {
+  margin-top: 8px;
+}
+
+.callout.truncated-note {
+  margin-top: 8px;
+}
+
+.report-notes > * + * {
+  margin-top: 6px;
+}
+
+.definitions-heading {
+  margin: 14px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.definitions-heading + .notations > .families {
+  margin-top: 6px;
+}
+
+/* ── Computed fields ────────────────────────────────────────────────────── */
+
+.fields {
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.field:last-child {
+  border-bottom: 0;
+}
+
+.field dt,
+.row-label {
+  min-width: 0;
+  font-size: 0.7rem;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.field dd {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+}
+
+.field dd .value {
+  grid-column: 1;
+}
+
+.field dd .copy,
+.field dd .badge {
+  grid-column: 2;
+}
+
+.detail {
+  grid-column: 1 / -1;
+  padding: 2px 0 0;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* ── Families of notations ──────────────────────────────────────────────── */
+
+.families {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.family-item {
+  min-width: 0;
+}
+
+.family {
+  min-width: 0;
+}
+
+.family-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.family > summary {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line-2);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.family[open] > summary {
+  border-bottom-color: var(--line-3);
+  color: var(--text-2);
+}
+
+.family-count {
+  margin-left: auto;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted);
+}
+
+.family .rows {
+  margin: 0 0 0 1px;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid var(--line-2);
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  font-size: 0.7rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.value {
+  min-width: 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: all;
+}
+
+code.value,
+pre.value {
+  white-space: pre-wrap;
+}
+
+pre.value {
+  max-width: 100%;
+  margin: 0;
+  tab-size: 2;
+}
+
+.row[data-multiline="true"] {
+  align-items: start;
+}
+
+.row[data-multiline="true"] .copy {
+  grid-row: 1;
+}
+
+.row[data-multiline="true"] .value {
+  grid-column: 1 / -1;
+  margin-top: 5px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  line-height: 1.55;
+}
+
+.row .value {
+  grid-column: 1;
+}
+
+.row .copy,
+.row .badge {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+.row[data-in-gamut="false"] .value {
+  color: var(--text-2);
+}
+
+.value.is-empty,
+.value.is-unknown,
+.value[aria-hidden="true"],
+.value[data-empty="true"] {
+  color: var(--muted);
+  user-select: none;
+}
+
+.row > .row-note {
+  margin: 4px 0 0;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-size: 0.64rem;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.badge.gamut {
+  color: var(--warn);
+}
+
+.badge.gamut.is-approx {
+  color: var(--warn);
+}
+
+.badge.gamut.is-exact {
+  color: var(--info);
+}
+
+/* ── Copy and other buttons ─────────────────────────────────────────────── */
+
+.btn,
+.copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 3px 9px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.btn {
+  color: var(--text);
+  padding-inline: 12px;
+}
+
+.btn:hover,
+.copy:hover {
+  border-color: var(--line-3);
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.copy {
+  flex: none;
+  min-width: 44px;
+  max-width: 100%;
+}
+
+/* The word lives in the button, in flow: "Copied" and "Copy failed" widen the button
+   instead of becoming a popup that the 280px panel edge could clip. */
+.copy .copy-text {
+  display: inline;
+  white-space: nowrap;
+}
+
+.copy[data-copied],
+.copy[data-copy-state="copied"] {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.copy[data-copy-failed],
+.copy[data-copy-state="failed"] {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.copy .icon,
+.copy svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ── Off, empty and error states ────────────────────────────────────────── */
+
+.off-state,
+.empty {
+  padding: 22px 14px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--radius);
+  background: var(--bg-1);
+  font-size: 0.82rem;
+  line-height: 1.55;
+  color: var(--muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.off-state h2,
+.empty h2 {
+  margin-bottom: 6px;
+  font-size: 0.92rem;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.off-state p,
+.empty p {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.off-state p:first-child,
+.empty p:first-child {
+  margin-top: 0;
+}
+
+.off-state .btn,
+.empty .btn {
+  margin-top: 12px;
+}
+
+.off-state kbd,
+.empty kbd {
+  color: var(--text-2);
+}
+
+.error-result {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.error-result .result-title {
+  margin-bottom: 0;
+}
+
+.error-result p {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.error-result .callout {
+  margin: 0;
+}
+
+/* The off state is a callout, but a larger, dashed one. */
+.callout.off-state {
+  margin: 0 0 14px;
+  padding: 16px 14px;
+  border: 1px dashed var(--line-2);
+  border-left: 3px solid var(--info);
+  border-radius: var(--radius);
+  background: var(--bg-1);
+  text-align: left;
+}
+
+.callout.off-state p {
+  margin: 8px 0 0;
+}
+
+.callout.off-state h2 {
+  margin-bottom: 6px;
+}
+
+/* A calm aside. Amber: a limit of the answer. Blue: something to do. Red: a fault. */
+.callout {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-1);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.callout p {
+  margin: 0;
+}
+
+.callout p + p {
+  margin-top: 6px;
+}
+
+.callout strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.callout-label {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.callout.tone-info {
+  border-left-color: var(--info);
+}
+
+.callout.tone-warn {
+  border-left-color: var(--warn);
+}
+
+.callout.tone-bad {
+  border-left-color: var(--bad);
+}
+
+.callout.tone-info .callout-label {
+  color: var(--info);
+}
+
+.callout.tone-warn .callout-label {
+  color: var(--warn);
+}
+
+.callout.tone-bad .callout-label {
+  color: var(--bad);
+}
+
+/* ── Shortcut foot ──────────────────────────────────────────────────────── */
+
+.foot {
+  padding: 10px calc(var(--pad) + var(--safe-r)) calc(12px + var(--safe-b)) calc(var(--pad) + var(--safe-l));
+  border-top: 1px solid var(--line);
+  font-size: 0.7rem;
+  line-height: 1.6;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.foot p {
+  margin: 0;
+}
+
+.shortcut-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.shortcut-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 6px;
+}
+
+.callout.off-state .shortcut-line {
+  justify-content: flex-start;
+}
+
+.shortcut-help kbd {
+  font-size: 0.92em;
+}
+
+/* ── Folded sections ────────────────────────────────────────────────────── */
+
+summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  list-style: none;
+  cursor: pointer;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+
+summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 2px 1px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  transition: transform 0.12s ease;
+}
+
+details[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+summary:hover {
+  color: var(--text);
+}
+
+.family > summary:hover {
+  color: var(--text-2);
+}
+
+summary:focus-visible {
+  outline: none;
+  border-radius: 4px;
+  box-shadow: var(--focus);
+}
+
+/* ── Narrow side panel ──────────────────────────────────────────────────── */
+
+@media (max-width: 320px) {
+  :root {
+    --pad: 11px;
+  }
+
+  .hero .swatch {
+    width: 48px;
+    height: 48px;
+  }
+
+  .copy {
+    padding-inline: 8px;
+  }
+
+  .field {
+    padding-block: 6px;
+  }
+}
+
+/* ── Touch: every control gets a 44px target ────────────────────────────── */
+
+@media (pointer: coarse) {
+  .btn,
+  .copy {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+
+  .switch {
+    min-height: 44px;
+  }
+
+  summary {
+    min-height: 44px;
+  }
+
+  .family > summary {
+    padding-block: 10px;
+  }
+
+  .row,
+  .field {
+    padding-block: 9px;
+  }
+}
+
+/* ── Preferences ────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --bg: #000;
+    --bg-1: #000;
+    --bg-2: #0a0a0a;
+    --bg-3: #161616;
+    --bg-veil: #000;
+    --line: #8a8a8a;
+    --line-2: #b5b5b5;
+    --line-3: #d8d8d8;
+    --text: #fff;
+    --text-2: #f2f2f2;
+    --muted: #d8d8d8;
+    --dim: #bdbdbd;
+    --rose: #ff7aa2;
+    --rose-2: #ffc2d3;
+  }
+
+  .off-state,
+  .empty,
+  .font-run,
+  .callout {
+    background: #000;
+  }
+}
+
+/* Forced colors flatten the rose wash: use the system's selection for the switch and keep
+   focus marked. The color canvas is left alone so the reported color is still visible. */
+@media (forced-colors: active) {
+  .switch-ui {
+    forced-color-adjust: none;
+    border: 1px solid ButtonText;
+    background: Canvas;
+    box-shadow: none;
+  }
+
+  .switch-ui::after {
+    background: ButtonText;
+  }
+
+  .switch input:checked + .switch-ui {
+    border-color: Highlight;
+    background: Highlight;
+  }
+
+  .switch input:checked + .switch-ui::after {
+    background: HighlightText;
+  }
+
+  .switch input:focus-visible + .switch-ui {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+
+  .btn,
+  .copy {
+    border-color: ButtonText;
+  }
+
+  .copy[data-copied],
+  .copy[data-copy-state="copied"],
+  .copy[data-copy-failed],
+  .copy[data-copy-state="failed"] {
+    border-color: Highlight;
+  }
+
+  .swatch {
+    forced-color-adjust: none;
+  }
+
+  .font-run,
+  .row,
+  .field,
+  .callout {
+    border-color: CanvasText;
+  }
+}
