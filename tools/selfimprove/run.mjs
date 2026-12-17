@@ -30,6 +30,7 @@ import {
   runPixelBlock,
   createBaselinePixelSampler,
   createCachedPixelSampler,
+  createSlicePixelSampler,
 } from "./protocol.mjs";
 import { decodePngBytes } from "./png.mjs";
 
@@ -608,6 +609,12 @@ export function guardPixelFixture(meta) {
   }
   const baseline = createBaselinePixelSampler(fixture);
   const cached = createCachedPixelSampler(fixture);
+  let slice;
+  try {
+    slice = createSlicePixelSampler(fixture);
+  } catch (error) {
+    throw new DriverError("E_GUARD", `pixel slice sampler failed: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+  }
   const errors = [];
   const records = [];
   for (const point of fixture.points) {
@@ -631,6 +638,20 @@ export function guardPixelFixture(meta) {
         errors.push("pixel cached sampler returned mutated shared rgba");
       }
     }
+    let sliceResult;
+    try { sliceResult = slice.sample(point.x, point.y); } catch (error) {
+      errors.push(`pixel slice threw at (${point.x},${point.y}): ${bound(error?.message ?? error)}`); continue;
+    }
+    if (canonicalJSON(sliceResult) !== canonicalJSON(baseResult)) {
+      errors.push(`pixel slice result differs at (${point.x},${point.y})`);
+    }
+    if (sliceResult.ok) {
+      sliceResult.rgba[0] = (sliceResult.rgba[0] + 1) % 256;
+      const again = slice.sample(point.x, point.y);
+      if (!again.ok || again.rgba.join(",") !== point.rgba.join(",")) {
+        errors.push("pixel slice sampler returned mutated shared rgba");
+      }
+    }
     records.push({ kind: "point", x: point.x, y: point.y, result: baseResult });
   }
   for (let index = 0; index < fixture.invalid.length; index += 1) {
@@ -644,31 +665,38 @@ export function guardPixelFixture(meta) {
     if (canonicalJSON(cachedResult) !== canonicalJSON(baseResult)) {
       errors.push(`pixel cached invalid result differs at index ${index}`);
     }
+    let sliceResult;
+    try { sliceResult = slice.sample(entry.x, entry.y); } catch (error) {
+      errors.push(`pixel slice invalid[${index}] threw: ${bound(error?.message ?? error)}`); continue;
+    }
+    if (canonicalJSON(sliceResult) !== canonicalJSON(baseResult)) {
+      errors.push(`pixel slice invalid result differs at index ${index}`);
+    }
     records.push({ kind: "invalid", index, result: baseResult });
   }
   if (errors.length > 0) throw new DriverError("E_GUARD", `pixel guard failed: ${errors.slice(0, 4).join("; ")}`, EXIT_GUARD);
-  return { baseline, cached, digest: sha256Hex(canonicalJSON(records)) };
+  return { baseline, cached, slice, digest: sha256Hex(canonicalJSON(records)) };
 }
 
-function runPixelStrategy(meta, guard, iterations, roundNo) {
+function runPixelRound(meta, guard, iterations, roundNo, { candidateName, makeSampler }) {
   const fixture = meta.fixture;
   const points = fixture.points;
   const pixelIterations = Math.min(MAX_ITERATIONS, Math.max(iterations, 16));
   const expectedFp = runPixelBlock(guard.baseline, points, pixelIterations);
-  if (runPixelBlock(createCachedPixelSampler(fixture), points, pixelIterations) !== expectedFp) {
-    throw new DriverError("E_TAMPER", "pixel cached warmup fingerprint mismatch", EXIT_GUARD);
+  if (runPixelBlock(makeSampler(fixture), points, pixelIterations) !== expectedFp) {
+    throw new DriverError("E_TAMPER", `pixel ${candidateName} warmup fingerprint mismatch`, EXIT_GUARD);
   }
   const baselineSamples = [];
   const candidateSamples = [];
   const sequences = [["baseline", "candidate"], ["candidate", "baseline"], ["baseline", "candidate"]];
   for (const sequence of sequences) {
     for (const side of sequence) {
-      const sampler = side === "baseline" ? guard.baseline : createCachedPixelSampler(fixture);
+      const sampler = side === "baseline" ? guard.baseline : makeSampler(fixture);
       const t0 = hrtimeMs();
       const fp = runPixelBlock(sampler, points, pixelIterations);
       const t1 = hrtimeMs();
       const dt = validateDuration(t1 - t0, `${side} pixel duration`);
-      if (fp !== expectedFp) throw new DriverError("E_TAMPER", "pixel timed output fingerprint mismatch", EXIT_GUARD);
+      if (fp !== expectedFp) throw new DriverError("E_TAMPER", `pixel ${candidateName} timed output fingerprint mismatch`, EXIT_GUARD);
       (side === "baseline" ? baselineSamples : candidateSamples).push(dt);
     }
   }
@@ -679,7 +707,7 @@ function runPixelStrategy(meta, guard, iterations, roundNo) {
   const entry = {
     round: roundNo,
     target: "pixel",
-    candidate: "pixel-cache-v1",
+    candidate: candidateName,
     baseline_ms,
     best_ms: kept ? candidate_ms : baseline_ms,
     candidate_ms,
@@ -936,12 +964,24 @@ export async function executeRun(rawOptions = {}) {
       client, color, parentGolden, fixtures.corpus, options.iterations, 1
     );
     rounds.push(colorResult.entry);
-    const roundLimit = options.rounds === null ? 2 : options.rounds;
+    const roundLimit = options.rounds === null ? 3 : options.rounds;
     let pixelEntry = null;
+    let pixelSliceEntry = null;
     if (pixelGuard && roundLimit >= 2) {
-      const pixelResult = runPixelStrategy(pixelMeta, pixelGuard, options.iterations, rounds.length + 1);
+      const pixelResult = runPixelRound(pixelMeta, pixelGuard, options.iterations, rounds.length + 1, {
+        candidateName: "pixel-cache-v1",
+        makeSampler: createCachedPixelSampler,
+      });
       pixelEntry = pixelResult.entry;
       rounds.push(pixelEntry);
+    }
+    if (pixelGuard && roundLimit >= 3) {
+      const sliceResult = runPixelRound(pixelMeta, pixelGuard, options.iterations, rounds.length + 1, {
+        candidateName: "pixel-slice-v1",
+        makeSampler: createSlicePixelSampler,
+      });
+      pixelSliceEntry = sliceResult.entry;
+      rounds.push(pixelSliceEntry);
     }
     await client.close();
     client = null;
@@ -985,6 +1025,15 @@ export async function executeRun(rawOptions = {}) {
           candidate_ms: pixelEntry.candidate_ms,
           kept: pixelEntry.kept,
           reason: pixelEntry.reason,
+        }
+        : null,
+      pixelSlice: pixelSliceEntry
+        ? {
+          baseline_ms: pixelSliceEntry.baseline_ms,
+          best_ms: pixelSliceEntry.best_ms,
+          candidate_ms: pixelSliceEntry.candidate_ms,
+          kept: pixelSliceEntry.kept,
+          reason: pixelSliceEntry.reason,
         }
         : null,
       fixtures: {
@@ -1123,17 +1172,22 @@ export async function executeSelftest(options = {}) {
       const res = await executeRun({ ...baseOpts, outDir: path.join(workRoot, "clean"), iterations: 16 });
       const s = res.summary;
       const colorRound = s.rounds.find((r) => r.target === "color");
-      const pixelRound = s.rounds.find((r) => r.target === "pixel");
-      const ok = res.exitCode === EXIT_OK && s.ok === true && colorRound && colorRound.guard_pass &&
-        colorRound.kept && colorRound.candidate_ms < colorRound.baseline_ms &&
+      const pixelRound = s.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-cache-v1");
+      const sliceRound = s.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-slice-v1");
+      const ok = res.exitCode === EXIT_OK && s.ok === true &&
+        s.rounds.length === 3 && s.summary.kept === 3 &&
+        colorRound && colorRound.guard_pass && colorRound.kept && colorRound.candidate_ms < colorRound.baseline_ms &&
         s.best.strategy === "color-memo-v1" && s.summary.speedup > 1 &&
         pixelRound && pixelRound.guard_pass && pixelRound.kept &&
+        sliceRound && sliceRound.guard_pass && sliceRound.kept &&
+        sliceRound.candidate_ms < pixelRound.candidate_ms &&
+        s.pixel && s.pixel.kept && s.pixelSlice && s.pixelSlice.kept &&
         fs.existsSync(path.join(res.outDir, "summary.json")) &&
         fs.existsSync(path.join(res.outDir, "history.json"));
       return {
         ok,
         detail: ok
-          ? `color ${colorRound.baseline_ms.toFixed(3)}->${colorRound.candidate_ms.toFixed(3)} ms (${s.summary.speedup.toFixed(2)}x), pixel ${pixelRound.baseline_ms.toFixed(3)}->${pixelRound.candidate_ms.toFixed(3)} ms`
+          ? `color ${colorRound.baseline_ms.toFixed(3)}->${colorRound.candidate_ms.toFixed(3)} ms (${s.summary.speedup.toFixed(2)}x), pixel ${pixelRound.baseline_ms.toFixed(3)}->${pixelRound.candidate_ms.toFixed(3)} ms, slice ${sliceRound.baseline_ms.toFixed(3)}->${sliceRound.candidate_ms.toFixed(3)} ms`
           : `exit=${res.exitCode}; ${bound(JSON.stringify(s).slice(0, 180))}`,
       };
     });
@@ -1185,11 +1239,32 @@ export async function executeSelftest(options = {}) {
     });
 
     await check("tampered_timed_result_rejected", async () => {
+      // Calibrate the stateful flip threshold from the live corpus: the candidate must pass both
+      // guard passes and the warmup block, then flip an output row during the first timed block.
+      const parseable = fixtures.corpus.texts.filter((text) => color.parseColor(text).ok === true).length;
+      const guardCalls = 2 * (parseable + fixtures.corpus.rgba8.length);
+      const iterations = 24;
+      const threshold = guardCalls + iterations;
+      const candidatePath = path.join(workRoot, "bad-timed-stateful.mjs");
+      fs.writeFileSync(candidatePath, `let calls = 0;
+export function wrap(base) {
+  return {
+    parseColor: (text) => base.parseColor(text),
+    formatAll(color) {
+      calls += 1;
+      const rows = base.formatAll(color);
+      if (calls > ${threshold} && rows[0]) rows[0] = { ...rows[0], text: "#000" };
+      return rows;
+    },
+    fromRgba8: (...args) => base.fromRgba8(...args),
+  };
+}
+`);
       const res = await executeRun({
         ...baseOpts,
-        candidate: path.join(CANDIDATES_DIR, "bad-timed.mjs"),
+        candidate: candidatePath,
         outDir: path.join(workRoot, "bad-timed"),
-        iterations: 24,
+        iterations,
       });
       const s = res.summary;
       const round = s.rounds.find((r) => r.target === "color");
@@ -1384,7 +1459,7 @@ Options:
   --out <dir>             Output directory (default: repo/selfimprove-out)
   --candidate <file>      Optional candidate module exporting wrap(base) or color functions
   --iterations <n>        Timed operations per block, 1..256 (default: 24)
-  --rounds <n>            Target rounds, 1..3 (default: 2 when pixel fixture runs)
+  --rounds <n>            Target rounds, 1..3 (default: 3 when pixel fixture runs: color, pixel-cache, pixel-slice)
   --timeout <ms>          Per-worker-message timeout (default: 5000)
   --no-pixel              Skip the sample.png pixel strategy
   --require-isolation     Fail with exit 3 unless bwrap isolation works

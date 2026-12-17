@@ -499,6 +499,101 @@ export function createCachedPixelSampler(fixture) {
   };
 }
 
+/**
+ * Lazy base64-quantum pixel sampler. Validates the fixture length once, then decodes only the
+ * 4-character base64 quanta covering each requested pixel and caches the four RGBA bytes per
+ * coordinate (returning a fresh array so caller mutation cannot poison the cache). Raw rgba
+ * fixtures take a direct-index fast path. Coordinate/bounds errors match samplePixel exactly.
+ */
+export function createSlicePixelSampler(fixture) {
+  if (!fixture || typeof fixture !== "object") throw new Error("pixel fixture must be an object");
+  const width = fixture.width;
+  const height = fixture.height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error("pixel buffer length does not match dimensions");
+  }
+  if (width * height > PIXEL_MAX_PIXELS) throw new Error("pixel buffer exceeds the size cap");
+  const byteLength = width * height * 4;
+  const hasEncoded = typeof fixture.encodedRgba === "string";
+  const hasRaw = fixture.rgba !== undefined && fixture.rgba !== null;
+  let text = null;
+  let raw = null;
+  if (hasEncoded) {
+    text = fixture.encodedRgba;
+    if (text.length !== Math.ceil(byteLength / 3) * 4) {
+      throw new Error("pixel buffer length does not match dimensions");
+    }
+  } else if (hasRaw) {
+    raw = fixture.rgba;
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length !== byteLength) throw new Error("pixel buffer length does not match dimensions");
+  } else {
+    throw new Error("encoded pixel buffer must be a base64 string");
+  }
+  const padding = byteLength % 3 === 1 ? 2 : byteLength % 3 === 2 ? 1 : 0;
+  const lastQuadBase = text === null ? -1 : text.length - 4;
+  function decodeQuad(base) {
+    const c0 = text.charCodeAt(base), c1 = text.charCodeAt(base + 1);
+    const c2 = text.charCodeAt(base + 2), c3 = text.charCodeAt(base + 3);
+    if (c0 >= 128 || c1 >= 128 || c2 >= 128 || c3 >= 128) {
+      throw new Error("base64 pixel buffer has invalid characters");
+    }
+    const v0 = B64_LOOKUP[c0], v1 = B64_LOOKUP[c1];
+    if (v0 < 0 || v1 < 0) throw new Error("base64 pixel buffer has invalid characters");
+    let v2, v3;
+    if (c2 === 61) {
+      if (base !== lastQuadBase || padding !== 2 || c3 !== 61) throw new Error("base64 pixel buffer has misplaced padding");
+      v2 = 0; v3 = 0;
+    } else if (c3 === 61) {
+      if (base !== lastQuadBase || padding !== 1) throw new Error("base64 pixel buffer has misplaced padding");
+      v2 = B64_LOOKUP[c2];
+      if (v2 < 0) throw new Error("base64 pixel buffer has invalid characters");
+      v3 = 0;
+    } else {
+      if (base === lastQuadBase && padding !== 0) throw new Error("base64 pixel buffer has misplaced padding");
+      v2 = B64_LOOKUP[c2]; v3 = B64_LOOKUP[c3];
+      if (v2 < 0 || v3 < 0) throw new Error("base64 pixel buffer has invalid characters");
+    }
+    return (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+  }
+  const cache = new Map();
+  return {
+    sample(x, y) {
+      if (typeof x !== "number" || typeof y !== "number" || !Number.isInteger(x) || !Number.isInteger(y) || Object.is(x, -0) || Object.is(y, -0)) {
+        return { ok: false, error: { kind: "invalid_coordinate", message: "Pixel coordinates must be whole numbers." } };
+      }
+      if (x < 0 || y < 0 || x >= width || y >= height) {
+        return { ok: false, error: { kind: "out_of_bounds", message: `Pixel (${x}, ${y}) is outside the ${width}×${height} image.` } };
+      }
+      const key = y * width + x;
+      let rgba = cache.get(key);
+      if (rgba === undefined) {
+        const offset = key * 4;
+        if (raw !== null) {
+          rgba = [raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]];
+        } else {
+          const quantum = Math.floor(offset / 3);
+          const base = quantum * 4;
+          const t0 = decodeQuad(base);
+          const rem = offset - quantum * 3;
+          if (rem === 0) {
+            const t1 = decodeQuad(base + 4);
+            rgba = [(t0 >>> 16) & 255, (t0 >>> 8) & 255, t0 & 255, (t1 >>> 16) & 255];
+          } else if (rem === 1) {
+            const t1 = decodeQuad(base + 4);
+            rgba = [(t0 >>> 8) & 255, t0 & 255, (t1 >>> 16) & 255, (t1 >>> 8) & 255];
+          } else {
+            const t1 = decodeQuad(base + 4);
+            rgba = [t0 & 255, (t1 >>> 16) & 255, (t1 >>> 8) & 255, t1 & 255];
+          }
+        }
+        cache.set(key, rgba);
+      }
+      return { ok: true, x, y, rgba: rgba.slice() };
+    },
+  };
+}
+
 function foldPixelResult(state, result) {
   if (result.ok === true) {
     fnvPair("p1", state);

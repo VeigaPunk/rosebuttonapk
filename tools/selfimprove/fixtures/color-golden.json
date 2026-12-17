@@ -2,7 +2,7 @@
   "schema": "rosebutton.selfimprove.golden.v1",
   "source": "app/src/main/assets/rosebuttonxxt/src/color/index.js",
   "corpus": "tools/selfimprove/fixtures/color-guard-corpus.json",
-  "corpusSha256": "9728614d3f4d0aec822ad2d26755e0582299ae6ccff5f6b08969f28a6973e589",
-  "digest": "641d1dd1f10c8226fe3cb6529ce7d936f97ba0dc760dcce0a41adbd31248241f",
-  "canonicalBytes": 344584
+  "corpusSha256": "acee14641c5b9583dd67c05f1f36e430fedcaf3c44414216703dffe21c10d0d0",
+  "digest": "94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35",
+  "canonicalBytes": 506724
 }

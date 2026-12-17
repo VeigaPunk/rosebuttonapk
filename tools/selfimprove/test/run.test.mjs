@@ -48,7 +48,7 @@ function runCli(args, options = {}) {
   return { ...result, elapsedMs: Date.now() - started };
 }
 
-test("CLI clean run keeps both candidates, prints JSON and writes summary/history", () => {
+test("CLI clean run keeps all three candidates, prints JSON and writes summary/history", () => {
   const out = tempOut("clean");
   const run = runCli(["--out", out, "--iterations", "16"]);
   assert.equal(run.status, EXIT_OK, run.stderr);
@@ -56,44 +56,106 @@ test("CLI clean run keeps both candidates, prints JSON and writes summary/histor
   assert.equal(summary.ok, true);
   assert.equal(summary.schema, "rosebutton.selfimprove.v1");
   assert.ok(summary.isolation === "bwrap" || summary.isolation === "child-process");
-  assert.equal(summary.rounds.length, 2);
+  assert.equal(summary.rounds.length, 3);
+  assert.deepEqual(summary.rounds.map((r) => [r.round, r.target, r.candidate]), [
+    [1, "color", "color-memo-v1"],
+    [2, "pixel", "pixel-cache-v1"],
+    [3, "pixel", "pixel-slice-v1"],
+  ]);
+  assert.equal(summary.strategies.length, 3);
   const colorRound = summary.rounds.find((r) => r.target === "color");
-  const pixelRound = summary.rounds.find((r) => r.target === "pixel");
+  const cacheRound = summary.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-cache-v1");
+  const sliceRound = summary.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-slice-v1");
   assert.equal(colorRound.guard_pass, true);
   assert.equal(colorRound.kept, true);
   assert.equal(colorRound.reason, "kept");
   assert.ok(colorRound.candidate_ms < colorRound.baseline_ms);
   assert.equal(summary.best.strategy, "color-memo-v1");
-  assert.equal(summary.summary.kept, 2);
+  assert.equal(summary.summary.kept, 3);
+  assert.equal(summary.summary.rejected, 0);
+  assert.equal(summary.summary.guardFailures, 0);
   assert.ok(summary.summary.speedup > 1);
-  assert.equal(pixelRound.guard_pass, true);
-  assert.equal(pixelRound.kept, true);
-  assert.ok(pixelRound.candidate_ms < pixelRound.baseline_ms);
+  assert.equal(cacheRound.guard_pass, true);
+  assert.equal(cacheRound.kept, true);
+  assert.ok(cacheRound.candidate_ms < cacheRound.baseline_ms);
+  assert.equal(sliceRound.guard_pass, true);
+  assert.equal(sliceRound.kept, true);
+  assert.ok(sliceRound.candidate_ms < sliceRound.baseline_ms);
+  assert.ok(sliceRound.candidate_ms < cacheRound.candidate_ms);
+  assert.equal(summary.pixel.kept, true);
+  assert.equal(summary.pixel.candidate_ms, cacheRound.candidate_ms);
+  assert.equal(summary.pixelSlice.kept, true);
+  assert.equal(summary.pixelSlice.candidate_ms, sliceRound.candidate_ms);
   assert.deepEqual(fs.readdirSync(out).sort(), ["history.json", "summary.json"]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "summary.json"), "utf8")), summary);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "history.json"), "utf8")), summary.history);
+  assert.equal(summary.history.length, 3);
+});
+
+test("CLI --rounds 2 stays backward compatible (color + pixel-cache-v1, no pixelSlice)", () => {
+  const out = tempOut("rounds2");
+  const run = runCli(["--out", out, "--rounds", "2", "--iterations", "16"]);
+  assert.equal(run.status, EXIT_OK, run.stderr);
+  const summary = JSON.parse(run.stdout);
+  assert.equal(summary.ok, true);
+  assert.equal(summary.rounds.length, 2);
+  assert.deepEqual(summary.rounds.map((r) => r.candidate), ["color-memo-v1", "pixel-cache-v1"]);
+  assert.equal(summary.summary.kept, 2);
+  assert.equal(summary.pixel.kept, true);
+  assert.equal(summary.pixelSlice, null);
   assert.equal(summary.history.length, 2);
 });
 
-test("CLI bad-guard candidate fails nonzero and records a rejected round", () => {
+test("CLI bad-guard candidate fails nonzero and records a rejected color round while pixel rounds keep", () => {
   const out = tempOut("bad-guard");
   const run = runCli(["--out", out, "--candidate", path.join(candidates, "bad-guard.mjs"), "--iterations", "4"]);
   assert.equal(run.status, EXIT_GUARD, run.stderr);
   const summary = JSON.parse(run.stdout);
   assert.equal(summary.ok, false);
   assert.equal(summary.error.code, "E_GUARD");
+  assert.equal(summary.rounds.length, 3);
   const round = summary.rounds.find((r) => r.target === "color");
   assert.equal(round.guard_pass, false);
   assert.equal(round.kept, false);
   assert.equal(round.reason, "guard_failed");
   assert.ok(round.guard_errors.length > 0);
+  assert.ok(round.guard_errors.some((e) => /guard digest mismatch|mutation-safety digest mismatch/.test(e)));
+  const pixelRounds = summary.rounds.filter((r) => r.target === "pixel");
+  assert.deepEqual(pixelRounds.map((r) => r.candidate), ["pixel-cache-v1", "pixel-slice-v1"]);
+  assert.ok(pixelRounds.every((r) => r.guard_pass === true && r.kept === true));
+  assert.equal(summary.pixel.kept, true);
+  assert.equal(summary.pixelSlice.kept, true);
+  assert.equal(summary.summary.kept, 2);
+  assert.equal(summary.summary.rejected, 1);
+  assert.equal(summary.summary.guardFailures, 1);
   assert.equal(summary.best.strategy, "baseline");
   assert.equal(summary.best.ms, summary.baseline.ms);
-  assert.ok(summary.summary.guardFailures >= 1);
   const written = JSON.parse(fs.readFileSync(path.join(out, "summary.json"), "utf8"));
   assert.equal(written.error.code, "E_GUARD");
   const history = JSON.parse(fs.readFileSync(path.join(out, "history.json"), "utf8"));
   assert.equal(history.length, summary.rounds.length);
+});
+
+test("CLI bad-cache candidate is rejected by mutation guard while both pixel rounds keep", () => {
+  const out = tempOut("bad-cache");
+  const run = runCli(["--out", out, "--candidate", path.join(candidates, "bad-cache.mjs"), "--iterations", "4"]);
+  assert.equal(run.status, EXIT_GUARD, run.stderr);
+  const summary = JSON.parse(run.stdout);
+  assert.equal(summary.ok, false);
+  assert.equal(summary.error.code, "E_GUARD");
+  assert.equal(summary.rounds.length, 3);
+  const colorRound = summary.rounds.find((r) => r.target === "color");
+  assert.equal(colorRound.guard_pass, false);
+  assert.equal(colorRound.kept, false);
+  assert.equal(colorRound.reason, "guard_failed");
+  assert.ok(colorRound.guard_errors.some((e) => /mutation|formatAll/i.test(e)));
+  const pixelRounds = summary.rounds.filter((r) => r.target === "pixel");
+  assert.deepEqual(pixelRounds.map((r) => r.candidate), ["pixel-cache-v1", "pixel-slice-v1"]);
+  assert.ok(pixelRounds.every((r) => r.guard_pass === true && r.kept === true));
+  assert.equal(summary.summary.kept, 2);
+  assert.equal(summary.summary.rejected, 1);
+  assert.equal(summary.summary.guardFailures, 1);
+  assert.equal(summary.best.strategy, "baseline");
 });
 
 test("CLI stray stdout spoof fails closed as tamper", () => {
@@ -164,6 +226,9 @@ test("CLI --selftest runs all host and engine adversarial checks", () => {
   assert.equal(selftest.ok, true);
   assert.ok(selftest.checks.length >= 12);
   for (const check of selftest.checks) assert.equal(check.ok, true, `${check.id}: ${check.detail}`);
+  const cleanCheck = selftest.checks.find((check) => check.id === "clean_good_candidate_keeps");
+  assert.ok(cleanCheck);
+  assert.match(cleanCheck.detail, /slice/);
   assert.ok(fs.existsSync(path.join(out, "selftest.json")));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "selftest.json"), "utf8")), selftest);
 });
