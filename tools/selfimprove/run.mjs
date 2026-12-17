@@ -1215,7 +1215,7 @@ export async function executeSelftest(options = {}) {
     });
 
     await check("clean_good_candidate_keeps", async () => {
-      const res = await executeRun({ ...baseOpts, outDir: path.join(workRoot, "clean"), iterations: 16 });
+      const res = await executeRun({ ...baseOpts, outDir: path.join(workRoot, "clean"), iterations: 32 });
       const s = res.summary;
       const colorRound = s.rounds.find((r) => r.target === "color");
       const pixelRound = s.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-cache-v1");

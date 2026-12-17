@@ -50,7 +50,7 @@ function runCli(args, options = {}) {
 
 test("CLI clean run keeps all four candidates, prints JSON and writes summary/history", () => {
   const out = tempOut("clean");
-  const run = runCli(["--out", out, "--iterations", "16"]);
+  const run = runCli(["--out", out, "--iterations", "24"]);
   assert.equal(run.status, EXIT_OK, run.stderr);
   const summary = JSON.parse(run.stdout);
   assert.equal(summary.ok, true);
@@ -101,7 +101,7 @@ test("CLI clean run keeps all four candidates, prints JSON and writes summary/hi
 
 test("CLI --rounds 2 stays backward compatible (color + pixel-cache-v1, no pixelSlice)", () => {
   const out = tempOut("rounds2");
-  const run = runCli(["--out", out, "--rounds", "2", "--iterations", "16"]);
+  const run = runCli(["--out", out, "--rounds", "2", "--iterations", "24"]);
   assert.equal(run.status, EXIT_OK, run.stderr);
   const summary = JSON.parse(run.stdout);
   assert.equal(summary.ok, true);
@@ -116,7 +116,7 @@ test("CLI --rounds 2 stays backward compatible (color + pixel-cache-v1, no pixel
 
 test("CLI --rounds 3 stops at pixel-slice-v1 (color + cache + slice, no pixelSextet)", () => {
   const out = tempOut("rounds3");
-  const run = runCli(["--out", out, "--rounds", "3", "--iterations", "16"]);
+  const run = runCli(["--out", out, "--rounds", "3", "--iterations", "24"]);
   assert.equal(run.status, EXIT_OK, run.stderr);
   const summary = JSON.parse(run.stdout);
   assert.equal(summary.ok, true);

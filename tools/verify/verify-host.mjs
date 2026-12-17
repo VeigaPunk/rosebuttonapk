@@ -341,7 +341,7 @@ function checkSelfImproveTests() {
   if (testFiles.length === 0) {
     return record('selfImproveTests', 'FAIL', 'tools/selfimprove/test exists but has no *.test.mjs files');
   }
-  const args = ['--test', '--test-reporter=tap', ...testFiles];
+  const args = ['--test', '--test-concurrency=1', '--test-reporter=tap', ...testFiles];
   const res = runCommand(process.execPath, args, { timeoutMs: 300_000 });
   const command = formatCommand('node', args);
   const stats = {};

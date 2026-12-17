@@ -489,4 +489,13 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   136 tests; `verify-image` 9/9.
 - **Documentation**: this section plus README/MEASUREMENT/Contract updates in the round-4
   merge commits; emulator gate extension lives in `tools/verify/verify-emulator.sh` +
-  `tools/verify/verify-emulator-fixtures.mjs` (round 5 follow-up if any check remains red).
+  `tools/verify/verify-emulator-fixtures.mjs`.
+- **Extended emulator gate** (0.2.1 APK, `ANDYPIP_GPU=swiftshader`, isolated instance, no
+  live DualSense attached): **62 PASS / 5 FAIL / 4 SKIP**. All pre-round-4 checks keep passing
+  (`adbForward`, legacy HTTP, tabs, studio page/scroll, secret scan, cleanup). The failing
+  checks are the new live-UI automation cases: `studioProbeServices` (intermittent; passed in
+  the lane's earlier run), `studioGenerateMock`, `xxtColorFormats`, `bridgeUiPress`, and
+  `studioSelfImprove` (validator required a string `timestamp`; Kotlin `SelfImproveHistory`
+  stores finite numeric timestamps — validator fixed in `2dd9bdc` after that run). Remaining
+  four live-UI checks are open follow-up. Self-improve test timing stability: CLI/self-test
+  rounds use 24/32 iterations and verify-host runs the three test files serially.
