@@ -239,8 +239,8 @@ function validateImageDimensions(width, height, name) {
 }
 
 // PNGs decode straight from bytes so alpha is never premultiplied by a canvas. Valid interlaced
-// PNGs and files the browser rejects from this strict decoder fall back to the canvas decoder
-// below; a browser-accepted malformed PNG therefore keeps the browser's premultiplied result.
+// PNGs and files the browser rejects from this strict decoder fall back to the browser decoder
+// below (WebGL straight readback when available, otherwise the premultiplied 2D canvas path).
 async function decodePngExact(bytes, name) {
   let decoded;
   try {
@@ -259,7 +259,81 @@ async function decodePngExact(bytes, name) {
   return { width: decoded.width, height: decoded.height, rgba: decoded.rgba, decoder: "png-straight" };
 }
 
+// Read straight RGBA through WebGL with UNPACK_PREMULTIPLY_ALPHA_WEBGL disabled. A 2D canvas
+// premultiplies during drawImage/getImageData, which shifts semi-transparent channels and zeroes
+// RGB under alpha 0 ([68,85,102,128] -> [68,86,102,128], [0,0,255,0] -> [0,0,0,0]). Returns null
+// when WebGL or the texture size is unavailable so callers fall back to the canvas reader.
+function readWebglPixels(source, width, height) {
+  if (typeof document === "undefined" || !document || typeof document.createElement !== "function") {
+    return null;
+  }
+  let gl = null;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    gl = canvas.getContext("webgl", {
+      alpha: true,
+      antialias: false,
+      depth: false,
+      premultipliedAlpha: false,
+      preserveDrawingBuffer: true,
+      stencil: false,
+    });
+  } catch {
+    gl = null;
+  }
+  if (!gl) return null;
+  let texture = null;
+  let framebuffer = null;
+  try {
+    const maxTexture = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    if (Number.isFinite(maxTexture) && maxTexture > 0 && (width > maxTexture || height > maxTexture)) {
+      return null;
+    }
+    const viewportDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    if (viewportDims && (width > viewportDims[0] || height > viewportDims[1])) return null;
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    if (typeof gl.UNPACK_COLORSPACE_CONVERSION_WEBGL === "number") {
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    }
+    texture = gl.createTexture();
+    if (!texture) return null;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    if (gl.getError() !== gl.NO_ERROR) return null;
+    framebuffer = gl.createFramebuffer();
+    if (!framebuffer) return null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+    const bytes = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    if (gl.getError() !== gl.NO_ERROR) return null;
+    return new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  } catch {
+    return null;
+  } finally {
+    try {
+      if (framebuffer) gl.deleteFramebuffer(framebuffer);
+      if (texture) gl.deleteTexture(texture);
+      const lose = gl.getExtension("WEBGL_lose_context");
+      if (lose) lose.loseContext();
+    } catch {
+      // Ignore cleanup failures.
+    }
+  }
+}
+
+// Prefer the straight-alpha WebGL reader and fall back to the 2D canvas path when unavailable.
 function readRgbaPixels(source, width, height, name) {
+  const exact = readWebglPixels(source, width, height);
+  if (exact) return { rgba: exact, straight: true };
   let context = null;
   if (typeof OffscreenCanvas === "function") {
     try {
@@ -298,7 +372,7 @@ function readRgbaPixels(source, width, height, name) {
   if (!image || !image.data || image.data.length !== width * height * 4) {
     throw new Error(`Cannot decode ${name}: the image pixels could not be read.`);
   }
-  return image.data;
+  return { rgba: image.data, straight: false };
 }
 
 function decodeWithImageElement(url, name) {
@@ -309,8 +383,13 @@ function decodeWithImageElement(url, name) {
         const width = image.naturalWidth;
         const height = image.naturalHeight;
         validateImageDimensions(width, height, name);
-        const rgba = readRgbaPixels(image, width, height, name);
-        resolve({ width, height, rgba, decoder: "html-image" });
+        const pixels = readRgbaPixels(image, width, height, name);
+        resolve({
+          width,
+          height,
+          rgba: pixels.rgba,
+          decoder: pixels.straight ? "html-image-webgl-straight" : "html-image",
+        });
       } catch (error) {
         reject(error);
       }
@@ -341,8 +420,13 @@ async function decodeImageBlob(blob, name, previewUrl, bytes, format) {
     const width = bitmap?.width;
     const height = bitmap?.height;
     validateImageDimensions(width, height, name);
-    const rgba = readRgbaPixels(bitmap, width, height, name);
-    return { width, height, rgba, decoder: "createImageBitmap" };
+    const pixels = readRgbaPixels(bitmap, width, height, name);
+    return {
+      width,
+      height,
+      rgba: pixels.rgba,
+      decoder: pixels.straight ? "createImageBitmap-webgl-straight" : "createImageBitmap",
+    };
   } finally {
     if (typeof bitmap?.close === "function") {
       try {
@@ -465,13 +549,13 @@ function handlePreviewLoad() {
     const width = pixelPreviewImg.naturalWidth;
     const height = pixelPreviewImg.naturalHeight;
     validateImageDimensions(width, height, "sample.png");
-    const rgba = readRgbaPixels(pixelPreviewImg, width, height, "sample.png");
+    const pixels = readRgbaPixels(pixelPreviewImg, width, height, "sample.png");
     currentImage = {
       width,
       height,
-      rgba,
+      rgba: pixels.rgba,
       format: "png",
-      decoder: "html-image",
+      decoder: pixels.straight ? "html-image-webgl-straight" : "html-image",
       previewSrc: sampleAssetUrl,
       name: "sample.png",
       kind: "sample",

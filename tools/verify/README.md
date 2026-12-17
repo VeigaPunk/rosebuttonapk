@@ -328,6 +328,36 @@ does not exist the script records `SKIP` and exits `0`. When it exists it checks
 
 Evidence JSON schema is versioned by that script.
 
+## `verify-xxt-browser.mjs`
+
+```sh
+node tools/sync-assets.mjs
+node tools/verify/verify-xxt-browser.mjs [--root <dir>] [--evidence <json-path>]
+                                         [--chromium <path>] [--timeout <ms>]
+```
+
+Optional headless-Chromium check of the synced `rosebuttonxxt` Android page
+(`app/src/main/assets/rosebuttonxxt/index.html` + `xxt-android.js`). Requires a
+Chromium/Chrome binary (`--chromium`, `CHROMIUM_PATH`, or auto-detected under
+`/usr/bin`), Node 24, and zero npm packages; run `node tools/sync-assets.mjs` first so
+the synced copy matches `web/xxt-android.js`. It serves the asset tree on loopback with
+a mock same-origin `/opendesign/generated/<id>` route mapped to
+`fixtures/image/{small-rgba,small-palette-trns}.png` and drives the page over CDP:
+
+- bundled `sample.png` default pixel (100,100) exact;
+- file input on `small-rgba.png` (including `[119,136,153,0]` alpha 0),
+  `small-palette-trns.png` (`[0,0,255,0]`, `[0,255,0,128]`) and 16-bit `small-rgb16.png`;
+- `?handoff=/opendesign/generated/{rgba,trns}` straight-alpha sampling (fails on the
+  2D-canvas premultiplied result `[68,86,102,128]` / `[0,0,255,0] -> [0,0,0,0]`);
+- invalid/traversal handoff ids fall back to `sample.png`; no page exceptions.
+
+Default evidence is `/fast/scratch/rosebuttonapk/evidence/xxt-browser-verify.json`
+(schema `rosebutton.verify.xxt-browser.v1`); temporary Chromium profiles are created
+under `$RBAPK_TMP` (default `/fast/scratch/rosebuttonapk/tmp`) and removed on exit.
+Exit codes: `0` PASS, `1` FAIL (including caught runtime failures), `2` CLI usage or
+missing Chromium/assets preflight error. This browser check is standalone
+and not part of the default `verify-host`/`verify-image` gates.
+
 ## Notes
 
 - No npm dependencies are used; `node:test`, `node:http`, `node:zlib`,
