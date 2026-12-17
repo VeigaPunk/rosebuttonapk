@@ -1,5 +1,10 @@
 # Round 2 implementation contract — rosebuttonapk
 
+> **Status (round 3/4, verified against base `6011b86`):** §0–§5 define the round-2 slice
+> contract; §6 records the round-3 deltas; §7 records the round-4 documentation baseline. The
+> merged tree currently has **4 tabs**, **28** `RosebuttonNative` methods and **15** loopback
+> routes (10 GET + 5 POST).
+
 Normative interfaces for the round-2 slices. Scope is **only**
 `/home/vgpnk/Projects/rosebuttonapk`. Sibling checkouts are read-only references. All work happens
 in a per-slice git worktree and is integrated by the parent; do not push, do not touch global
@@ -11,12 +16,21 @@ reference, but this contract wins for interfaces.
 
 ## 0. Final product shape
 
+- Current merged inventory (base `6011b86`): 4 tabs in `MainActivity.kt` with labels
+  `rosebutton`, `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`,
+  `/rosebuttonxxt/index.html`, `/bridge/index.html`, `/studio/index.html`; **28**
+  `@JavascriptInterface` methods in `RosebuttonNative.kt` (13 round-1 + 15 round-2/3); **15**
+  loopback routes in `BridgeHttpServer.kt` (10 GET + 5 POST); synced assets 58 files /
+  2,469,308 bytes (`tools/sync-assets.mjs --check` clean). See §2 for the full
+  interface/route contract.
 - APK tabs stay 4: `rosebutton`, `rosebuttonxxt`, `bridge`, `studio` (4th tab owns the
   OpenDesign image studio, image inspector, self-improvement, and settings/services; `bridge`
   page gains a full-width Spatial section). Labels may be shortened for 360dp fit; every tab
   maps to a real `assets/<dir>/index.html`.
-- Existing 3 tabs and all current endpoints/JS methods/tests remain working (`components` list
-  stays exactly the existing 6 ids; schema `rosebutton.bridge.v1` unchanged).
+- The existing 3 tabs (`rosebutton`, `rosebuttonxxt`, `bridge`) and all current
+  endpoints/JS methods/tests remain working (`components` list stays exactly the existing 6
+  ids; schema `rosebutton.bridge.v1` unchanged); `xxt` is the shortened UI label for the
+  `rosebuttonxxt` tab.
 - All dynamic/network/secret work is native Kotlin; WebView pages keep `connect-src 'none'`
   (no external URL literals in `web/**` or `app/src/main/assets/**`; verify-assets scans them).
 
@@ -115,8 +129,10 @@ runs it:
     `gpt-image-2.6-flare`), `openDesign.apiKey` (secret, write-only), `hostRelay.url` (default
     `http://10.0.2.2:5189`), `hostRelay.token` (secret, write-only), `localModel.url` (default
     `""`), `probeTimeoutMs` (default 2000, clamp 500..5000);
-  - `sanitizeSettings(...)` returns only non-secret fields + `hasApiKey`/`hasRelayToken` booleans,
-    never secret values; omitted secret on save = keep, `""` = clear.
+  - `sanitizeSettings(...)` returns only non-secret fields + `hasApiKey`/`hasToken` booleans,
+    never secret values; omitted/`null` secret on save = keep, `""` = clear, non-empty replaces.
+    Secrets are write-only: stored encrypted with Android KeyStore AES-256-GCM
+    (`AndroidSettingsBackend`), never returned to the WebView, logged, or emitted over HTTP.
 
 Android-specific store (`SecretStore` uses `AndroidKeyStore` AES-256-GCM + app-private
 `SharedPreferences("rosebutton.settings", MODE_PRIVATE)`) and image storage/export live in the
@@ -128,11 +144,17 @@ interfaces for storage (`SettingsBackend`, `GeneratedImageStore`) and tests with
 All methods return JSON strings, never echo secrets or signed URLs; no throwing.
 
 - `spatial(): String` → `{ok:true,text,spatial}` or `{ok:false,code:"E_NO_DATA",message}`.
+- `spatialWindow(windowMs: Double): String` → same envelope as `spatial()` with the requested
+  window rounded and clamped to **20..2000 ms**; non-finite (`NaN`/`∞`) defaults to **200 ms**
+  (`SpatialComputer.clampWindow`). The bridge UI's `windowMs` field (`#spatial-window`) calls
+  `spatialWindow(ms)` when present and falls back to `spatial()`.
 - `state()` includes `"spatial": <snapshot|null>` in addition to existing fields.
 - `settings(): String` →
   `{"ok":true,"schema":"rosebutton.settings.v1","openDesign":{"baseUrl":"...","model":"gpt-image-2.6-flare","hasApiKey":false},"hostRelay":{"url":"http://10.0.2.2:5189","hasToken":false},"localModel":{"url":""},"probeTimeoutMs":2000}`.
 - `saveSettings(json: String?): String` → validates/persists partial JSON (same shape; secret
-  fields omitted=keep, `""`=clear), returns sanitized `settings()` or `{ok:false,code,message}`.
+  fields omitted/`null`=keep, `""`=clear, non-empty replaces; secrets encrypted via Android
+  KeyStore AES-256-GCM), returns sanitized `settings()` or `{ok:false,code,message}`. Secrets
+  are write-only and never echoed to JS, logs or HTTP.
 - `openDesignCatalog(refresh: Boolean): String` → offline bundled catalog by default; if
   `refresh=true`, native GET public catalog (anonymous, no key) and parse; on failure return
   bundled catalog with `"offline":true` and warning. Shape:
@@ -150,7 +172,8 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
   `{ok:true,task_id,status:"queued|running|succeeded|failed",assets:[{id,name,mime,bytes,sha256,width,height,url:"https://appassets.androidplatform.net/opendesign/generated/<id>",sidecar:{...}}],error?}`.
   Never include signed URL in response; task id validated `[A-Za-z0-9._-]{1,128}`.
 - `openDesignImageList(): String` → `{ok:true,images:[{id,created_at,model,prompt(≤200),mime,bytes,sha256,width,height,url}]}`.
-- `openDesignImageMeta(id: String?): String` → `{ok:true,image,sidecar}` for stored generation.
+- `openDesignImageMeta(id: String?): String` → `{ok:true,image,sidecar}` for stored generation
+  (`E_ARGUMENT` on invalid id, `E_NOT_FOUND` when absent).
 - `openDesignExportImage(id: String?, action: String?): String` → action `"save"` writes image
   to `MediaStore.Images` (API 29+, `IS_PENDING`) and sidecar to `MediaStore.Downloads`; action
   `"share"` saves to MediaStore (or app cache) and opens `ACTION_SEND` chooser with
@@ -161,22 +184,71 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
   bridge WebView); returns `{ok:true,id}` or `{ok:false,code:"E_ARGUMENT"}`.
 - `probeServices(): String` → free read-only probes of configured `openDesign.baseUrl` (GET
   `/models?expand=schema&include_audio=false` only if key configured; no Authorization in
-  output), public catalog, host relay `/health` (Bearer only if token configured), local model
-  `/health`, loopback bridge; returns `{ok:true,checked_at,services:{...}}`, each
-  `{configured,ok,status?,latency_ms?,error?}` without secrets/signed URLs.
+  output), public catalog, host relay `/health` (Bearer only if token configured, attached only
+  to the configured relay origin), local model `/health`, loopback bridge; returns
+  `{ok:true,checked_at,services:{openDesign,publicCatalog,hostRelay,localModel,loopbackBridge}}`,
+  each `{configured,ok,status?,latency_ms?,error?}` without secrets/signed URLs.
 - `selfImproveHistory(): String`, `saveSelfImproveHistory(json: String?): String` → bounded
   (≤64 KiB) non-secret history JSON persisted in SharedPreferences; returns `{ok:true,history}`
   or `{ok:false,code,message}`.
-- Existing methods/endpoints unchanged. `BridgeRuntime.VERSION` remains `"0.1.0"` unless wave B
-  tests are updated deliberately (contract: keep `"0.1.0"` in runtime schema; APK versionName
-  bumps to 0.2.0 in Gradle).
+- Complete `window.RosebuttonNative` inventory (**28 methods**): round-1 13 (`status`, `state`,
+  `components`, `command`, `feedFrame`, `calibration`, `correlation`, `setCorrelation`,
+  `loadProfile`, `profile`, `press`, `measureDemo`, `syncHost`) + round-2/3 15 (`spatial`,
+  `spatialWindow`, `settings`, `saveSettings`, `openDesignCatalog`, `openDesignDryRun`,
+  `openDesignSubmit`, `openDesignTaskStatus`, `openDesignImageList`, `openDesignImageMeta`,
+  `openDesignExportImage`, `openDesignOpenExternal`, `probeServices`, `selfImproveHistory`,
+  `saveSelfImproveHistory`). Existing methods/endpoints remain backwards compatible.
+  `BridgeRuntime.VERSION` remains `"0.1.0"`; APK versionName is `0.2.0` in Gradle.
+- `press(control: String?, event: String?, durationMs: Double): String` — resolves the active
+  profile action **and executes it** (not a dry run). `event` is `press|release`; non-finite or
+  non-positive `durationMs` becomes `0`; missing control/event returns `E_ARGUMENT`. Execution:
+  Android actions run via `su -c <android_command>` when `su -c id` succeeds
+  (`AndroidActionExecutor`, 3 s timeout; without `su` the command is recorded/logged and still
+  returned), bridge commands via `ForceController` (incl. `mic:toggle`), profile switches, and
+  mic toggle. Returns `{ok:true,control,event,profile,action,android_command,bridge_command,
+  pointer}` plus optional `profile_changed`/`profile_after`/`mic_muted`. `POST /press` and the
+  bridge UI "Resolve press" call this same `ProfileEngine.press` path; loopback remains
+  unauthenticated on `127.0.0.1:5190` by contract.
+- `syncHost(url: String?): String` — `null`/blank uses the configured `hostRelay.url`; an
+  explicit URL is trimmed, trailing `/` stripped, and must start with `http://`/`https://` (else
+  `E_ARGUMENT`). GETs `<base>/state` with 3 s connect/read timeouts and
+  `Accept: application/json`; a stored `hostRelay.token` is sent as
+  `Authorization: Bearer <token>` **only when `<base>` is same-origin (scheme, host, effective
+  port) with the configured `hostRelay.url`** — never to an arbitrary URL. On 2xx the parsed
+  JSON is stored as state `host_state` and `{ok:true}` is returned; non-2xx or transport failure
+  returns `{ok:false,code:"E_HOST",message}`.
 
-### HTTP loopback additions (AndroidIntegration; GET-only for new read routes)
+### HTTP loopback routes (`BridgeHttpServer.kt`; current 15 endpoints: 10 GET + 5 POST)
 
-`GET /spatial` → same JSON as `spatial()`. `GET /settings` → sanitized settings.
-`GET /services` → `probeServices()` JSON. `GET /openDesign/catalog` → offline catalog JSON.
-`GET /self-improve` → history JSON. No secret writes or paid generation over unauthenticated
-loopback; keep existing 1 MiB body cap, `GET/POST` routes and tests.
+Server binds only `127.0.0.1:5190` (`BridgeHttpServer`, started in `BridgeRuntime.init`; 4
+worker threads, 5 s socket timeout, 1 MiB body cap, `OPTIONS` → 204, GET/POST only, other
+methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contract).
+
+- GET (10): `/health`, `/state`, `/components`, `/profile`, `/correlation`, `/spatial`,
+  `/settings`, `/services`, `/openDesign/catalog`, `/self-improve`.
+  - `GET /spatial` → same JSON as `spatial()` (200 ms default); `?window_ms=N` (alias
+    `?windowMs=N`) selects the window via `spatialWindowJson`; the query value must parse as a
+    positive finite number or the server returns HTTP 400
+    `{ok:false,code:"E_ARGUMENT",message}`, while valid positive values are rounded and clamped
+    to 20..2000 ms.
+  - `GET /settings` → sanitized settings; `GET /services` → `probeServices()` JSON;
+    `GET /openDesign/catalog` → bundled offline catalog (`openDesignCatalogJson(false)`);
+    `GET /self-improve` → `{ok:true,history}` persisted history.
+- POST (5):
+  - `/command` — text/plain or JSON `{command}`; blank → 400 `E_EMPTY`, bad JSON → 400
+    `E_JSON`.
+  - `/frame` — hex line or JSON `{hex}` / `{reportId,payload}`; bad JSON → 400 `E_JSON`,
+    missing/invalid fields → 400 `E_SYNTAX`.
+  - `/calibration` — hex or JSON `{hex}`.
+  - `/correlation` — JSON report.
+  - `/press` — JSON `{control,event,duration_ms}` (or `durationMs`); resolves **and executes**
+    the action, see `press` above.
+- POST to the 5 GET-only round-2 paths (`/spatial`, `/settings`, `/services`,
+  `/openDesign/catalog`, `/self-improve`) → 405 `E_METHOD`; unknown paths and POST to the
+  round-1 GET-only paths (`/health`, `/state`, `/components`, `/profile`) → 404 `E_NOT_FOUND`.
+- No secret writes or paid generation over unauthenticated loopback; there are no HTTP routes
+  for `saveSettings`, OpenDesign submit/task-status/export/external opens,
+  `selfImproveHistory` save, or `spatialWindow` other than the `/spatial` query.
 
 ### Generated image serving
 
@@ -206,47 +278,69 @@ loopback; keep existing 1 MiB body cap, `GET/POST` routes and tests.
   localStorage).
 - `web/bridge/index.html` + `bridge.js`: add full-width Spatial section (DOM built once, 10 Hz
   poll with visibility/in-flight guard, 2D canvas orientation wireframe, sticks/dpad/touch grid,
-  pose/nav text; call `typeof native.spatial==='function'` guard so existing banner behavior
-  doesn't crash on older native). Preserve existing bridge sections/IDs/behavior/tests.
+  pose/nav text; calls `spatialWindow(ms)` when present with `spatial()` fallback, guarded so
+  older native doesn't crash). The bridge UI also has the `windowMs` input (`#spatial-window`,
+  default 200) and "Resolve press" executes the resolved action (not a dry run). Preserve
+  existing bridge sections/IDs/behavior/tests.
 - `web/xxt-android.html` + `xxt-android.js`: support PNG/JPEG/WebP file input via canvas fallback
   and cached RGBA sampling; keep existing color/font/page tests passing.
 - `tools/sync-assets.mjs` manages new dirs `studio` and `self-improve` (plus existing) and
   copies `web/self-improve/engine.mjs`; `tools/verify/verify-assets.mjs` REQUIRED_PAGES includes
   `studio/index.html`, offline scan unchanged (no external URLs), updates file/byte counts.
+  Current asset whitelist (base `6011b86`): `rosebutton` (fresh Vite production build, `*.map`
+  and `.DS_Store` excluded, `PROVENANCE.md` generated); `rosebuttonxxt` (`icons/icon32.png`,
+  `src/color/`, `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`,
+  `src/panel.css`, page `index.html`/`xxt-android.js`/`xxt-png.mjs`, `sample.png`;
+  extension-only files, tests, tools and `src/lib/pixel.js` excluded); `bridge` (all
+  `web/bridge/**`); `studio` (required files minus `*.map`/`.DS_Store` + generated
+  `models-data.js`); `self-improve` (`engine.mjs` only); `profiles` (`android.toml`). Synced
+  tree: **58 files / 2,469,308 bytes** (`sync-assets.mjs --check` clean); `verify-assets.mjs`
+  external-host allowlist: `appassets.androidplatform.net`, `127.0.0.1`, `localhost`,
+  `10.0.2.2`, `[::1]`, `www.w3.org`.
 
 ## 3. Recursive self-improvement (A3)
 
 - Slice **SelfImprove** owns `web/self-improve/**`, `tools/selfimprove/**` (including tests),
   and may run bwrap/Node tooling; no edits to app Android files or other web pages.
 - APK engine module `web/self-improve/engine.mjs` (pure ESM, browser + Node compatible, no Node
-  built-ins, no dynamic eval of external code):
-  - exports `createSelfImprove({ color, fixtures, now })` and `runSelfImprove(options)` /
-    `adversarialSelfTest()` (exact names may be finalized by the slice; document in its README
-    and contract summary).
-  - Evaluates **frozen, prepackaged parser strategy variants** for at least two targets:
-    1. `color`: rosebuttonxxt color parse/format pipeline (`parseColor` + `formatAll`/`fromRgba8`)
-       with baseline vs memoized/cached candidate; guard checks exact outputs of golden colors
-       (valid + invalid) and 43-notation rows.
-    2. `pixel`: rosebuttonxxt sample.png pixel sampling baseline (re-decode per sample) vs cached
-       RGBA candidate; guard checks exact RGBA/golden points and invalid coordinates.
-    (Optional third target: spatial fixture formatting if it uses injected functions only.)
-  - Each round measures candidates (e.g., median/mean over N iterations with warmup), checks
-    semantic golden guard(s) and adversarial guards (wrong output/tamper/nonfinite/negative-zero/
-    mutation of guard input must fail closed), keeps only a candidate that passes all guards and
-    improves metric beyond noise margin; otherwise rejects/reverts. Produces deterministic
-    history entries `{round, target, candidate, baseline_ms, best_ms, guard_pass, guard_errors,
-    kept, reason, timestamp}` and a summary. Bounded rounds (e.g., <=3) and bounded history.
-  - No arbitrary dynamic code loading in APK; candidates are frozen variants shipped with the
-    build. No network or spend.
+  built-ins, no dynamic eval, no network; synced to `assets/self-improve/engine.mjs`):
+  - Exports exactly `ENGINE_VERSION` (`"rosebutton.selfimprove.v1"`), `listStrategies`,
+    `runSelfImprove`, `adversarialSelfTest`.
+  - Evaluates **three frozen, prepackaged parser strategies**:
+    1. `color-memo-v1` (target `color`): value-keyed memo over `parseColor` + `formatAll` that
+       clones returned colors and all 43 notation rows × 7 fields; guards check exact
+       parse/format/`fromRgba8` outputs.
+    2. `pixel-cache-v1` (target `pixel`): decodes the base64 RGBA buffer once and samples
+       bounds-checked whole-pixel coordinates.
+    3. `pixel-slice-v1` (target `pixel`): validates the buffer length once, lazily decodes only
+       the base64 quanta covering requested pixels, caches four RGBA bytes per coordinate and
+       returns `rgba.slice()` copies (mutation-safe).
+  - Colour guard corpus: **77 texts** + 5 `fromRgba8` cases
+    (`tools/selfimprove/fixtures/color-guard-corpus.json`, sha256
+    `acee14641c5b9583dd67c05f1f36e430fedcaf3c44414216703dffe21c10d0d0`); committed golden
+    digest `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`, canonical
+    bytes `506724`. The engine's built-in default corpus mirrors the fixture order.
+  - Default `runSelfImprove` order: `color-memo-v1` → `pixel-cache-v1` → `pixel-slice-v1` when
+    a pixel fixture is supplied; `rounds` 1..3 (default all eligible strategies), `iterations`
+    1..256 (default 16); a candidate is kept only when every guard passes and
+    `candidate_ms < baseline_ms * 0.95` (5% noise margin); otherwise it reverts to baseline.
+  - Guards use canonical JSON (rejecting NaN/Infinity/-0/undefined/accessors/holes/cycles) and
+    SHA-256/fingerprint comparisons; mutation safety, tamper, non-finite/negative-zero,
+    stateful, clock and history hazards fail closed. No arbitrary dynamic code loading in the
+    APK; candidates are frozen variants shipped with the build. No network or spend.
 - Host driver `tools/selfimprove/run.mjs` (Node 24, fnm) + `tools/selfimprove/engine` reusable:
   - Evaluates candidate parser files (built-in candidate strategies + optional `--candidate`)
     against committed fixtures/goldens; executes candidate in isolated child process / `bwrap`
     when available (fail closed if isolation unavailable and required); parent owns guard hashes
     and metric line; prints summary JSON, writes `selfimprove-out/summary.json` + history; exit
     nonzero on guard failure/tamper; includes adversarial selftest (`--selftest`) covering wrong
-    guard golden, tampered result/metric, throwing candidate, timeout, and non-finite metric.
-  - Provide npm-free Node tests under `tools/selfimprove/test/*.test.mjs` run by verify-host.
-- Native persistence: `selfImproveHistory()` / `saveSelfImproveHistory(json)` as above.
+    guard golden, tampered result/metric, throwing candidate, timeout, non-finite metric and
+    strategy/round selection.
+  - Default rounds 3 (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`); `summary.pixel`
+    keeps its shape and `summary.pixelSlice` is added; `--no-pixel` / `--rounds` narrow the run.
+  - npm-free Node tests under `tools/selfimprove/test/*.test.mjs` run by verify-host.
+- Native persistence: `selfImproveHistory()` / `saveSelfImproveHistory(json)` bounded ≤64 KiB
+  non-secret history in `SharedPreferences("rosebutton.selfimprove")`.
 
 ## 4. Settings/services/release/verification (A5/A6/A7/A8)
 
@@ -338,10 +432,29 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
     `RosebuttonNative.press` / "Resolve press" **execute** the resolved action (Android `input`,
     bridge command, profile switch, mic toggle); they are not a dry run. Loopback remains
     unauthenticated on 127.0.0.1:5190 by contract.
-  - Asset whitelist drops unreferenced `rosebuttonxxt/src/lib/pixel.js`; synced assets are 57
-    files / 2,453,434 bytes (bridge/studio pages grew by the round-3 edits, engine by 8,039 B).
-  - Release APK rebuilt from merged tree with the same keystore: 1,994,747 bytes, sha256
+  - Asset whitelist drops unreferenced `rosebuttonxxt/src/lib/pixel.js`; at the round-3 delta
+    commit synced assets were 57 files / 2,453,434 bytes. After the later sync commits
+    (`83b85ae` added `xxt-png.mjs`/decoder updates; `6011b86` refreshed the xxt colour core)
+    the current tree is **58 files / 2,469,308 bytes** (`node tools/sync-assets.mjs --check`
+    clean, exit 0, measured on base `6011b86`).
+  - Round-3 release APK (recorded at `3da3a7f`, before those post-round-3 asset syncs) rebuilt
+    from the merged tree with the same keystore: 1,994,747 bytes, sha256
     `2d78ad5adfae4da01ca0cf4a1cab67b118348db562992dec212e355d9ab4ed78`, version 0.2.0 (2),
     v3 signature, zipalign/badging verified; `verify-host REQUIRE_RELEASE=1` 19/19; isolated
     emulator gate 49 pass / 0 fail / 1 skip with `ANDYPIP_GPU=swiftshader_indirect` (host GPU
-    occupied, `-gpu host` gives black screenshots when no VRAM is free).
+    occupied, `-gpu host` gives black screenshots when no VRAM is free). The parent builds the
+    round-4 release artifact from the integrated tree.
+
+## 7. Round 4 status (2026-12-17)
+
+- Documentation pass re-verified against base `6011b86` [MEASURED]: `grep -c
+  "@JavascriptInterface" app/src/main/java/dev/rosebutton/apk/RosebuttonNative.kt` = **28**
+  (list equals the 28 names in §2); `BridgeHttpServer.kt` has **10 GET + 5 POST = 15** routes;
+  `MainActivity.kt` defines **4 tabs**; `node tools/sync-assets.mjs --check` reports clean
+  **58 files / 2,469,308 bytes**; `tools/selfimprove/fixtures/color-guard-corpus.json` has 77
+  texts + 5 rgba8 cases and `color-golden.json` digest
+  `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`.
+- Round-4 lanes (APK packaging/asset minimization, bridge surface, self-improvement
+  extensions, emulator gate) are integrated by the parent; their contract deltas will be
+  recorded here and in `README.md` after merge. No unmerged round-4 behavior is asserted in
+  §§0–6.
