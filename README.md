@@ -29,8 +29,8 @@ printed.
 
 | Tab | Implementation | What it does |
 |---|---|---|
-| `rosebutton` | fresh Vite build of `/home/vgpnk/Projects/rosebutton` (`463eb60`) | universal input inspector (keys, pointer, touch, gamepad, DualSense/raw HID, bridge, interpretations) served from `https://appassets.androidplatform.net/rosebutton/` |
-| `xxt` (`rosebuttonxxt`) | real `/home/vgpnk/Projects/rosebuttonxxt` ES modules (`fc23f24`) | color core (43 notations), font core (70 rows), PNG/JPEG/WebP pixel sampler, and panel renderers without any `chrome.*` API; can receive a generated image via `?handoff=/opendesign/generated/<id>` |
+| `rosebutton` | fresh Vite build of `/home/vgpnk/Projects/rosebutton` (`71246b1`) | universal input inspector (keys, pointer, touch, gamepad, DualSense/raw HID, bridge, interpretations) served from `https://appassets.androidplatform.net/rosebutton/`; the in-APK page gets a small native hint pre-filling the loopback host bridge (`127.0.0.1:5190`) |
+| `xxt` (`rosebuttonxxt`) | real `/home/vgpnk/Projects/rosebuttonxxt` ES modules (`ff37d24`) | color core (43 notations), font core (70 rows), PNG/JPEG/WebP pixel sampler, and panel renderers without any `chrome.*` API; can receive a generated image via `?handoff=/opendesign/generated/<id>` |
 | `bridge` | native Kotlin bridge dashboard | live physics, force output frames, touchpad surface, spatial pose snapshot (windowMs), shortcut profile + press resolution (executes the resolved action), command console, fixture replay, correlation panel, host sync (stored relay URL/token) |
 | `studio` | OpenDesign generation, image inspector, self-improvement, settings & services | native-brokered AMR image generation, 43-notation pixel inspector with generated-image metadata, guarded self-improvement over frozen rosebuttonxxt strategies, write-only encrypted settings, free service probes |
 
@@ -61,23 +61,26 @@ Native pieces:
     token with Android Keystore AES-256-GCM; secrets are write-only and never echoed into the
     page, logs or HTTP responses.
   - **Self-improvement**: `SelfImproveHistory` persists bounded history; the browser engine
-    (`web/self-improve/engine.mjs`, synced to assets) evaluates three frozen, guard-checked
-    strategies (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`) with
+    (`web/self-improve/engine.mjs`, synced to assets) evaluates four frozen, guard-checked
+    strategies (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`) with
     canonical-JSON/sha256/fingerprint guards and reverts anything that fails or does not beat
     the 5% margin. The colour guard corpus covers 77 texts (all 37 parseable notations plus
     case/whitespace/percentage/alpha/negative/legacy edges); the in-APK UI resolves a run to
-    the same 3 kept rounds as the host driver.
+    the same 4 kept rounds as the host driver.
 - **Android shell**: `MainActivity` (4 tabs, hardened WebView asset server with MIME table,
   generated image route, file chooser, predictive-back handling), `RosebuttonNative` JS
   interface (28 JSON methods), `BridgeRuntime`, loopback HTTP server on `127.0.0.1:5190`,
   optional `UsbManager` DualSense path for real USB-OTG devices, and `su -c 'input …'` execution
   of resolved Android profile actions. Cleartext HTTP is restricted by
   `network_security_config.xml` to loopback and `10.0.2.2`; backups/data extraction are disabled.
-- **Bundle assets** (synced, 57 files / 2,453,434 bytes): `assets/rosebutton/**`,
+- **Bundle assets** (synced, 48 files / 1,295,942 bytes): `assets/rosebutton/**`,
   `assets/rosebuttonxxt/**` (pruned Android-relevant source + page + sample PNG;
-  unreferenced `src/lib/pixel.js` excluded),
-  `assets/bridge/**`, `assets/studio/**`, `assets/self-improve/engine.mjs`, and
-  `assets/profiles/android.toml`.
+  unreferenced `src/lib/pixel.js` excluded), `assets/bridge/**`, `assets/studio/**`,
+  `assets/self-improve/engine.mjs`, and `assets/profiles/android.toml`. Round-4 packaging:
+  the Nerd Font icon face is subset to the 54 PUA glyphs the bundle uses (934,252 -> 5,792 B),
+  the rosebuttonxxt Bold/SemiBold/Regular woff2 copies and OFL are deduped against the
+  rosebutton build (hashed paths rewritten at sync time), and the inert PWA manifest/icons
+  are stripped from the APK copy.
 
 ## Host tool: `rosebutton-dualsense-bridge`
 
@@ -190,8 +193,11 @@ and optional pixel fixtures:
 - `pixel-cache-v1`: decodes the RGBA buffer once and samples bounds-checked pixels.
 - `pixel-slice-v1`: validates the base64 RGBA buffer length once and lazily decodes only the
   base64 quanta covering each requested pixel, caching the four RGBA bytes per coordinate
-  and returning copies (mutation-safe). Default runs evaluate colour → pixel-cache → pixel-slice;
-  `rounds: 2` keeps colour + pixel-cache for backward compatibility.
+  and returning copies (mutation-safe).
+- `pixel-sextet-v1`: direct 128-entry base64 sextet table decoding of the two quanta a pixel
+  touches plus a fixed 1024-slot typed-array cache (no Map / per-entry arrays), returning
+  fresh copies. Default runs evaluate colour → pixel-cache → pixel-slice → pixel-sextet
+  (`rounds: 4`; `rounds: 2`/`3` keep the earlier sequences for backward compatibility).
 
 Guards compare canonical JSON (rejecting NaN/Infinity/-0/undefined/accessors/holes/cycles) and
 SHA-256/fingerprint outputs, test mutation safety and input mutation, run timed interleaved
@@ -240,6 +246,19 @@ Loopback HTTP on `127.0.0.1:5190` (started with the app; `INTERNET` permission):
 | `POST /calibration` | feature `0x05` hex (41/40 B) |
 | `POST /press` | JSON `{control,event,duration_ms}` resolves the press and **executes** the resolved action (Android `input` / bridge command / profile switch) — not a dry run |
 | `POST /spatial`, `/settings`, `/services`, `/openDesign/catalog`, `/self-improve` | `405 E_METHOD` (GET-only routes) |
+
+Round-4 read-only host-bridge protocol routes (separate from the legacy 15 above; strict
+Origin allowlist — no Origin, `https://appassets.androidplatform.net`, or loopback
+`http://127.0.0.1`/`localhost` — echoed with `Vary: Origin`, `Access-Control-Allow-Headers:
+Authorization, Content-Type`, `Access-Control-Allow-Private-Network: true`; other Origins
+get 403 without ACAO; the legacy routes keep their wildcard CORS and unauthenticated
+loopback contract unchanged):
+
+| Method/path | Body / result |
+|---|---|
+| `GET /clock` | `{monoUs,realtimeUs,evdevClock:"mono",monotonicSource,realtimeSource}` for the rosebutton live-model client |
+| `GET /events?session=…&token=…` | SSE stream (`text/event-stream`, `retry: 2000`, `event: observation`, `id: <obsId>`, 15 s keepalive); DualSense frame diffs become `rosebutton.observation/1` `native-tap` events; invalid/missing session → 400; each subscriber has its own thread/queue |
+| `GET /tmux/dictionary` | valid `TmuxRaw` shape with a non-empty comment-only `listKeys` (no fabricated bindings); page keeps its fixture dictionary |
 
 Generated images are served by the WebView asset server under the same origin at
 `/opendesign/generated/<uuid>` with ID/path validation and traversal guards; the loopback bridge
@@ -363,15 +382,15 @@ Measured on the merged tree and signed release APK (2026-12-17):
 | Gate | Result |
 |---|---|
 | `tools/dualsense-bridge` `node --test` | 94 tests, 94 pass |
-| `tools/selfimprove` `node --test` | 36 tests, 36 pass (round 2 was 32; round 3 adds pixel-slice/rounds/expanded corpus cases) |
+| `tools/selfimprove` `node --test` | 39 tests, 39 pass (round 4 adds pixel-sextet-v1 and single-pixel PNG fast-path cases) |
 | Self-improve adversarial self-test | 17/17 checks pass (fails closed on tamper/clock/metric/history cases) |
-| Host self-improve driver (`run.mjs --require-isolation`, bwrap) | ok, kept=3, guardFailures=0: color 5.710→1.749 ms (3.26×), pixel-cache-v1 and pixel-slice-v1 rounds both kept (slice ~0.05 ms) |
+| Host self-improve driver (`run.mjs --require-isolation`, bwrap) | ok, kept=4, guardFailures=0: color, pixel-cache, pixel-slice and pixel-sextet rounds kept (post-merge single run; microsecond timings vary with host load) |
 | `profiles/test/profile-check.test.mjs` | 20 pass; profile checker ok, 3 profiles, 21 buttons each, 0 warnings |
-| `tools/sync-assets.mjs --check` | clean, 58 files / 2,469,308 bytes |
-| `./gradlew :app:testDebugUnitTest` | 125 tests, 0 failures (16 suites) |
+| `tools/sync-assets.mjs --check` | clean, 48 files / 1,295,942 bytes |
+| `./gradlew :app:testDebugUnitTest` | 136 tests, 0 failures (18 suites) |
 | `verify-host.mjs` (debug) | PASS 15/15 + 4 release-SKIP |
 | `verify-host.mjs` (`REQUIRE_RELEASE=1`, signed APK) | PASS **19/19** incl. signature v3, zipalign, badging |
-| `verify-assets.mjs` | PASS **12/12** (offline graph, external URL scan, 30 JS syntax, 46 routes, traversal) |
+| `verify-assets.mjs` | PASS **13/13** (offline graph, duplicate-file check, external URL scan, 29 JS syntax, 40 routes, traversal) |
 | `verify-image.mjs` (offline) | 9/9 pass (strict PNG fixture/negative decode, color + straight-alpha xxt parity, synthetic tolerance, mock AMR contract, secret scan) |
 | `verify-emulator.sh` on release APK (`RBAPK_LIVE_DUAL=1`, round 2, prior APK) | **PASS 50/50** — install, launch, 24 HTTP/command/frame/press/spatial/settings/services/catalog/self-improve checks, 4 tabs + studio DOM markers (316 nodes) + scroll, no crashes, secret scan, live read-only DualSense relay **250 reports @ 250.1 Hz `/spatial` matches reference**, clean stop/ports |
 | `verify-emulator.sh` on round-3 release APK (`--no-live`, `ANDYPIP_GPU=swiftshader_indirect`) | **PASS 49/49 + 1 SKIP** (live DualSense skipped: no controller attached) — install, launch, HTTP/command/frame/press/spatial/settings/services/catalog/self-improve, 4 tabs with screenshots + studio scroll/DOM (316 nodes), no crashes, secret scan, clean stop/ports. Host GPU was fully occupied (`nvidia-smi`: 11.5 GiB/12.2 GiB), so `-gpu host` produced all-black screenshots; `ANDYPIP_GPU=swiftshader_indirect` renders correctly |
@@ -381,6 +400,7 @@ Measured on the merged tree and signed release APK (2026-12-17):
 | APK studio image e2e (debug WebView CDP, loopback mock AMR) | settings saved with encrypted key (`hasApiKey=true`), `probeServices` openDesign ok, catalog refresh (`catalog: public`, 11 models), free dry-run ok ($0.008704 estimate), confirmed submit with `Idempotency-Key` + poll 2 + asset GET **without** Authorization, preview loaded same-origin `/opendesign/generated/<id>` 1024×1024, sidecar sha256 matches real `red-square.png` `af7b3064…`, xxt handoff sampled `#f50203` across 43 notations |
 | APK studio self-improvement e2e (debug WebView CDP, round 2) | adversarial self-test passed; UI run kept=2 (color 8.700→2.200 ms 3.955×; pixel 9.200→0.300 ms), guardFailures=0, history persisted in native storage |
 | Round-3 self-improve extension (host, merged tree) | `gen-golden --check` digest `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35` (77-text corpus); `--selftest` 17/17; `--require-isolation` kept=3; `good-memo.mjs` kept=3 (color 5.304→1.693 ms 3.13×); `bad-cache.mjs` exit 1 `E_GUARD` (color rejected, both pixel rounds kept); `verify-assets` 12/12; `verify-image` 8/8; Gradle unit tests 120/120; `verify-host REQUIRE_RELEASE=1` 19/19 |
+| Round-4 merged tree (0.2.1 release APK, 829,385 B, sha256 `ad3a2854…9a5dc6a`) | assets 48 files / 1,295,942 bytes; `verify-assets` 13/13; `verify-image` 9/9; `sync-assets --check` clean; Gradle 18 suites / 136 tests; `tools/selfimprove` 39/39; `gen-golden --check` digest unchanged; `--require-isolation` 7/7 runs kept=4 (sextet/slice median ratio 0.838); `verify-host REQUIRE_RELEASE=1` 19/19 (run after the emulator lane is idle), see `r4/evidence/host-verify-021.json` |
 | Real paid AMR image (host `opdomp_image`) | `gpt-image-2.6-flare`, task `mit_yk9cax90thvd4fei58hfsnru`, 828,365 B, 1024×1024, sha256 `af7b30646793e1fd8c3b28a594e2b6480f7a82127dc6793b5f6be1d90e1ba8d1`, sidecar `synthetic=true`; independent PNG decode + xxt sampled `#f60203` center (512,512) / `#f50203` at (256,256) |
 
 Round-3 verification evidence (2026-12-17, this round): `/fast/scratch/tower-rosebutton-mission/`
@@ -417,8 +437,9 @@ Evidence files: `/fast/scratch/rosebuttonapk/evidence/round2/` (`host-release.js
   keyboard/MediaStore share-intent flows and physical USB-OTG permissions are implemented but
   not device-tested here.
 - **Self-improvement scope**: the in-APK engine evaluates frozen, prepackaged strategy variants
-  (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`) with hard guards; it does not synthesize
-  or `eval` arbitrary code. The host driver supports isolated candidate files for bench work.
+  (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`) with hard guards;
+  it does not synthesize or `eval` arbitrary code. The host driver supports isolated candidate
+  files for bench work.
 - **Loopback press/power**: the loopback HTTP server is unauthenticated on `127.0.0.1:5190` by
   contract; `POST /press` executes the resolved action (`su -c input …` on the rooted andypip
   guest, bridge commands, profile switches). Anything that can reach loopback on the device can
@@ -429,7 +450,7 @@ Evidence files: `/fast/scratch/rosebuttonapk/evidence/round2/` (`host-release.js
   scope for this baseline.
 - **WebView**: Android WebView has no WebHID/extension APIs; rosebutton reports WebHID
   unavailable and rosebuttonxxt runs its pure core modules in the Android page. The rosebutton
-  bundled build is fresh from source `463eb60` (the sibling checkout's `dist` was stale).
+  bundled build is fresh from source `71246b1` (the sibling checkout's `dist` was stale).
 
 ## References
 

@@ -480,11 +480,11 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
   - Self-improvement: `selfImproveHistory()` / `saveSelfImproveHistory(json)` persist bounded
     (≤64 KiB, `rosebutton.selfimprove` SharedPreferences) non-secret history. The bundled engine
     (`web/self-improve/engine.mjs`, synced to `assets/self-improve/engine.mjs`) evaluates
-    **three frozen strategies** — `color-memo-v1` (target `color`), `pixel-cache-v1` (target
-    `pixel`) and `pixel-slice-v1` (target `pixel`) — against canonical-JSON/SHA-256 guards,
-    mutation-safety/tamper checks and a 5% noise margin (rounds ≤3). The colour guard corpus is
-    **77 texts** plus 5 `fromRgba8` cases; host golden digest
-    `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`, canonical bytes
+    **four frozen strategies** — `color-memo-v1` (target `color`), `pixel-cache-v1` (target
+    `pixel`), `pixel-slice-v1` (target `pixel`) and `pixel-sextet-v1` (target `pixel`, round 4)
+    — against canonical-JSON/SHA-256 guards, mutation-safety/tamper checks and a 5% noise margin
+    (rounds ≤4). The colour guard corpus is **77 texts** plus 5 `fromRgba8` cases; host golden
+    digest `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`, canonical bytes
     `506724`.
 - Native loopback HTTP server on `127.0.0.1:5190` (`BridgeHttpServer`, started in
   `BridgeRuntime.init`; 4 worker threads, 5 s socket timeout, 1 MiB body cap, `OPTIONS` → 204,
@@ -504,6 +504,16 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     round-1 GET-only paths (`/health`, `/state`, `/components`, `/profile`) → 404 `E_NOT_FOUND`.
     No HTTP routes for secret writes, paid OpenDesign submit/task/export/external opens,
     `selfImproveHistory` save, or `spatialWindow` other than the `/spatial` query.
+  - Round-4 read-only host-bridge protocol GET routes (separate Origin policy: no Origin,
+    `https://appassets.androidplatform.net` or loopback http Origin only; echoed with
+    `Vary: Origin`, `Access-Control-Allow-Headers: Authorization, Content-Type`,
+    `Access-Control-Allow-Private-Network: true`; other Origins 403 without ACAO; legacy 15
+    routes keep wildcard CORS): `/clock` (clock JSON), `/events?session=…&token=…` (SSE
+    `event: observation`, `rosebutton.observation/1` `native-tap`, 15 s keepalive, per-subscriber
+    thread/queue, invalid session 400), `/tmux/dictionary` (valid `TmuxRaw`, comment-only
+    non-empty `listKeys`). `POST` to these paths → 405. `MainActivity.onPageFinished` injects
+    `RosebuttonBridgeHint` on `/rosebutton/index.html` to pre-fill `127.0.0.1:5190` + placeholder
+    token in the Connect local bridge form; the bundle is unchanged.
 - Asset whitelist (`tools/sync-assets.mjs`, managed dirs `rosebutton`, `rosebuttonxxt`, `bridge`,
   `studio`, `profiles`, optional `self-improve`):
   - `rosebutton`: fresh Vite production build of the sibling repo (`tsc --noEmit && vite build`
@@ -516,8 +526,10 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     `studio`: required `web/studio` files (minus `*.map`/`.DS_Store`) plus deterministically
     generated `models-data.js`; `self-improve`: only `web/self-improve/engine.mjs`;
     `profiles`: `profiles/android.toml`.
-  - Synced tree at base `6011b86`: **58 files / 2,469,308 bytes**
-    (`node tools/sync-assets.mjs --check` clean, exit 0). `tools/verify/verify-assets.mjs`
+  - Synced tree (round-4 packaging): **48 files / 1,295,942 bytes** (round-3 base was 58 files /
+    2,469,308 bytes; icon font subset to 54 PUA glyphs, xxt text fonts/OFL deduped against the
+    rosebutton build, inert PWA manifest/icons stripped; `node tools/sync-assets.mjs --check`
+    clean, exit 0). `tools/verify/verify-assets.mjs`
     requires the 4 pages, rejects external URL literals (allowed hosts:
     `appassets.androidplatform.net`, `127.0.0.1`, `localhost`, `10.0.2.2`, `[::1]`,
     `www.w3.org`), and checks local references, MIME types and JS syntax.

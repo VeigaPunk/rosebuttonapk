@@ -16,13 +16,14 @@ reference, but this contract wins for interfaces.
 
 ## 0. Final product shape
 
-- Current merged inventory (base `6011b86`): 4 tabs in `MainActivity.kt` with labels
-  `rosebutton`, `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`,
+- Current merged inventory (round-4 tree, release 0.2.1): 4 tabs in `MainActivity.kt` with
+  labels `rosebutton`, `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`,
   `/rosebuttonxxt/index.html`, `/bridge/index.html`, `/studio/index.html`; **28**
   `@JavascriptInterface` methods in `RosebuttonNative.kt` (13 round-1 + 15 round-2/3); **15**
-  loopback routes in `BridgeHttpServer.kt` (10 GET + 5 POST); synced assets 58 files /
-  2,469,308 bytes (`tools/sync-assets.mjs --check` clean). See §2 for the full
-  interface/route contract.
+  legacy loopback routes in `BridgeHttpServer.kt` (10 GET + 5 POST) plus **3** read-only
+  round-4 protocol GET routes (`/clock`, `/events`, `/tmux/dictionary`); synced assets
+  **48 files / 1,295,942 bytes** (`tools/sync-assets.mjs --check` clean). See §2 for the full
+  interface/route contract and §7 for the round-4 deltas.
 - APK tabs stay 4: `rosebutton`, `rosebuttonxxt`, `bridge`, `studio` (4th tab owns the
   OpenDesign image studio, image inspector, self-improvement, and settings/services; `bridge`
   page gains a full-width Spatial section). Labels may be shortened for 360dp fit; every tab
@@ -294,7 +295,8 @@ methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contr
   extension-only files, tests, tools and `src/lib/pixel.js` excluded); `bridge` (all
   `web/bridge/**`); `studio` (required files minus `*.map`/`.DS_Store` + generated
   `models-data.js`); `self-improve` (`engine.mjs` only); `profiles` (`android.toml`). Synced
-  tree: **58 files / 2,469,308 bytes** (`sync-assets.mjs --check` clean); `verify-assets.mjs`
+  tree after round-4 packaging: **48 files / 1,295,942 bytes** (round-3 base was 58 files /
+  2,469,308 bytes; `sync-assets.mjs --check` clean); `verify-assets.mjs`
   external-host allowlist: `appassets.androidplatform.net`, `127.0.0.1`, `localhost`,
   `10.0.2.2`, `[::1]`, `www.w3.org`.
 
@@ -306,7 +308,7 @@ methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contr
   built-ins, no dynamic eval, no network; synced to `assets/self-improve/engine.mjs`):
   - Exports exactly `ENGINE_VERSION` (`"rosebutton.selfimprove.v1"`), `listStrategies`,
     `runSelfImprove`, `adversarialSelfTest`.
-  - Evaluates **three frozen, prepackaged parser strategies**:
+  - Evaluates **four frozen, prepackaged parser strategies**:
     1. `color-memo-v1` (target `color`): value-keyed memo over `parseColor` + `formatAll` that
        clones returned colors and all 43 notation rows × 7 fields; guards check exact
        parse/format/`fromRgba8` outputs.
@@ -315,13 +317,17 @@ methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contr
     3. `pixel-slice-v1` (target `pixel`): validates the buffer length once, lazily decodes only
        the base64 quanta covering requested pixels, caches four RGBA bytes per coordinate and
        returns `rgba.slice()` copies (mutation-safe).
+    4. `pixel-sextet-v1` (target `pixel`, round 4): direct 128-entry base64 sextet table for
+       the two quanta a pixel touches plus a fixed 1024-slot typed-array cache, fresh `rgba`
+       copies, same coordinate/bounds errors as slice.
   - Colour guard corpus: **77 texts** + 5 `fromRgba8` cases
     (`tools/selfimprove/fixtures/color-guard-corpus.json`, sha256
     `acee14641c5b9583dd67c05f1f36e430fedcaf3c44414216703dffe21c10d0d0`); committed golden
     digest `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`, canonical
     bytes `506724`. The engine's built-in default corpus mirrors the fixture order.
-  - Default `runSelfImprove` order: `color-memo-v1` → `pixel-cache-v1` → `pixel-slice-v1` when
-    a pixel fixture is supplied; `rounds` 1..3 (default all eligible strategies), `iterations`
+  - Default `runSelfImprove` order: `color-memo-v1` → `pixel-cache-v1` → `pixel-slice-v1` →
+    `pixel-sextet-v1` when a pixel fixture is supplied; `rounds` 1..4 (default all eligible
+    strategies), `iterations`
     1..256 (default 16); a candidate is kept only when every guard passes and
     `candidate_ms < baseline_ms * 0.95` (5% noise margin); otherwise it reverts to baseline.
   - Guards use canonical JSON (rejecting NaN/Infinity/-0/undefined/accessors/holes/cycles) and
@@ -336,8 +342,9 @@ methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contr
     nonzero on guard failure/tamper; includes adversarial selftest (`--selftest`) covering wrong
     guard golden, tampered result/metric, throwing candidate, timeout, non-finite metric and
     strategy/round selection.
-  - Default rounds 3 (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`); `summary.pixel`
-    keeps its shape and `summary.pixelSlice` is added; `--no-pixel` / `--rounds` narrow the run.
+  - Default rounds 4 (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`);
+    `summary.pixel` keeps its shape, `summary.pixelSlice` is added and `summary.pixelSextet`
+    records the round-4 strategy; `--no-pixel` / `--rounds` narrow the run.
   - npm-free Node tests under `tools/selfimprove/test/*.test.mjs` run by verify-host.
 - Native persistence: `selfImproveHistory()` / `saveSelfImproveHistory(json)` bounded ≤64 KiB
   non-secret history in `SharedPreferences("rosebutton.selfimprove")`.
@@ -435,8 +442,8 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   - Asset whitelist drops unreferenced `rosebuttonxxt/src/lib/pixel.js`; at the round-3 delta
     commit synced assets were 57 files / 2,453,434 bytes. After the later sync commits
     (`83b85ae` added `xxt-png.mjs`/decoder updates; `6011b86` refreshed the xxt colour core)
-    the current tree is **58 files / 2,469,308 bytes** (`node tools/sync-assets.mjs --check`
-    clean, exit 0, measured on base `6011b86`).
+    the round-3 tree was 58 files / 2,469,308 bytes; round-4 packaging leaves **48 files /
+    1,295,942 bytes** (`node tools/sync-assets.mjs --check` clean).
   - Round-3 release APK (recorded at `3da3a7f`, before those post-round-3 asset syncs) rebuilt
     from the merged tree with the same keystore: 1,994,747 bytes, sha256
     `2d78ad5adfae4da01ca0cf4a1cab67b118348db562992dec212e355d9ab4ed78`, version 0.2.0 (2),
@@ -445,16 +452,41 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
     occupied, `-gpu host` gives black screenshots when no VRAM is free). The parent builds the
     round-4 release artifact from the integrated tree.
 
-## 7. Round 4 status (2026-12-17)
+## 7. Round 4 deltas (2026-12-17)
 
-- Documentation pass re-verified against base `6011b86` [MEASURED]: `grep -c
-  "@JavascriptInterface" app/src/main/java/dev/rosebutton/apk/RosebuttonNative.kt` = **28**
-  (list equals the 28 names in §2); `BridgeHttpServer.kt` has **10 GET + 5 POST = 15** routes;
-  `MainActivity.kt` defines **4 tabs**; `node tools/sync-assets.mjs --check` reports clean
-  **58 files / 2,469,308 bytes**; `tools/selfimprove/fixtures/color-guard-corpus.json` has 77
-  texts + 5 rgba8 cases and `color-golden.json` digest
-  `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`.
-- Round-4 lanes (APK packaging/asset minimization, bridge surface, self-improvement
-  extensions, emulator gate) are integrated by the parent; their contract deltas will be
-  recorded here and in `README.md` after merge. No unmerged round-4 behavior is asserted in
-  §§0–6.
+- **Inventory re-verified on the integrated tree** [MEASURED]: `grep -c "@JavascriptInterface"
+  app/src/main/java/dev/rosebutton/apk/RosebuttonNative.kt` = **28** (list equals §2);
+  `BridgeHttpServer.kt` serves the **15 legacy routes** (10 GET + 5 POST) plus **3 round-4
+  read-only protocol GET routes**: `GET /clock`, `GET /events?session=…&token=…` (SSE
+  `event: observation`, `rosebutton.observation/1` `native-tap` from DualSense frame diffs,
+  15 s keepalive, per-subscriber thread/queue; invalid session → 400) and
+  `GET /tmux/dictionary` (valid `TmuxRaw`, comment-only non-empty `listKeys`, no fabricated
+  bindings). The 3 protocol routes use a strict Origin allowlist (no Origin,
+  `https://appassets.androidplatform.net`, loopback `http://127.0.0.1`/`localhost`), echo
+  `Vary: Origin`, `Access-Control-Allow-Headers: Authorization, Content-Type`,
+  `Access-Control-Allow-Private-Network: true`, and return 403 without ACAO for other
+  Origins; the legacy 15 routes keep their wildcard CORS and unauthenticated loopback
+  contract. `POST` to the protocol paths → 405.
+- **rosebutton tab hint**: `MainActivity.onPageFinished` injects `RosebuttonBridgeHint` only
+  on `/rosebutton/index.html`, pre-filling the "Connect local bridge" form with
+  `http://127.0.0.1:5190` and a non-empty placeholder token; the bundle itself is unchanged
+  and the page keeps using the standard host-bridge protocol (`/clock`, `/events`,
+  `/tmux/dictionary`).
+- **Self-improvement**: four frozen strategies (`color-memo-v1`, `pixel-cache-v1`,
+  `pixel-slice-v1`, `pixel-sextet-v1`), `rounds` 1..4 default 4, `summary.pixelSextet`,
+  host `--rounds` 1..4; colour corpus still 77 texts, golden digest
+  `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`; self-improve tests now
+  39. `tools/selfimprove/png.mjs` gained `readPngPixel` (strict CRC semantics preserved) and
+  faster PNG internals.
+- **Packaging**: Nerd Font icon face subset to the 54 PUA glyphs the bundle uses (934,252 →
+  5,792 B); rosebuttonxxt Bold/SemiBold/Regular woff2 + OFL deduped against the rosebutton
+  build at sync time (hashed URLs rewritten); inert PWA manifest/icons stripped from the APK
+  copy; `verify-assets` adds duplicate-file and inline-style CSS reference checks
+  (**13/13 PASS**). Synced tree **48 files / 1,295,942 bytes**.
+- **Release artifact**: 0.2.1 (versionCode 3), 829,385 bytes, sha256
+  `ad3a285489823a2584e398008a925c8ebfb937e5ac19dd511f4e41cce9a5dc6a`, v3 signature,
+  zipalign/badging verified; `verify-host.mjs REQUIRE_RELEASE=1` 19/19; Gradle 18 suites /
+  136 tests; `verify-image` 9/9.
+- **Documentation**: this section plus README/MEASUREMENT/Contract updates in the round-4
+  merge commits; emulator gate extension lives in `tools/verify/verify-emulator.sh` +
+  `tools/verify/verify-emulator-fixtures.mjs` (round 5 follow-up if any check remains red).
