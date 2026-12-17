@@ -1,0 +1,1294 @@
+{
+  "model": "gpt-image-2.6-flare",
+  "name": "GPT Image 2.6 Flare",
+  "kind": "image",
+  "description": "Fast, cost-effective image generation and editing supporting up to 16 reference images with low/medium/high quality tiers ($0.0087–$0.046/image).",
+  "llm_description": "Fast, cost-effective image generation and editing supporting up to 16 reference images with low/medium/high quality tiers ($0.0087–$0.046/image).",
+  "recommended_capabilities": [
+    "text_to_image",
+    "image_editing",
+    "multi_reference",
+    "fast"
+  ],
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/v1/media/images/generations",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "const": "gpt-image-2.6-flare"
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "size": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "1K",
+              "2K",
+              "3K",
+              "4K"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "1:1"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "4:3"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "3:4"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "3:2"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "2:3"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "4:5"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "1:1"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "16:9"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "9:16"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "21:9"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "9:21"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "4:3"
+                  },
+                  "resolution": {
+                    "const": "3K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "3:4"
+                  },
+                  "resolution": {
+                    "const": "3K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "16:9"
+                  },
+                  "resolution": {
+                    "const": "4K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "9:16"
+                  },
+                  "resolution": {
+                    "const": "4K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "quality": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "high",
+              "low",
+              "medium"
+            ],
+            "default": "low"
+          },
+          "output_format": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "png",
+              "jpeg",
+              "webp",
+              "gif"
+            ],
+            "default": "png"
+          },
+          "background": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "default": "auto"
+          },
+          "complexity": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "default": "high"
+          },
+          "moderation": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "auto",
+              "low"
+            ],
+            "default": "auto"
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 1
+          },
+          "frame_count": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 16,
+            "default": 9
+          },
+          "frame_duration_ms": {
+            "type": "integer",
+            "minimum": 20,
+            "maximum": 2000,
+            "default": 200
+          }
+        },
+        "required": [
+          "model",
+          "prompt"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "size",
+                "output"
+              ]
+            },
+            {
+              "required": [
+                "mask_asset_id"
+              ]
+            },
+            {
+              "required": [
+                "markup_asset_id"
+              ]
+            },
+            {
+              "required": [
+                "seed"
+              ]
+            },
+            {
+              "required": [
+                "negative_prompt"
+              ]
+            },
+            {
+              "required": [
+                "optimize_prompt"
+              ]
+            },
+            {
+              "required": [
+                "prompt_optimization_mode"
+              ]
+            },
+            {
+              "required": [
+                "thinking_level"
+              ]
+            },
+            {
+              "required": [
+                "task"
+              ]
+            },
+            {
+              "required": [
+                "web_search"
+              ]
+            },
+            {
+              "required": [
+                "image_search"
+              ]
+            },
+            {
+              "required": [
+                "temperature"
+              ]
+            },
+            {
+              "required": [
+                "top_p"
+              ]
+            },
+            {
+              "required": [
+                "watermark"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/media/images/edits",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "const": "gpt-image-2.6-flare"
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "size": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "1K",
+              "2K",
+              "3K",
+              "4K"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "1:1"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "4:3"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "3:4"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "3:2"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "2:3"
+                  },
+                  "resolution": {
+                    "const": "1K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "1:1"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "16:9"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "9:16"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "21:9"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "9:21"
+                  },
+                  "resolution": {
+                    "const": "2K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "4:3"
+                  },
+                  "resolution": {
+                    "const": "3K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "3:4"
+                  },
+                  "resolution": {
+                    "const": "3K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "16:9"
+                  },
+                  "resolution": {
+                    "const": "4K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "aspect_ratio": {
+                    "const": "9:16"
+                  },
+                  "resolution": {
+                    "const": "4K"
+                  }
+                },
+                "required": [
+                  "aspect_ratio",
+                  "resolution"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "quality": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "high",
+              "low",
+              "medium"
+            ],
+            "default": "low"
+          },
+          "output_format": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "png",
+              "jpeg",
+              "webp",
+              "gif"
+            ],
+            "default": "png"
+          },
+          "background": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "default": "auto"
+          },
+          "complexity": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "default": "high"
+          },
+          "moderation": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "auto",
+              "low"
+            ],
+            "default": "auto"
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 1
+          },
+          "frame_count": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 16,
+            "default": 9
+          },
+          "frame_duration_ms": {
+            "type": "integer",
+            "minimum": 20,
+            "maximum": 2000,
+            "default": 200
+          },
+          "mask_asset_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "markup_asset_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 16
+          }
+        },
+        "required": [
+          "model",
+          "prompt",
+          "images"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "size",
+                "output"
+              ]
+            },
+            {
+              "required": [
+                "seed"
+              ]
+            },
+            {
+              "required": [
+                "negative_prompt"
+              ]
+            },
+            {
+              "required": [
+                "optimize_prompt"
+              ]
+            },
+            {
+              "required": [
+                "prompt_optimization_mode"
+              ]
+            },
+            {
+              "required": [
+                "thinking_level"
+              ]
+            },
+            {
+              "required": [
+                "task"
+              ]
+            },
+            {
+              "required": [
+                "web_search"
+              ]
+            },
+            {
+              "required": [
+                "image_search"
+              ]
+            },
+            {
+              "required": [
+                "temperature"
+              ]
+            },
+            {
+              "required": [
+                "top_p"
+              ]
+            },
+            {
+              "required": [
+                "watermark"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/media/images/tasks/{taskId}"
+    }
+  ],
+  "limits": {
+    "max_file_bytes": 31457280,
+    "allowed_mime_types": [
+      "image/webp",
+      "image/jpeg",
+      "image/png"
+    ]
+  },
+  "pricing": {
+    "unit": "per_image",
+    "display": "$0.008704–$0.046144 / image",
+    "tiers": [
+      {
+        "label": "high",
+        "rate_usd": 0.046144
+      },
+      {
+        "label": "low",
+        "rate_usd": 0.008704
+      },
+      {
+        "label": "medium",
+        "rate_usd": 0.014536
+      }
+    ]
+  },
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "model": {
+        "type": "string",
+        "minLength": 1,
+        "const": "gpt-image-2.6-flare"
+      },
+      "prompt": {
+        "type": "string",
+        "minLength": 1
+      },
+      "size": {
+        "type": "string",
+        "minLength": 1,
+        "enum": [
+          "1K",
+          "2K",
+          "3K",
+          "4K"
+        ]
+      },
+      "output": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "1:1"
+              },
+              "resolution": {
+                "const": "1K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "4:3"
+              },
+              "resolution": {
+                "const": "1K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "3:4"
+              },
+              "resolution": {
+                "const": "1K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "3:2"
+              },
+              "resolution": {
+                "const": "1K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "2:3"
+              },
+              "resolution": {
+                "const": "1K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "4:5"
+              },
+              "resolution": {
+                "const": "1K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "1:1"
+              },
+              "resolution": {
+                "const": "2K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "16:9"
+              },
+              "resolution": {
+                "const": "2K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "9:16"
+              },
+              "resolution": {
+                "const": "2K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "21:9"
+              },
+              "resolution": {
+                "const": "2K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "9:21"
+              },
+              "resolution": {
+                "const": "2K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "4:3"
+              },
+              "resolution": {
+                "const": "3K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "3:4"
+              },
+              "resolution": {
+                "const": "3K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "16:9"
+              },
+              "resolution": {
+                "const": "4K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "aspect_ratio": {
+                "const": "9:16"
+              },
+              "resolution": {
+                "const": "4K"
+              }
+            },
+            "required": [
+              "aspect_ratio",
+              "resolution"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "quality": {
+        "type": "string",
+        "minLength": 1,
+        "enum": [
+          "high",
+          "low",
+          "medium"
+        ],
+        "default": "low"
+      },
+      "output_format": {
+        "type": "string",
+        "minLength": 1,
+        "enum": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ],
+        "default": "png"
+      },
+      "background": {
+        "type": "string",
+        "minLength": 1,
+        "enum": [
+          "auto",
+          "opaque",
+          "transparent"
+        ],
+        "default": "auto"
+      },
+      "complexity": {
+        "type": "string",
+        "minLength": 1,
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "high"
+      },
+      "moderation": {
+        "type": "string",
+        "minLength": 1,
+        "enum": [
+          "auto",
+          "low"
+        ],
+        "default": "auto"
+      },
+      "n": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 1
+      },
+      "frame_count": {
+        "type": "integer",
+        "minimum": 2,
+        "maximum": 16,
+        "default": 9
+      },
+      "frame_duration_ms": {
+        "type": "integer",
+        "minimum": 20,
+        "maximum": 2000,
+        "default": 200
+      }
+    },
+    "required": [
+      "model",
+      "prompt"
+    ],
+    "not": {
+      "anyOf": [
+        {
+          "required": [
+            "size",
+            "output"
+          ]
+        },
+        {
+          "required": [
+            "mask_asset_id"
+          ]
+        },
+        {
+          "required": [
+            "markup_asset_id"
+          ]
+        },
+        {
+          "required": [
+            "seed"
+          ]
+        },
+        {
+          "required": [
+            "negative_prompt"
+          ]
+        },
+        {
+          "required": [
+            "optimize_prompt"
+          ]
+        },
+        {
+          "required": [
+            "prompt_optimization_mode"
+          ]
+        },
+        {
+          "required": [
+            "thinking_level"
+          ]
+        },
+        {
+          "required": [
+            "task"
+          ]
+        },
+        {
+          "required": [
+            "web_search"
+          ]
+        },
+        {
+          "required": [
+            "image_search"
+          ]
+        },
+        {
+          "required": [
+            "temperature"
+          ]
+        },
+        {
+          "required": [
+            "top_p"
+          ]
+        },
+        {
+          "required": [
+            "watermark"
+          ]
+        }
+      ]
+    }
+  },
+  "voices_count": 0
+}

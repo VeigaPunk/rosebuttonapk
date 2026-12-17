@@ -5,6 +5,7 @@
 // the Gradle TMPDIR scratch directory. Gradle itself writes its normal build outputs.
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,9 +14,11 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 const DEFAULT_EVIDENCE = '/fast/scratch/rosebuttonapk/evidence/host-verify.json';
 const GRADLE_TMPDIR = '/fast/scratch/rosebuttonapk/tmp/verify/gradle';
+const SELFIMPROVE_TMPDIR = '/fast/scratch/rosebuttonapk/tmp/round2/verify/selfimprove-tmp';
 const DEFAULT_ANDROID_HOME = '/home/vgpnk/Android/Sdk';
 const GRADLE_TIMEOUT_MS = 900_000;
 const BRIDGE_CLI_REL = 'tools/dualsense-bridge/bin/rosebutton-dualsense-bridge.mjs';
+const RELEASE_APK_REL = 'dist/rosebuttonapk-0.2.0-release.apk';
 
 const checks = [];
 const summaryLines = [];
@@ -23,7 +26,7 @@ let root = DEFAULT_ROOT;
 let evidencePath = DEFAULT_EVIDENCE;
 
 function usage() {
-  return `usage: node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]\n\nRuns host-side rosebuttonapk verification gates and writes a JSON + human summary.\nOptional slices (bridge tool, profile checker, asset sync, bridge CLI) are reported as SKIP when absent.`;
+  return `usage: node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]\n\nRuns host-side rosebuttonapk verification gates and writes a JSON + human summary.\nOptional slices (bridge tool, profile checker, asset sync, bridge CLI, self-improve, image verify) are reported as SKIP when absent. Release APK checks run when dist/rosebuttonapk-0.2.0-release.apk (or RBAPK_RELEASE_APK) exists, or are required when REQUIRE_RELEASE=1.`;
 }
 
 function parseArgs(argv) {
@@ -44,6 +47,81 @@ function parseArgs(argv) {
       throw new Error(`unknown argument: ${arg}`);
     }
   }
+}
+
+function sha256File(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+function findBuildTool(name) {
+  const candidates = [];
+  const sdks = [...new Set([DEFAULT_ANDROID_HOME, process.env.ANDROID_HOME].filter(Boolean))];
+  for (const sdk of sdks) {
+    const buildTools = path.join(sdk, 'build-tools');
+    if (!existsSync(buildTools)) continue;
+    const versions = readdirSync(buildTools)
+      .filter((version) => existsSync(path.join(buildTools, version, name)))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    for (const version of versions) {
+      const candidate = path.join(buildTools, version, name);
+      if (!candidates.includes(candidate)) candidates.push(candidate);
+    }
+  }
+  const onPath = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' });
+  if (!onPath.error && onPath.status === 0 && onPath.stdout.trim()) candidates.push(name);
+  return candidates[0] ?? null;
+}
+
+function fileSha256Safe(filePath) {
+  try {
+    return sha256File(filePath);
+  } catch {
+    return null;
+  }
+}
+
+function approxEqual(a, b, tol = 1e-9) {
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+    return Math.abs(a - b) <= tol;
+  }
+  return a === b;
+}
+
+function diffValues(expected, actual, prefix = '', { top = true, tol = 1e-9, diffs = [] } = {}) {
+  if (diffs.length >= 8) return diffs;
+  if (expected === null || typeof expected !== 'object') {
+    if (!approxEqual(expected, actual, tol)) diffs.push(`${prefix || '<root>'}: expected ${JSON.stringify(expected)} got ${JSON.stringify(actual)}`);
+    return diffs;
+  }
+  if (actual === null || typeof actual !== 'object') {
+    diffs.push(`${prefix || '<root>'}: expected ${Array.isArray(expected) ? 'array' : 'object'} got ${JSON.stringify(actual)}`);
+    return diffs;
+  }
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual)) {
+      diffs.push(`${prefix}: expected array got object`);
+      return diffs;
+    }
+    if (expected.length !== actual.length) diffs.push(`${prefix}: array length expected ${expected.length} got ${actual.length}`);
+    const len = Math.min(expected.length, actual.length);
+    for (let i = 0; i < len; i++) diffValues(expected[i], actual[i], `${prefix}[${i}]`, { top: false, tol, diffs });
+    return diffs;
+  }
+  const expectedKeys = Object.keys(expected);
+  for (const key of expectedKeys) {
+    if (!(key in actual)) {
+      diffs.push(`${prefix ? `${prefix}.` : ''}${key}: missing`);
+      continue;
+    }
+    diffValues(expected[key], actual[key], prefix ? `${prefix}.${key}` : key, { top: false, tol, diffs });
+  }
+  for (const key of Object.keys(actual)) {
+    if (key in expected) continue;
+    if (top && key === 'extensions') continue;
+    diffs.push(`${prefix ? `${prefix}.` : ''}${key}: unexpected field`);
+  }
+  return diffs;
 }
 
 function clip(text, max = 6000) {
@@ -247,6 +325,103 @@ function checkSyncAssets() {
   });
 }
 
+function checkSelfImproveTests() {
+  const testDir = path.join(root, 'tools/selfimprove/test');
+  if (!existsSync(testDir)) {
+    return record('selfImproveTests', 'SKIP', 'tools/selfimprove/test not present');
+  }
+  const testFiles = readdirSync(testDir)
+    .filter((name) => name.endsWith('.test.mjs'))
+    .sort()
+    .map((name) => `tools/selfimprove/test/${name}`);
+  if (testFiles.length === 0) {
+    return record('selfImproveTests', 'FAIL', 'tools/selfimprove/test exists but has no *.test.mjs files');
+  }
+  const args = ['--test', '--test-reporter=tap', ...testFiles];
+  const res = runCommand(process.execPath, args, { timeoutMs: 300_000 });
+  const command = formatCommand('node', args);
+  const stats = {};
+  for (const key of ['tests', 'pass', 'fail', 'cancelled', 'skipped']) {
+    const match = new RegExp(`^# ${key} (\\d+)$`, 'm').exec(res.stdout);
+    if (match) stats[key] = Number(match[1]);
+  }
+  if (res.timedOut || res.code !== 0) {
+    return record('selfImproveTests', 'FAIL', `node --test failed (exit ${res.code ?? res.error ?? res.signal})`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      stats,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  if (stats.tests === undefined || stats.pass === undefined) {
+    return record('selfImproveTests', 'FAIL', 'TAP summary missing from node --test output', {
+      command,
+      exit_code: res.code,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  if (stats.tests <= 0 || stats.pass <= 0 || stats.fail !== 0 || (stats.cancelled ?? 0) !== 0) {
+    return record('selfImproveTests', 'FAIL', `no effective tests passed (${stats.tests} tests, ${stats.pass} pass, ${stats.fail} fail, ${stats.skipped ?? 0} skipped)`, {
+      command,
+      exit_code: res.code,
+      stats,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  return record('selfImproveTests', 'PASS', `${stats.tests} tests, ${stats.pass} pass, ${stats.fail} fail, ${stats.skipped ?? 0} skipped`, {
+    command,
+    exit_code: res.code,
+    duration_ms: res.duration_ms,
+    stats,
+    test_files: testFiles.length,
+  });
+}
+
+function checkSelfImproveSelftest() {
+  const runner = path.join(root, 'tools/selfimprove/run.mjs');
+  if (!existsSync(runner)) {
+    return record('selfImproveSelftest', 'SKIP', 'tools/selfimprove/run.mjs not present');
+  }
+  try {
+    mkdirSync(SELFIMPROVE_TMPDIR, { recursive: true });
+  } catch (error) {
+    return record('selfImproveSelftest', 'FAIL', `cannot create scratch dir ${SELFIMPROVE_TMPDIR}: ${error.message}`);
+  }
+  const args = [runner, '--selftest'];
+  const res = runCommand(process.execPath, args, {
+    cwd: SELFIMPROVE_TMPDIR,
+    env: { TMPDIR: SELFIMPROVE_TMPDIR },
+    timeoutMs: 180_000,
+  });
+  const command = `${formatCommand('node', ['tools/selfimprove/run.mjs', '--selftest'])} (cwd ${SELFIMPROVE_TMPDIR})`;
+  const parsed = parseJsonLoose(res.stdout);
+  const summaryCandidates = [path.join(SELFIMPROVE_TMPDIR, 'selfimprove-out/summary.json'), path.join(root, 'selfimprove-out/summary.json')];
+  let summaryJson = parsed;
+  for (const summaryPath of summaryCandidates) {
+    if (!summaryJson && existsSync(summaryPath)) summaryJson = parseJsonLoose(readFileSync(summaryPath, 'utf8'));
+  }
+  if (res.timedOut || res.code !== 0) {
+    return record('selfImproveSelftest', 'FAIL', `selftest failed (exit ${res.code ?? res.error ?? res.signal})`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  return record('selfImproveSelftest', 'PASS', `adversarial selftest exit 0 (${res.duration_ms} ms)${summaryJson ? ', summary parsed' : ''}`, {
+    command,
+    exit_code: res.code,
+    duration_ms: res.duration_ms,
+    json: summaryJson,
+    stdout_tail: clip(res.stdout, 2500),
+  });
+}
+
 function checkGradle() {
   const gradlew = path.join(root, 'gradlew');
   if (!existsSync(gradlew)) {
@@ -359,22 +534,7 @@ function checkApkExists() {
 }
 
 function findAapt2() {
-  const candidates = [];
-  const sdks = [...new Set([DEFAULT_ANDROID_HOME, process.env.ANDROID_HOME].filter(Boolean))];
-  for (const sdk of sdks) {
-    const buildTools = path.join(sdk, 'build-tools');
-    if (!existsSync(buildTools)) continue;
-    const versions = readdirSync(buildTools)
-      .filter((version) => existsSync(path.join(buildTools, version, 'aapt2')))
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-    for (const version of versions) {
-      const candidate = path.join(buildTools, version, 'aapt2');
-      if (!candidates.includes(candidate)) candidates.push(candidate);
-    }
-  }
-  const onPath = spawnSync('aapt2', ['version'], { encoding: 'utf8' });
-  if (!onPath.error && onPath.status === 0) candidates.push('aapt2');
-  return candidates[0] ?? null;
+  return findBuildTool('aapt2');
 }
 
 function checkApkBadging(apkEntry) {
@@ -648,6 +808,342 @@ function checkFixtureParityCli() {
   });
 }
 
+function checkSpatialFixturesParity() {
+  const expectedPath = path.join(root, 'fixtures/spatial/expected.json');
+  if (!existsSync(expectedPath)) {
+    return record('spatialFixturesParity', 'SKIP', 'fixtures/spatial/expected.json not present');
+  }
+  const cliAbs = path.join(root, BRIDGE_CLI_REL);
+  if (!existsSync(cliAbs)) {
+    return record('spatialFixturesParity', 'FAIL', `fixtures/spatial/expected.json exists but ${BRIDGE_CLI_REL} is missing`);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(expectedPath, 'utf8'));
+  } catch (error) {
+    return record('spatialFixturesParity', 'FAIL', `cannot parse fixtures/spatial/expected.json: ${error.message}`);
+  }
+  let entries = [];
+  if (Array.isArray(raw)) entries = raw;
+  else if (raw && Array.isArray(raw.fixtures)) entries = raw.fixtures;
+  else if (raw && Array.isArray(raw.entries)) entries = raw.entries;
+  else if (raw && raw.fixtures && typeof raw.fixtures === 'object') {
+    entries = Object.entries(raw.fixtures).map(([name, value]) => ({ name, ...(value && typeof value === 'object' ? value : { text: value }) }));
+  } else if (raw && typeof raw === 'object') {
+    const metaKeys = new Set(['schema', 'generated_at', 'source', 'count', 'tolerance', 'golden_sha256', 'extensions']);
+    entries = Object.entries(raw)
+      .filter(([name, value]) => !metaKeys.has(name) && value !== null && (typeof value === 'object' || typeof value === 'string'))
+      .map(([name, value]) => ({ name, ...(value && typeof value === 'object' ? value : { text: value }) }));
+  }
+  const normalizeName = (name) => String(name ?? '').replace(/\.hex$/i, '');
+  const expectedByName = new Map();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const name = normalizeName(entry.name ?? entry.fixture ?? entry.id);
+    if (!name) continue;
+    expectedByName.set(name, entry);
+  }
+  const fixtureDir = path.join(root, 'fixtures');
+  const fixtureNames = existsSync(fixtureDir)
+    ? readdirSync(fixtureDir).filter((name) => name.endsWith('.hex') && name !== 'calibration.hex').map(normalizeName).sort()
+    : [];
+  const failures = [];
+  if (fixtureNames.length !== 39) failures.push(`expected 39 report fixtures, found ${fixtureNames.length}`);
+  for (const name of fixtureNames) {
+    if (!expectedByName.has(name)) failures.push(`fixture ${name} has no golden entry`);
+  }
+  for (const name of expectedByName.keys()) {
+    if (!fixtureNames.includes(name)) failures.push(`golden entry ${name} has no fixture file`);
+  }
+  const results = [];
+  let passed = 0;
+  const runSpatial = (args) => runBridgeCli(cliAbs, args, 30_000);
+  if (failures.length === 0) {
+    for (const name of fixtureNames) {
+      const entry = expectedByName.get(name);
+      const expectedText = entry.text ?? entry.line ?? entry.output ?? null;
+      const expectedDetails = entry.details ?? entry.spatial ?? entry.snapshot ?? null;
+      if (expectedText === null && expectedDetails === null) {
+        failures.push(`${name}: golden entry has neither text nor snapshot`);
+        continue;
+      }
+      let res = null;
+      let json = null;
+      const attemptArgSets = [
+        ['spatial', '--input', `@fixtures/${name}.hex`, '--calibration', '@fixtures/calibration.hex', '--json'],
+        ['spatial', '--input', `@fixtures/${name}.hex`, '--calibration', 'fixtures/calibration.hex', '--json'],
+        ['spatial', `@fixtures/${name}.hex`, '--calibration', '@fixtures/calibration.hex', '--json'],
+        ['spatial', `@fixtures/${name}.hex`, '--calibration', 'fixtures/calibration.hex', '--json'],
+      ];
+      for (const attemptArgs of attemptArgSets) {
+        const attemptRes = runSpatial(attemptArgs);
+        const attemptJson = parseJsonLoose(attemptRes.stdout);
+        res = attemptRes;
+        json = attemptJson;
+        if (attemptRes.code === 0 && attemptJson !== null) break;
+      }
+      const fixtureFailures = [];
+      if (!res || res.code !== 0 || json === null) {
+        fixtureFailures.push(`spatial CLI failed (exit ${res?.code}, json=${json !== null})`);
+        failures.push(`${name}: ${fixtureFailures[0]}`);
+        results.push({ fixture: name, ok: false, failures: fixtureFailures, stderr: clip(res.stderr, 400) });
+        continue;
+      }
+      if (json.ok !== true) fixtureFailures.push(`ok=${json.ok} code=${json.code ?? ''}`);
+      const actualText = json.text ?? json.line ?? null;
+      const actualDetails = json.spatial ?? json.details ?? json.snapshot ?? null;
+      if (expectedText !== null && actualText !== expectedText) {
+        fixtureFailures.push(`text mismatch: expected ${JSON.stringify(String(expectedText).slice(0, 120))} got ${JSON.stringify(String(actualText).slice(0, 120))}`);
+      }
+      if (expectedDetails !== null) {
+        if (actualDetails === null) {
+          fixtureFailures.push('spatial snapshot missing');
+        } else {
+          const diffs = diffValues(expectedDetails, actualDetails, '', { top: true, tol: 1e-9 });
+          if (diffs.length > 0) fixtureFailures.push(...diffs.slice(0, 4));
+        }
+      }
+      if (fixtureFailures.length > 0) {
+        failures.push(`${name}: ${fixtureFailures.join('; ')}`);
+        results.push({ fixture: name, ok: false, failures: fixtureFailures });
+      } else {
+        passed++;
+        results.push({ fixture: name, ok: true });
+      }
+    }
+  }
+  if (failures.length > 0) {
+    return record('spatialFixturesParity', 'FAIL', `${passed}/${fixtureNames.length} fixtures match; ${failures.slice(0, 4).join(' | ')}`, {
+      golden: 'fixtures/spatial/expected.json',
+      golden_sha256: fileSha256Safe(expectedPath),
+      fixtures: fixtureNames.length,
+      passed,
+      failures: failures.slice(0, 20),
+      results: results.filter((r) => !r.ok).slice(0, 10),
+    });
+  }
+  if (passed !== fixtureNames.length || fixtureNames.length !== 39) {
+    return record('spatialFixturesParity', 'FAIL', `only ${passed}/${fixtureNames.length} fixtures matched (expected 39)`, {
+      golden: 'fixtures/spatial/expected.json',
+      fixtures: fixtureNames.length,
+      passed,
+      failures: failures.slice(0, 20),
+    });
+  }
+  return record('spatialFixturesParity', 'PASS', `${passed}/${fixtureNames.length} fixtures match golden text + snapshot (tol 1e-9)`, {
+    golden: 'fixtures/spatial/expected.json',
+    golden_sha256: fileSha256Safe(expectedPath),
+    fixtures: fixtureNames.length,
+    passed,
+    tolerance: 1e-9,
+  });
+}
+
+function checkImageVerify() {
+  const script = path.join(root, 'tools/verify/verify-image.mjs');
+  if (!existsSync(script)) {
+    return record('imageVerify', 'SKIP', 'tools/verify/verify-image.mjs not present');
+  }
+  const imageEvidence = path.join(path.dirname(evidencePath), 'image-verify.json');
+  const args = ['tools/verify/verify-image.mjs', '--root', root, '--evidence', imageEvidence];
+  const res = runCommand(process.execPath, args, { cwd: root, timeoutMs: 180_000 });
+  const command = formatCommand('node', args);
+  const parsed = existsSync(imageEvidence) ? parseJsonLoose(readFileSync(imageEvidence, 'utf8')) : null;
+  if (res.timedOut || res.code !== 0) {
+    return record('imageVerify', 'FAIL', `verify-image.mjs failed (exit ${res.code ?? res.error ?? res.signal})`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      evidence: imageEvidence,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  if (!parsed || parsed.ok !== true) {
+    return record('imageVerify', 'FAIL', 'verify-image.mjs exited 0 but evidence is missing or ok!=true', {
+      command,
+      exit_code: res.code,
+      evidence: imageEvidence,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  const counts = parsed.counts ?? {};
+  if ((counts.fail ?? 0) !== 0) {
+    return record('imageVerify', 'FAIL', `verify-image evidence reports fail=${counts.fail}`, {
+      command,
+      exit_code: res.code,
+      evidence: imageEvidence,
+      counts,
+    });
+  }
+  return record('imageVerify', 'PASS', `offline image checks: ${counts.pass ?? 0} pass, ${counts.fail ?? 0} fail, ${counts.skip ?? 0} skip`, {
+    command,
+    exit_code: res.code,
+    duration_ms: res.duration_ms,
+    evidence: imageEvidence,
+    counts,
+  });
+}
+
+function checkReleaseApk() {
+  const envApk = process.env.RBAPK_RELEASE_APK;
+  const apk = envApk ? path.resolve(root, envApk) : path.join(root, RELEASE_APK_REL);
+  const required = process.env.REQUIRE_RELEASE === '1' || Boolean(envApk);
+  const skipOthers = (detail) => {
+    record('releaseApkSignature', 'SKIP', detail);
+    record('releaseApkZipalign', 'SKIP', detail);
+    record('releaseApkBadging', 'SKIP', detail);
+  };
+  if (!existsSync(apk)) {
+    if (required) {
+      record('releaseApkExists', 'FAIL', `release APK not found: ${apk}${envApk ? ' (RBAPK_RELEASE_APK is set)' : ' (REQUIRE_RELEASE=1)'}`, { apk });
+      skipOthers('release APK missing');
+    } else {
+      record('releaseApkExists', 'SKIP', `release APK not present: ${apk} (set RBAPK_RELEASE_APK or REQUIRE_RELEASE=1 to require)`);
+      skipOthers('release APK not present');
+    }
+    return;
+  }
+  let st;
+  try {
+    st = statSync(apk);
+  } catch (error) {
+    record('releaseApkExists', 'FAIL', `cannot stat release APK: ${error.message}`, { apk });
+    skipOthers('release APK unreadable');
+    return;
+  }
+  if (!st.isFile() || st.size <= 0) {
+    record('releaseApkExists', 'FAIL', 'release APK is empty or not a file', { apk });
+    skipOthers('release APK invalid');
+    return;
+  }
+  const sha256 = fileSha256Safe(apk);
+  record('releaseApkExists', 'PASS', `${st.size} bytes sha256=${sha256}`, {
+    apk,
+    bytes: st.size,
+    sha256,
+    mtime: st.mtime.toISOString(),
+  });
+
+  // Signature
+  const apksigner = findBuildTool('apksigner');
+  if (!apksigner) {
+    record('releaseApkSignature', 'FAIL', `apksigner not found under ${process.env.ANDROID_HOME || DEFAULT_ANDROID_HOME}/build-tools or PATH`);
+  } else {
+    const args = ['verify', '--verbose', '--print-certs', '--min-sdk-version', '29', apk];
+    const res = runCommand(apksigner, args, { timeoutMs: 60_000 });
+    const command = formatCommand(apksigner, args);
+    if (res.timedOut || res.code !== 0) {
+      record('releaseApkSignature', 'FAIL', `apksigner verify failed (exit ${res.code ?? res.error ?? res.signal})`, {
+        command,
+        exit_code: res.code,
+        stdout: clip(res.stdout, 2500),
+        stderr: clip(res.stderr, 2500),
+      });
+    } else {
+      const out = `${res.stdout}\n${res.stderr}`;
+      const scheme = {};
+      for (const match of out.matchAll(/Verified using v(\d+) scheme[^:]*:\s*(true|false)/g)) {
+        scheme[`v${match[1]}`] = match[2] === 'true';
+      }
+      const dn = /Signer #1 certificate DN:\s*(.+)/.exec(out)?.[1]?.trim() ?? null;
+      const certSha256 = /Signer #1 certificate SHA-256 digest:\s*([0-9a-f]{64})/i.exec(out)?.[1]?.toLowerCase() ?? null;
+      const problems = [];
+      if (!scheme.v2 && !scheme.v3) problems.push(`no v2/v3 signature (${JSON.stringify(scheme)})`);
+      if (!dn) problems.push('signer DN missing');
+      if (dn && /android debug/i.test(dn)) problems.push(`signer DN is Android Debug (${dn})`);
+      if (problems.length > 0) {
+        record('releaseApkSignature', 'FAIL', problems.join('; '), {
+          command,
+          exit_code: res.code,
+          scheme,
+          signer_dn: dn,
+          cert_sha256: certSha256,
+          stdout: clip(res.stdout, 2500),
+          stderr: clip(res.stderr, 1500),
+        });
+      } else {
+        record('releaseApkSignature', 'PASS', `v2=${Boolean(scheme.v2)} v3=${Boolean(scheme.v3)} DN=${dn} cert_sha256=${certSha256}`, {
+          command,
+          exit_code: res.code,
+          scheme,
+          signer_dn: dn,
+          cert_sha256: certSha256,
+        });
+      }
+    }
+  }
+
+  // zipalign
+  const zipalign = findBuildTool('zipalign');
+  if (!zipalign) {
+    record('releaseApkZipalign', 'FAIL', `zipalign not found under ${process.env.ANDROID_HOME || DEFAULT_ANDROID_HOME}/build-tools or PATH`);
+  } else {
+    const args = ['-c', '-v', '4', apk];
+    const res = runCommand(zipalign, args, { timeoutMs: 60_000 });
+    const command = formatCommand(zipalign, args);
+    if (res.timedOut || res.code !== 0) {
+      record('releaseApkZipalign', 'FAIL', `zipalign -c 4 failed (exit ${res.code ?? res.error ?? res.signal})`, {
+        command,
+        exit_code: res.code,
+        stdout: clip(res.stdout, 1500),
+        stderr: clip(res.stderr, 1500),
+      });
+    } else {
+      record('releaseApkZipalign', 'PASS', 'zipalign -c 4 verification successful', {
+        command,
+        exit_code: res.code,
+        stdout: clip(res.stdout, 800),
+      });
+    }
+  }
+
+  // Badging
+  const aapt2 = findAapt2();
+  if (!aapt2) {
+    record('releaseApkBadging', 'FAIL', `aapt2 not found under ${process.env.ANDROID_HOME || DEFAULT_ANDROID_HOME}/build-tools or PATH`);
+  } else {
+    const args = ['dump', 'badging', apk];
+    const res = runCommand(aapt2, args, { timeoutMs: 60_000 });
+    const command = formatCommand(aapt2, args);
+    if (res.timedOut || res.code !== 0) {
+      record('releaseApkBadging', 'FAIL', `aapt2 dump badging failed (exit ${res.code ?? res.error ?? res.signal})`, {
+        command,
+        exit_code: res.code,
+        stderr: clip(res.stderr, 1500),
+      });
+    } else {
+      const text = res.stdout;
+      const pkg = /package: name='([^']+)'/.exec(text)?.[1] ?? null;
+      const versionCode = /versionCode='(\d+)'/.exec(text)?.[1] ?? null;
+      const versionName = /versionName='([^']+)'/.exec(text)?.[1] ?? null;
+      const minSdk = /minSdkVersion:'(\d+)'/.exec(text)?.[1] ?? null;
+      const targetSdk = /targetSdkVersion:'(\d+)'/.exec(text)?.[1] ?? null;
+      const launchable = /launchable-activity: name='([^']+)'/.exec(text)?.[1] ?? null;
+      const debuggable = /^application-debuggable\s*$/m.test(text);
+      const permissions = [...text.matchAll(/uses-permission: name='([^']+)'/g)].map((m) => m[1]).sort();
+      const problems = [];
+      if (pkg !== 'dev.rosebutton.apk') problems.push(`package=${pkg}`);
+      if (minSdk !== '29') problems.push(`minSdk=${minSdk}`);
+      if (targetSdk !== '36') problems.push(`targetSdk=${targetSdk}`);
+      if (!(launchable === 'dev.rosebutton.apk.MainActivity' || launchable === 'dev.rosebutton.apk/.MainActivity')) problems.push(`launchable=${launchable}`);
+      if (versionCode !== '2') problems.push(`versionCode=${versionCode} (expected 2)`);
+      if (versionName !== '0.2.0') problems.push(`versionName=${versionName} (expected 0.2.0)`);
+      if (debuggable) problems.push('application-debuggable present');
+      if (!permissions.includes('android.permission.INTERNET')) problems.push('INTERNET permission missing');
+      const extraPermissions = permissions.filter((p) => p !== 'android.permission.INTERNET');
+      if (extraPermissions.length > 0) problems.push(`unexpected permissions: ${extraPermissions.join(',')}`);
+      const extra = { package: pkg, versionCode, versionName, minSdk, targetSdk, launchable, debuggable, permissions, aapt2 };
+      if (problems.length > 0) {
+        record('releaseApkBadging', 'FAIL', problems.join('; '), { command, ...extra, problems });
+      } else {
+        record('releaseApkBadging', 'PASS', `package=${pkg} ${versionName} (${versionCode}) minSdk=${minSdk} targetSdk=${targetSdk} launchable=${launchable} debuggable=false permissions=${permissions.join(',')}`, { command, ...extra });
+      }
+    }
+  }
+}
+
 function checkCommandGrammarCli() {
   const cliAbs = path.join(root, BRIDGE_CLI_REL);
   if (!existsSync(cliAbs)) {
@@ -710,13 +1206,17 @@ function writeEvidence() {
   };
   const ok = counts.fail === 0;
   const payload = {
-    schema: 'rosebutton.verify.host.v1',
+    schema: 'rosebutton.verify.host.v2',
     generated_at: new Date().toISOString(),
     root,
     ok,
     counts,
     checks,
     summary: summaryLines,
+    artifacts: {
+      image_verify: path.join(path.dirname(evidencePath), 'image-verify.json'),
+      release_apk: process.env.RBAPK_RELEASE_APK ? path.resolve(root, process.env.RBAPK_RELEASE_APK) : path.join(root, RELEASE_APK_REL),
+    },
   };
   try {
     mkdirSync(path.dirname(evidencePath), { recursive: true });
@@ -741,6 +1241,8 @@ function main() {
   console.log(`rosebuttonapk host verification (root: ${root})`);
   try {
     checkDualsenseBridgeTests();
+    checkSelfImproveTests();
+    checkSelfImproveSelftest();
     checkProfileTool();
     checkSyncAssets();
     const gradleEntry = checkGradle();
@@ -749,7 +1251,10 @@ function main() {
     checkApkBadging(apkEntry);
     checkFixturesFormat();
     checkFixtureParityCli();
+    checkSpatialFixturesParity();
     checkCommandGrammarCli();
+    checkImageVerify();
+    checkReleaseApk();
   } catch (error) {
     record('verifyHostUnexpectedError', 'FAIL', `${error.stack || error.message}`);
   }

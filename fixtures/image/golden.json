@@ -1,0 +1,168 @@
+{
+  "schema": "rosebutton.verify.image.golden.v1",
+  "registry_ids": [
+    "hex3", "hex4", "hex6", "hex8", "rgb", "rgb-legacy", "named", "hsl", "hwb",
+    "lab", "lch", "oklab", "oklch", "color-srgb", "color-srgb-linear",
+    "color-display-p3", "color-a98-rgb", "color-prophoto-rgb", "color-rec2020",
+    "color-xyz-d50", "color-xyz-d65", "hex-0x", "tuple-8bit", "tuple-float",
+    "hsv", "okhsl", "okhsv", "cmyk", "ansi-truecolor", "xterm-256",
+    "tmux-colour", "tmux-rgb", "nvim-guifg", "nvim-set-hl", "android-argb",
+    "compose", "swiftui", "glsl-vec3", "glsl-vec4", "luminance",
+    "contrast-black", "contrast-white", "nearest-name"
+  ],
+  "fixtures": {
+    "apple.png": {
+      "sha256": "e8bec9da1aa7916bd43bb63a15664d93ccdb1f6ecab4f67c325c3a85b6b68db2",
+      "bytes": 1400083,
+      "width": 1024,
+      "height": 1024,
+      "bit_depth": 8,
+      "color_type": 2,
+      "points": [
+        { "x": 512, "y": 512, "rgba": [199, 9, 4, 255] },
+        { "x": 10, "y": 10, "rgba": [247, 247, 249, 255] },
+        { "x": 512, "y": 900, "rgba": [244, 235, 236, 255] }
+      ]
+    },
+    "small-rgba.png": {
+      "sha256": "51b1b70a72dfe511d78fd084cba6e9ef4c416c350b9aaf4c6653e516e660d4d8",
+      "bytes": 83,
+      "width": 2,
+      "height": 2,
+      "bit_depth": 8,
+      "color_type": 6,
+      "points": [
+        { "x": 1, "y": 0, "rgba": [68, 85, 102, 128] }
+      ]
+    },
+    "small-palette-trns.png": {
+      "sha256": "96f6ab308bd6dbbec11fb8ab006610b6e2efbb7653486a735b16b3d68d42b106",
+      "bytes": 111,
+      "width": 2,
+      "height": 2,
+      "bit_depth": 8,
+      "color_type": 3,
+      "points": [
+        { "x": 0, "y": 1, "rgba": [0, 0, 255, 0] }
+      ]
+    },
+    "small-rgb16.png": {
+      "sha256": "8c2ad13a321feb55c9d9acbe315b1a1e6547455c4d007e9998c3c3c3dd7be20f",
+      "bytes": 92,
+      "width": 2,
+      "height": 2,
+      "bit_depth": 16,
+      "color_type": 2,
+      "points": [
+        { "x": 1, "y": 0, "rgba": [171, 205, 239, 255] }
+      ]
+    },
+    "interlaced.png": {
+      "sha256": "f5b9492b65cb45484fa19df960a2544aacf4a9da5122b77c475470eb35498181",
+      "bytes": 69,
+      "reject": "interlaced"
+    }
+  },
+  "sample": {
+    "path": "app/src/main/assets/rosebuttonxxt/sample.png",
+    "sha256": "e0fc267db5f0d14660ebf99e2d0c9fb8d16456ce6834c6066da1010b8016ee1e",
+    "bytes": 892,
+    "width": 200,
+    "height": 200,
+    "bit_depth": 8,
+    "color_type": 2,
+    "points": [
+      { "x": 0, "y": 0, "rgba": [230, 40, 90, 255] },
+      { "x": 100, "y": 0, "rgba": [20, 110, 240, 255] },
+      { "x": 0, "y": 100, "rgba": [250, 210, 30, 255] },
+      { "x": 100, "y": 100, "rgba": [40, 40, 40, 255] },
+      { "x": 199, "y": 199, "rgba": [40, 40, 40, 255] }
+    ]
+  },
+  "color_rows": {
+    "apple_512_512": {
+      "rgba": [199, 9, 4, 255],
+      "rows": {
+        "hex6": "#c70904",
+        "hex8": "#c70904ff",
+        "rgb": "rgb(199 9 4)",
+        "oklch": "oklch(0.52341 0.21142 29.32826)",
+        "xterm-256": "160",
+        "nearest-name": "firebrick"
+      }
+    },
+    "sample_0_0": {
+      "rgba": [230, 40, 90, 255],
+      "rows": {
+        "hex6": "#e6285a",
+        "hex8": "#e6285aff",
+        "rgb": "rgb(230 40 90)",
+        "oklch": "oklch(0.60389 0.22059 13.2096)",
+        "xterm-256": "161",
+        "nearest-name": "crimson"
+      }
+    },
+    "sample_100_100": {
+      "rgba": [40, 40, 40, 255],
+      "rows": {
+        "hex6": "#282828",
+        "hex8": "#282828ff",
+        "rgb": "rgb(40 40 40)",
+        "oklch": "oklch(0.27685 0 none)",
+        "xterm-256": "235",
+        "nearest-name": "darkslategray"
+      }
+    },
+    "small_rgba_1_0": {
+      "rgba": [68, 85, 102, 128],
+      "rows": {
+        "hex6": "#445566",
+        "hex8": "#44556680",
+        "rgb": "rgb(68 85 102 / 0.502)",
+        "oklch": "oklch(0.44194 0.03522 248.6312 / 0.502)",
+        "xterm-256": "240",
+        "nearest-name": "darkslategray"
+      }
+    },
+    "small_palette_trns_0_1": {
+      "rgba": [0, 0, 255, 0],
+      "rows": {
+        "hex6": "#0000ff",
+        "hex8": "#0000ff00",
+        "rgb": "rgb(0 0 255 / 0)",
+        "oklch": "oklch(0.45201 0.31321 264.05202 / 0)",
+        "xterm-256": "21",
+        "nearest-name": "blue"
+      }
+    },
+    "small_rgb16_1_0": {
+      "rgba": [171, 205, 239, 255],
+      "rows": {
+        "hex6": "#abcdef",
+        "hex8": "#abcdefff",
+        "rgb": "rgb(171 205 239)",
+        "oklch": "oklch(0.83498 0.06015 248.55039)",
+        "xterm-256": "153",
+        "nearest-name": "lightsteelblue"
+      }
+    }
+  },
+  "parse_cases": [
+    { "input": "#804020", "ok": true, "notation": "hex6" },
+    { "input": "#40924d", "ok": true, "notation": "hex6" },
+    { "input": "rebeccapurple", "ok": true, "notation": "named" },
+    { "input": "oklch(0.52341 0.21142 29.32826)", "ok": true, "notation": "oklch" },
+    { "input": "#12345", "ok": false, "error_kind": "invalid" },
+    { "input": "", "ok": false, "error_kind": "empty" }
+  ],
+  "synthetic_red": {
+    "size": 1024,
+    "center": [512, 512],
+    "center_rgba": [249, 2, 1, 255],
+    "target_rgb": [255, 0, 0],
+    "target_alpha": 255,
+    "max_channel_delta": 6,
+    "tolerance": 32,
+    "reject_rgba": [0, 255, 0, 255]
+  }
+}
