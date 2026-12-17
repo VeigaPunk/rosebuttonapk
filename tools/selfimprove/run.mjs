@@ -1,0 +1,1370 @@
+#!/usr/bin/env node
+// Host self-improvement driver (Node 24, zero npm deps).
+//
+// Runs real benchmarks against the synced rosebuttonxxt color core plus the committed sample.png
+// pixel fixture. Candidate color code executes in an isolated worker (bwrap when usable, else a
+// separate child process; --require-isolation makes bwrap mandatory). The parent owns the nonce,
+// guard goldens, per-block output fingerprints, the monotonic clock and the metric line. Any guard
+// failure, tamper, stray worker output or timeout fails closed with a nonzero exit code.
+
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { performance } from "node:perf_hooks";
+
+import {
+  ENGINE_VERSION,
+  listStrategies,
+  runSelfImprove,
+  adversarialSelfTest,
+} from "../../web/self-improve/engine.mjs";
+import {
+  canonicalJSON,
+  sha256Hex,
+  requireColorApi,
+  runColorGuardPass,
+  digestColorRecords,
+  runColorBlock,
+  runPixelBlock,
+  createBaselinePixelSampler,
+  createCachedPixelSampler,
+} from "./protocol.mjs";
+import { decodePngBytes } from "./png.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "..", "..");
+const DEFAULT_COLOR = path.join(REPO_ROOT, "app", "src", "main", "assets", "rosebuttonxxt", "src", "color", "index.js");
+const DEFAULT_PNG = path.join(REPO_ROOT, "app", "src", "main", "assets", "rosebuttonxxt", "sample.png");
+const DEFAULT_OUT = path.join(REPO_ROOT, "selfimprove-out");
+const CORPUS_PATH = path.join(HERE, "fixtures", "color-guard-corpus.json");
+const COLOR_GOLDEN_PATH = path.join(HERE, "fixtures", "color-golden.json");
+const SAMPLE_GOLDEN_PATH = path.join(HERE, "fixtures", "sample-golden.json");
+const BUILTIN_CANDIDATE = path.join(HERE, "candidates", "good-memo.mjs");
+const CANDIDATES_DIR = path.join(HERE, "candidates");
+
+export const EXIT_OK = 0;
+export const EXIT_GUARD = 1;
+export const EXIT_TIMEOUT = 2;
+export const EXIT_ISOLATION = 3;
+export const EXIT_USAGE = 4;
+
+export const NOISE_MARGIN = 0.05;
+export const MAX_ITERATIONS = 256;
+export const DEFAULT_ITERATIONS = 24;
+export const MAX_HISTORY = 64;
+const MAX_FRAME_BYTES = 1 << 20;
+const MAX_STDERR_BYTES = 64 * 1024;
+const MAX_CANDIDATE_BYTES = 64 * 1024;
+const MAX_MSG = 180;
+
+export class DriverError extends Error {
+  constructor(code, message, exitCode = EXIT_GUARD) {
+    super(message);
+    this.name = "DriverError";
+    this.code = code;
+    this.exitCode = exitCode;
+  }
+}
+
+function bound(text, limit = MAX_MSG) {
+  const value = String(text ?? "");
+  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+}
+
+function nowMs() {
+  return performance.now();
+}
+
+function hrtimeMs() {
+  return Number(process.hrtime.bigint()) / 1e6;
+}
+
+export function validateDuration(value, label = "duration") {
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new DriverError("E_METRIC", `${label} is non-finite`, EXIT_GUARD);
+  if (Object.is(value, -0)) throw new DriverError("E_METRIC", `${label} is negative zero`, EXIT_GUARD);
+  if (value < 0) throw new DriverError("E_METRIC", `${label} is negative`, EXIT_GUARD);
+  if (value === 0) throw new DriverError("E_METRIC", `${label} is zero`, EXIT_GUARD);
+  return value;
+}
+
+export function validateMetric(label, value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new DriverError("E_METRIC", `${label} is non-finite`, EXIT_GUARD);
+  if (Object.is(value, -0)) throw new DriverError("E_METRIC", `${label} is negative zero`, EXIT_GUARD);
+  if (value <= 0) throw new DriverError("E_METRIC", `${label} must be positive`, EXIT_GUARD);
+  return value;
+}
+
+export function median(samples) {
+  if (!Array.isArray(samples) || samples.length === 0) throw new DriverError("E_METRIC", "no timing samples", EXIT_GUARD);
+  for (const sample of samples) validateDuration(sample, "timing sample");
+  const sorted = samples.slice().sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  const value = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return validateDuration(value, "median duration");
+}
+
+function readJson(filePath, label) {
+  let text;
+  try { text = fs.readFileSync(filePath, "utf8"); } catch (error) {
+    throw new DriverError("E_FIXTURE", `${label} unreadable: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+  }
+  try { return JSON.parse(text); } catch (error) {
+    throw new DriverError("E_FIXTURE", `${label} is not valid JSON: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+  }
+}
+
+function parseIntegerArg(value, name, min, max) {
+  if (typeof value !== "string" || !/^-?\d+$/.test(value)) {
+    throw new DriverError("E_ARGUMENT", `${name} must be an integer ${min}..${max}`, EXIT_USAGE);
+  }
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < min || number > max) {
+    throw new DriverError("E_ARGUMENT", `${name} must be an integer ${min}..${max}`, EXIT_USAGE);
+  }
+  return number;
+}
+
+export function parseArgs(argv) {
+  const options = {
+    colorPath: DEFAULT_COLOR,
+    pngPath: DEFAULT_PNG,
+    candidate: null,
+    selftest: false,
+    outDir: DEFAULT_OUT,
+    rounds: null,
+    iterations: DEFAULT_ITERATIONS,
+    timeoutMs: 5000,
+    requireIsolation: false,
+    noBwrap: false,
+    noPixel: false,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const take = () => {
+      if (i + 1 >= argv.length) throw new DriverError("E_ARGUMENT", `${arg} requires a value`, EXIT_USAGE);
+      i += 1;
+      return argv[i];
+    };
+    if (arg === "--color") options.colorPath = path.resolve(take());
+    else if (arg === "--png") options.pngPath = path.resolve(take());
+    else if (arg === "--candidate") options.candidate = path.resolve(take());
+    else if (arg === "--selftest") options.selftest = true;
+    else if (arg === "--out") options.outDir = path.resolve(take());
+    else if (arg === "--rounds") options.rounds = parseIntegerArg(take(), "--rounds", 1, 3);
+    else if (arg === "--iterations") options.iterations = parseIntegerArg(take(), "--iterations", 1, MAX_ITERATIONS);
+    else if (arg === "--timeout") options.timeoutMs = parseIntegerArg(take(), "--timeout", 50, 600000);
+    else if (arg === "--require-isolation") options.requireIsolation = true;
+    else if (arg === "--no-bwrap") options.noBwrap = true;
+    else if (arg === "--no-pixel") options.noPixel = true;
+    else if (arg === "--help" || arg === "-h") options.help = true;
+    else throw new DriverError("E_ARGUMENT", `unknown argument ${arg}`, EXIT_USAGE);
+  }
+  return options;
+}
+
+// ---------------------------------------------------------------- isolation
+
+function nodeInstallRoot() {
+  const real = fs.realpathSync(process.execPath);
+  const dir = path.dirname(real);
+  if (path.basename(dir) === "bin") return { nodePath: real, root: path.dirname(dir) };
+  return { nodePath: real, root: path.dirname(dir) };
+}
+
+export function findBwrap() {
+  const candidates = [process.env.BWRAP_PATH, "/usr/bin/bwrap", "/bin/bwrap"].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  return null;
+}
+
+function bwrapBaseArgs(nodeRoot) {
+  const args = [
+    "--unshare-all",
+    "--die-with-parent",
+    "--new-session",
+    "--cap-drop",
+    "ALL",
+    "--clearenv",
+    "--ro-bind", "/usr", "/usr",
+    "--ro-bind", "/lib", "/lib",
+    "--ro-bind", "/lib64", "/lib64",
+  ];
+  if (fs.existsSync("/bin")) args.push("--ro-bind", "/bin", "/bin");
+  if (nodeRoot !== "/usr") args.push("--ro-bind", nodeRoot, "/node");
+  args.push("--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp");
+  return args;
+}
+
+function bwrapNodePath(nodeRoot) {
+  return nodeRoot === "/usr" ? "/usr/bin/node" : "/node/bin/node";
+}
+
+export function probeBwrap(bwrapPath, nodeRoot) {
+  if (!bwrapPath) return false;
+  const nodePath = bwrapNodePath(nodeRoot);
+  const args = [...bwrapBaseArgs(nodeRoot), "--", nodePath, "-e", 'process.stdout.write("ok")'];
+  const result = spawnSync(bwrapPath, args, { encoding: "utf8", timeout: 4000 });
+  return result.status === 0 && result.stdout === "ok";
+}
+
+export function resolveIsolation(options) {
+  const { nodePath, root } = nodeInstallRoot();
+  if (options.noBwrap) {
+    if (options.requireIsolation) throw new DriverError("E_ISOLATION", "bwrap isolation required but disabled by --no-bwrap", EXIT_ISOLATION);
+    return { mode: "child-process", nodePath, nodeRoot: root, bwrapPath: null };
+  }
+  const bwrapPath = findBwrap();
+  const usable = bwrapPath ? probeBwrap(bwrapPath, root) : false;
+  if (usable) return { mode: "bwrap", nodePath, nodeRoot: root, bwrapPath };
+  if (options.requireIsolation) {
+    throw new DriverError("E_ISOLATION", "bwrap is unavailable or failed its capability probe", EXIT_ISOLATION);
+  }
+  return { mode: "child-process", nodePath, nodeRoot: root, bwrapPath: null };
+}
+
+// ---------------------------------------------------------------- sandboxed worker client
+
+function copyColorTree(sourceIndex, sandboxDir) {
+  const sourceDir = path.dirname(sourceIndex);
+  const targetDir = path.join(sandboxDir, "work", "color");
+  fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+  fs.cpSync(sourceDir, targetDir, { recursive: true });
+  if (!fs.existsSync(path.join(targetDir, "index.js"))) {
+    throw new DriverError("E_FIXTURE", "color core directory has no index.js", EXIT_USAGE);
+  }
+}
+
+export function prepareSandbox({ sandboxDir, colorPath, candidatePath }) {
+  fs.mkdirSync(sandboxDir, { recursive: true });
+  fs.copyFileSync(path.join(HERE, "worker.mjs"), path.join(sandboxDir, "worker.mjs"));
+  fs.copyFileSync(path.join(HERE, "protocol.mjs"), path.join(sandboxDir, "protocol.mjs"));
+  copyColorTree(colorPath, sandboxDir);
+  let candidateBytes;
+  if (candidatePath) {
+    let stat;
+    try { stat = fs.lstatSync(candidatePath); } catch (error) {
+      throw new DriverError("E_FIXTURE", `candidate file unavailable: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new DriverError("E_FIXTURE", "candidate must be a regular file, not a symlink", EXIT_USAGE);
+    if (stat.size > MAX_CANDIDATE_BYTES) throw new DriverError("E_FIXTURE", "candidate exceeds 64 KiB cap", EXIT_USAGE);
+    candidateBytes = fs.readFileSync(candidatePath);
+  } else {
+    candidateBytes = fs.readFileSync(BUILTIN_CANDIDATE);
+  }
+  fs.writeFileSync(path.join(sandboxDir, "candidate.mjs"), candidateBytes);
+}
+
+class WorkerClient {
+  constructor({ isolation, sandboxDir, timeoutMs }) {
+    this.isolation = isolation;
+    this.sandboxDir = sandboxDir;
+    this.timeoutMs = timeoutMs;
+    this.nonce = crypto.randomBytes(16).toString("hex");
+    this.frames = [];
+    this.waiters = [];
+    this.pending = Buffer.alloc(0);
+    this.failure = null;
+    this.stderrBytes = 0;
+    this.stderrTail = "";
+    this.closed = false;
+    this.exitInfo = null;
+
+    let command, args, cwd, env;
+    if (isolation.mode === "bwrap") {
+      command = isolation.bwrapPath;
+      args = [
+        ...bwrapBaseArgs(isolation.nodeRoot),
+        "--ro-bind", sandboxDir, "/work",
+        "--chdir", "/work",
+        "--",
+        bwrapNodePath(isolation.nodeRoot),
+        "--max-old-space-size=256",
+        "/work/worker.mjs",
+      ];
+      cwd = undefined;
+      env = {};
+    } else {
+      command = isolation.nodePath;
+      args = ["--max-old-space-size=256", path.join(sandboxDir, "worker.mjs")];
+      cwd = sandboxDir;
+      env = { PATH: "", NODE_NO_WARNINGS: "1" };
+    }
+    this.child = spawn(command, args, {
+      cwd,
+      env,
+      detached: process.platform !== "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    this.child.stdout.on("data", (chunk) => this.onStdout(chunk));
+    this.child.stderr.on("data", (chunk) => {
+      this.stderrBytes += chunk.length;
+      const remaining = MAX_STDERR_BYTES - this.stderrTail.length;
+      if (remaining > 0) this.stderrTail += chunk.toString("utf8").slice(0, remaining);
+    });
+    this.child.stdin.on("error", (error) => {
+      this.fail(new DriverError("E_TAMPER", `worker stdin failed: ${bound(error?.message ?? error)}`, EXIT_GUARD));
+    });
+    this.child.on("error", (error) => {
+      this.fail(new DriverError("E_TAMPER", `worker spawn failed: ${bound(error?.message ?? error)}`, EXIT_GUARD));
+    });
+    this.child.on("close", (code, signal) => {
+      this.closed = true;
+      this.exitInfo = { code, signal };
+      if (this.failure) return;
+      if (code !== 0) {
+        this.fail(new DriverError("E_TAMPER", `worker exited unexpectedly (code=${code}, signal=${signal})`, EXIT_GUARD));
+      } else if (this.waiters.length > 0) {
+        this.fail(new DriverError("E_TAMPER", "worker exited before answering a pending request", EXIT_GUARD));
+      }
+    });
+  }
+
+  fail(error) {
+    if (this.failure) return;
+    this.failure = error;
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift();
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+  }
+
+  onStdout(chunk) {
+    if (this.failure) return;
+    this.pending = Buffer.concat([this.pending, chunk]);
+    if (this.pending.length > MAX_FRAME_BYTES) {
+      this.fail(new DriverError("E_TAMPER", "worker stdout frame exceeds cap", EXIT_GUARD));
+      this.kill();
+      return;
+    }
+    for (;;) {
+      const newline = this.pending.indexOf(10);
+      if (newline < 0) break;
+      const line = this.pending.subarray(0, newline).toString("utf8");
+      this.pending = this.pending.subarray(newline + 1);
+      if (line.length === 0) continue;
+      const prefix = `${this.nonce}:`;
+      if (!line.startsWith(prefix)) {
+        this.fail(new DriverError("E_TAMPER", "stray non-protocol output from worker", EXIT_GUARD));
+        this.kill();
+        return;
+      }
+      let frame;
+      try { frame = JSON.parse(line.slice(prefix.length)); } catch {
+        this.fail(new DriverError("E_TAMPER", "malformed worker protocol frame", EXIT_GUARD));
+        this.kill();
+        return;
+      }
+      if (!frame || typeof frame !== "object" || typeof frame.type !== "string") {
+        this.fail(new DriverError("E_TAMPER", "worker frame missing type", EXIT_GUARD));
+        this.kill();
+        return;
+      }
+      if (this.waiters.length > 0) {
+        const waiter = this.waiters.shift();
+        clearTimeout(waiter.timer);
+        waiter.resolve(frame);
+      } else {
+        this.frames.push(frame);
+      }
+    }
+  }
+
+  send(payload) {
+    if (this.failure) throw this.failure;
+    const line = `${JSON.stringify(payload)}\n`;
+    try {
+      this.child.stdin.write(line);
+    } catch (error) {
+      throw new DriverError("E_TAMPER", `worker write failed: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+    }
+  }
+
+  nextFrame(label, timeoutMs = this.timeoutMs) {
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.frames.length > 0) return Promise.resolve(this.frames.shift());
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0) this.waiters.splice(index, 1);
+        const error = new DriverError("E_TIMEOUT", `worker timeout waiting for ${label}`, EXIT_TIMEOUT);
+        this.fail(error);
+        this.kill();
+        reject(error);
+      }, timeoutMs);
+      this.waiters.push(waiter);
+    });
+  }
+
+  async init() {
+    this.send({
+      cmd: "init",
+      nonce: this.nonce,
+      colorPath: "./work/color/index.js",
+      candidatePath: "./candidate.mjs",
+    });
+    const frame = await this.nextFrame("init");
+    if (frame.type !== "init") throw new DriverError("E_TAMPER", `expected init frame, got ${bound(frame.type)}`, EXIT_GUARD);
+    if (!frame.ok) throw new DriverError("E_TAMPER", `candidate init failed: ${bound(frame.error ?? "unknown")}`, EXIT_GUARD);
+    if (this.frames.length > 0) throw new DriverError("E_TAMPER", "unexpected extra worker frame after init", EXIT_GUARD);
+  }
+
+  async guard(side, corpus) {
+    this.send({ cmd: "guard", side, corpus });
+    const frame = await this.nextFrame(`guard ${side}`);
+    if (frame.type !== "guard" || frame.side !== side) {
+      throw new DriverError("E_TAMPER", `unexpected guard frame for ${side}`, EXIT_GUARD);
+    }
+    if (this.frames.length > 0) throw new DriverError("E_TAMPER", "unexpected extra worker frame after guard", EXIT_GUARD);
+    return frame;
+  }
+
+  async block(side, items, iterations, id, fresh = false) {
+    this.send({ cmd: "block", side, items, iterations, id, fresh });
+    const start = await this.nextFrame(`block start ${side}`);
+    if (start.type !== "block-start" || start.side !== side || start.id !== id) {
+      throw new DriverError("E_TAMPER", `unexpected block-start frame for ${side}`, EXIT_GUARD);
+    }
+    const t0 = hrtimeMs();
+    const done = await this.nextFrame(`block done ${side}`);
+    const t1 = hrtimeMs();
+    if (done.type !== "block-done" || done.side !== side || done.id !== id) {
+      throw new DriverError("E_TAMPER", `unexpected block-done frame for ${side}`, EXIT_GUARD);
+    }
+    if (!done.ok) {
+      throw new DriverError("E_TAMPER", `${side} block failed: ${bound(done.error ?? "unknown")}`, EXIT_GUARD);
+    }
+    const duration = validateDuration(t1 - t0, `${side} block duration`);
+    return { digest: done.digest, ms: duration };
+  }
+
+  kill() {
+    try {
+      if (this.child && !this.closed) {
+        if (process.platform !== "win32" && this.child.pid) {
+          try { process.kill(-this.child.pid, "SIGKILL"); } catch {}
+        }
+        try { this.child.kill("SIGKILL"); } catch {}
+      }
+    } catch {}
+  }
+
+  async close() {
+    if (this.closed) return;
+    try {
+      if (!this.failure) this.send({ cmd: "quit" });
+    } catch {}
+    const closed = await new Promise((resolve) => {
+      if (this.closed) { resolve(true); return; }
+      const timer = setTimeout(() => resolve(false), 1000);
+      this.child.once("close", () => { clearTimeout(timer); resolve(true); });
+    });
+    if (!closed) this.kill();
+    if (this.failure) throw this.failure;
+    if (this.pending.length > 0) throw new DriverError("E_TAMPER", "trailing worker stdout bytes", EXIT_GUARD);
+    if (this.frames.length > 0) throw new DriverError("E_TAMPER", "unexpected trailing worker frame", EXIT_GUARD);
+    if (this.exitInfo && this.exitInfo.code !== 0) {
+      throw new DriverError("E_TAMPER", `worker exited with code ${this.exitInfo.code}`, EXIT_GUARD);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- committed fixtures + guards
+
+export function loadCommittedFixtures() {
+  const corpus = readJson(CORPUS_PATH, "color-guard-corpus.json");
+  if (!corpus || corpus.schema !== "rosebutton.selfimprove.color-corpus.v1" ||
+      !Array.isArray(corpus.texts) || corpus.texts.some((t) => typeof t !== "string") ||
+      !Array.isArray(corpus.rgba8) || corpus.rgba8.length === 0) {
+    throw new DriverError("E_FIXTURE", "color-guard-corpus.json has an unexpected shape", EXIT_USAGE);
+  }
+  for (const entry of corpus.rgba8) {
+    if (!Array.isArray(entry) || entry.length < 3 || entry.length > 4 || entry.some((v) => typeof v !== "number" || !Number.isFinite(v))) {
+      throw new DriverError("E_FIXTURE", "color-guard-corpus.json rgba8 entries must be finite numbers", EXIT_USAGE);
+    }
+  }
+  const colorGolden = readJson(COLOR_GOLDEN_PATH, "color-golden.json");
+  if (!colorGolden || colorGolden.schema !== "rosebutton.selfimprove.golden.v1" ||
+      typeof colorGolden.digest !== "string" || !/^[0-9a-f]{64}$/.test(colorGolden.digest) ||
+      typeof colorGolden.corpusSha256 !== "string") {
+    throw new DriverError("E_FIXTURE", "color-golden.json has an unexpected shape", EXIT_USAGE);
+  }
+  const corpusBytesHash = sha256Hex(fs.readFileSync(CORPUS_PATH));
+  if (colorGolden.corpusSha256 !== corpusBytesHash) {
+    throw new DriverError("E_FIXTURE", "color-golden.json corpusSha256 does not match color-guard-corpus.json", EXIT_GUARD);
+  }
+  const sampleGolden = readJson(SAMPLE_GOLDEN_PATH, "sample-golden.json");
+  if (!sampleGolden || sampleGolden.schema !== "rosebutton.selfimprove.pixel-fixture.v1" ||
+      typeof sampleGolden.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sampleGolden.sha256) ||
+      !Number.isInteger(sampleGolden.width) || !Number.isInteger(sampleGolden.height) ||
+      !Array.isArray(sampleGolden.points) || sampleGolden.points.length === 0 ||
+      !Array.isArray(sampleGolden.invalid)) {
+    throw new DriverError("E_FIXTURE", "sample-golden.json has an unexpected shape", EXIT_USAGE);
+  }
+  return { corpus, colorGolden, sampleGolden };
+}
+
+export async function loadColorCore(colorPath) {
+  if (!fs.existsSync(colorPath)) throw new DriverError("E_FIXTURE", "color core index.js not found", EXIT_USAGE);
+  let module;
+  try {
+    module = await import(pathToFileURL(colorPath).href);
+  } catch (error) {
+    throw new DriverError("E_FIXTURE", `color core import failed: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+  }
+  const color = module.default && module.default.parseColor ? module.default : module;
+  try { requireColorApi(color, "color core"); } catch (error) {
+    throw new DriverError("E_FIXTURE", bound(error?.message ?? error), EXIT_USAGE);
+  }
+  return color;
+}
+
+export function computeParentGolden(color, corpus, committedGolden) {
+  const pass = runColorGuardPass(color, corpus);
+  if (pass.errors.length > 0) {
+    throw new DriverError("E_BASELINE_GUARD", `baseline guard failed: ${pass.errors.slice(0, 4).join("; ")}`, EXIT_GUARD);
+  }
+  let digest;
+  try { digest = digestColorRecords(pass.records); } catch (error) {
+    throw new DriverError("E_BASELINE_GUARD", `baseline golden canonicalization failed: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+  }
+  if (committedGolden && digest !== committedGolden.digest) {
+    throw new DriverError(
+      "E_BASELINE_GUARD",
+      `baseline color digest ${digest.slice(0, 16)}… does not match committed golden ${committedGolden.digest.slice(0, 16)}…`,
+      EXIT_GUARD,
+    );
+  }
+  const workloadTexts = [];
+  for (const record of pass.records) {
+    if (record.kind === "parse" && record.parsed && record.parsed.ok === true) workloadTexts.push(record.text);
+    if (workloadTexts.length >= 8) break;
+  }
+  if (workloadTexts.length === 0) throw new DriverError("E_FIXTURE", "no parseable color in fixture corpus", EXIT_USAGE);
+  return { digest, workloadTexts, pass };
+}
+
+export function buildPixelFixture(pngPath, sampleGolden) {
+  let fileBytes;
+  try { fileBytes = fs.readFileSync(pngPath); } catch (error) {
+    throw new DriverError("E_FIXTURE", `sample PNG unreadable: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+  }
+  const fileSha = crypto.createHash("sha256").update(fileBytes).digest("hex");
+  if (fileSha !== sampleGolden.sha256) {
+    throw new DriverError("E_TAMPER", "sample PNG sha256 does not match committed sample-golden.json", EXIT_GUARD);
+  }
+  let decoded;
+  try { decoded = decodePngBytes(new Uint8Array(fileBytes)); } catch (error) {
+    throw new DriverError("E_FIXTURE", `sample PNG decode failed: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+  }
+  if (decoded.width !== sampleGolden.width || decoded.height !== sampleGolden.height) {
+    throw new DriverError("E_TAMPER", "sample PNG dimensions do not match committed golden", EXIT_GUARD);
+  }
+  const fixtures = sampleGolden.points.map((point, index) => {
+    if (!Number.isInteger(point.x) || !Number.isInteger(point.y) || !Array.isArray(point.rgba) || point.rgba.length !== 4) {
+      throw new DriverError("E_FIXTURE", `sample-golden points[${index}] is malformed`, EXIT_USAGE);
+    }
+    const offset = (point.y * decoded.width + point.x) * 4;
+    const actual = [decoded.rgba[offset], decoded.rgba[offset + 1], decoded.rgba[offset + 2], decoded.rgba[offset + 3]];
+    if (actual.join(",") !== point.rgba.join(",")) {
+      throw new DriverError("E_TAMPER", `sample PNG pixel mismatch at (${point.x},${point.y})`, EXIT_GUARD);
+    }
+    return { x: point.x, y: point.y, rgba: point.rgba.slice() };
+  });
+  const invalid = sampleGolden.invalid.map((entry, index) => {
+    if (!entry || typeof entry !== "object") throw new DriverError("E_FIXTURE", `sample-golden invalid[${index}] malformed`, EXIT_USAGE);
+    return {
+      x: "x" in entry ? entry.x : undefined,
+      y: "y" in entry ? entry.y : undefined,
+      expectedKind: entry.expectedKind ?? entry.kind ?? "invalid_coordinate",
+    };
+  });
+  const fixture = {
+    width: decoded.width,
+    height: decoded.height,
+    encodedRgba: Buffer.from(decoded.rgba).toString("base64"),
+    points: fixtures,
+    invalid,
+  };
+  return { fixture, sha256: fileSha, bytes: fileBytes.length };
+}
+
+export function guardPixelFixture(meta) {
+  const fixture = meta.fixture;
+  const baseline = createBaselinePixelSampler(fixture);
+  const cached = createCachedPixelSampler(fixture);
+  const errors = [];
+  const records = [];
+  for (const point of fixture.points) {
+    let baseResult, cachedResult;
+    try { baseResult = baseline.sample(point.x, point.y); } catch (error) {
+      errors.push(`pixel baseline threw at (${point.x},${point.y}): ${bound(error?.message ?? error)}`); continue;
+    }
+    if (!baseResult.ok || baseResult.rgba.join(",") !== point.rgba.join(",")) {
+      errors.push(`pixel baseline mismatch at (${point.x},${point.y})`);
+    }
+    try { cachedResult = cached.sample(point.x, point.y); } catch (error) {
+      errors.push(`pixel cached threw at (${point.x},${point.y}): ${bound(error?.message ?? error)}`); continue;
+    }
+    if (canonicalJSON(cachedResult) !== canonicalJSON(baseResult)) {
+      errors.push(`pixel cached result differs at (${point.x},${point.y})`);
+    }
+    if (cachedResult.ok) {
+      cachedResult.rgba[0] = (cachedResult.rgba[0] + 1) % 256;
+      const again = cached.sample(point.x, point.y);
+      if (!again.ok || again.rgba.join(",") !== point.rgba.join(",")) {
+        errors.push("pixel cached sampler returned mutated shared rgba");
+      }
+    }
+    records.push({ kind: "point", x: point.x, y: point.y, result: baseResult });
+  }
+  for (let index = 0; index < fixture.invalid.length; index += 1) {
+    const entry = fixture.invalid[index];
+    const baseResult = baseline.sample(entry.x, entry.y);
+    const cachedResult = cached.sample(entry.x, entry.y);
+    if (baseResult.ok !== false) errors.push(`pixel baseline accepted invalid coordinate[${index}]`);
+    if (baseResult.ok === false && entry.expectedKind && baseResult.error.kind !== entry.expectedKind) {
+      errors.push(`pixel invalid[${index}] expected ${entry.expectedKind} got ${baseResult.error.kind}`);
+    }
+    if (canonicalJSON(cachedResult) !== canonicalJSON(baseResult)) {
+      errors.push(`pixel cached invalid result differs at index ${index}`);
+    }
+    records.push({ kind: "invalid", index, result: baseResult });
+  }
+  if (errors.length > 0) throw new DriverError("E_GUARD", `pixel guard failed: ${errors.slice(0, 4).join("; ")}`, EXIT_GUARD);
+  return { baseline, cached, digest: sha256Hex(canonicalJSON(records)) };
+}
+
+function runPixelStrategy(meta, guard, iterations, roundNo) {
+  const fixture = meta.fixture;
+  const points = fixture.points;
+  const pixelIterations = Math.min(MAX_ITERATIONS, Math.max(iterations, 16));
+  const expectedFp = runPixelBlock(guard.baseline, points, pixelIterations);
+  if (runPixelBlock(createCachedPixelSampler(fixture), points, pixelIterations) !== expectedFp) {
+    throw new DriverError("E_TAMPER", "pixel cached warmup fingerprint mismatch", EXIT_GUARD);
+  }
+  const baselineSamples = [];
+  const candidateSamples = [];
+  const sequences = [["baseline", "candidate"], ["candidate", "baseline"], ["baseline", "candidate"]];
+  for (const sequence of sequences) {
+    for (const side of sequence) {
+      const sampler = side === "baseline" ? guard.baseline : createCachedPixelSampler(fixture);
+      const t0 = hrtimeMs();
+      const fp = runPixelBlock(sampler, points, pixelIterations);
+      const t1 = hrtimeMs();
+      const dt = validateDuration(t1 - t0, `${side} pixel duration`);
+      if (fp !== expectedFp) throw new DriverError("E_TAMPER", "pixel timed output fingerprint mismatch", EXIT_GUARD);
+      (side === "baseline" ? baselineSamples : candidateSamples).push(dt);
+    }
+  }
+  const baseline_ms = validateMetric("baseline_ms", median(baselineSamples));
+  const candidate_ms = validateMetric("candidate_ms", median(candidateSamples));
+  const kept = candidate_ms < baseline_ms * (1 - NOISE_MARGIN);
+  const reason = kept ? "kept" : "no_improvement";
+  const entry = {
+    round: roundNo,
+    target: "pixel",
+    candidate: "pixel-cache-v1",
+    baseline_ms,
+    best_ms: kept ? candidate_ms : baseline_ms,
+    candidate_ms,
+    guard_pass: true,
+    guard_errors: [],
+    kept,
+    reason,
+    timestamp: Date.now(),
+  };
+  return { entry, baseline_ms, candidate_ms, kept, guard_pass: true };
+}
+
+async function runColorStrategy(client, baseColor, golden, corpus, iterations, roundNo) {
+  let guardErrors = [];
+  const baselineGuard = await client.guard("baseline", corpus);
+  if (!baselineGuard.ok || baselineGuard.digest !== golden.digest || baselineGuard.mutationDigest !== golden.digest) {
+    throw new DriverError("E_BASELINE_GUARD", "isolated baseline failed guard against parent golden", EXIT_GUARD);
+  }
+  let candidateGuard;
+  try {
+    candidateGuard = await client.guard("candidate", corpus);
+  } catch (error) {
+    if (error instanceof DriverError && error.exitCode === EXIT_TIMEOUT) throw error;
+    throw new DriverError("E_GUARD", `candidate guard failed: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+  }
+  if (!candidateGuard.ok) {
+    const errors = Array.isArray(candidateGuard.errors) && candidateGuard.errors.length > 0 ? candidateGuard.errors : ["candidate guard failed"];
+    guardErrors.push(...errors.map((value) => bound(value)));
+  }
+  if (candidateGuard.ok) {
+    if (candidateGuard.digest !== golden.digest) guardErrors.push("candidate guard digest mismatch");
+    if (candidateGuard.mutationDigest !== golden.digest) guardErrors.push("candidate mutation-safety digest mismatch");
+  }
+  let guardPass = guardErrors.length === 0;
+  const expectedFp = runColorBlock(baseColor, golden.workloadTexts, iterations);
+  let baseline_ms = null;
+  let candidate_ms = null;
+  let kept = false;
+  let reason = "guard_failed";
+
+  if (guardPass) {
+    const warmupBaseline = await client.block("baseline", golden.workloadTexts, iterations, "warmup-baseline");
+    if (warmupBaseline.digest !== expectedFp) {
+      throw new DriverError("E_TAMPER", "baseline warmup output fingerprint mismatch", EXIT_GUARD);
+    }
+    try {
+      const warmupCandidate = await client.block("candidate", golden.workloadTexts, iterations, "warmup-candidate", true);
+      if (warmupCandidate.digest !== expectedFp) {
+        guardErrors.push("candidate warmup output fingerprint mismatch");
+        guardPass = false;
+      }
+    } catch (error) {
+      if (error instanceof DriverError && error.exitCode === EXIT_TIMEOUT) throw error;
+      guardErrors.push(bound(error?.message ?? error));
+      guardPass = false;
+    }
+  }
+
+  if (guardPass) {
+    let rejected = false;
+    const baselineSamples = [];
+    const candidateSamples = [];
+    const sequences = [["baseline", "candidate"], ["candidate", "baseline"], ["baseline", "candidate"]];
+    let blockId = 0;
+    for (const sequence of sequences) {
+      if (rejected) break;
+      for (const side of sequence) {
+        blockId += 1;
+        try {
+          const result = await client.block(side, golden.workloadTexts, iterations, `${side}-${blockId}`, side === "candidate");
+          if (result.digest !== expectedFp) {
+            if (side === "candidate") {
+              guardErrors.push("timed block output fingerprint mismatch");
+              rejected = true;
+              break;
+            }
+            throw new DriverError("E_TAMPER", "baseline timed output fingerprint mismatch", EXIT_GUARD);
+          }
+          (side === "baseline" ? baselineSamples : candidateSamples).push(result.ms);
+        } catch (error) {
+          if (error instanceof DriverError && (error.exitCode === EXIT_TIMEOUT || error.code === "E_TAMPER" || error.code === "E_METRIC")) {
+            if (side === "baseline") throw error;
+            if (error.code !== "E_TAMPER" || /baseline/.test(error.message)) throw error;
+          }
+          if (side === "candidate") {
+            guardErrors.push(bound(error?.message ?? error));
+            rejected = true;
+            break;
+          }
+          throw error;
+        }
+      }
+    }
+    if (!rejected && guardErrors.length === 0) {
+      baseline_ms = validateMetric("baseline_ms", median(baselineSamples));
+      candidate_ms = validateMetric("candidate_ms", median(candidateSamples));
+      if (candidate_ms < baseline_ms * (1 - NOISE_MARGIN)) {
+        kept = true;
+        reason = "kept";
+      } else {
+        kept = false;
+        reason = "no_improvement";
+      }
+    }
+  }
+
+  if (baseline_ms === null) {
+    const warmup = await client.block("baseline", golden.workloadTexts, iterations, "baseline-only-warmup");
+    if (warmup.digest !== expectedFp) throw new DriverError("E_TAMPER", "baseline warmup output fingerprint mismatch", EXIT_GUARD);
+    const samples = [];
+    for (let index = 0; index < 3; index += 1) {
+      const result = await client.block("baseline", golden.workloadTexts, iterations, `baseline-only-${index}`);
+      if (result.digest !== expectedFp) throw new DriverError("E_TAMPER", "baseline timed output fingerprint mismatch", EXIT_GUARD);
+      samples.push(result.ms);
+    }
+    baseline_ms = validateMetric("baseline_ms", median(samples));
+    reason = guardErrors.length > 0 ? "guard_failed" : "no_improvement";
+  }
+  guardPass = guardErrors.length === 0 && (reason === "kept" || reason === "no_improvement");
+  const best_ms = kept ? candidate_ms : baseline_ms;
+  const entry = {
+    round: roundNo,
+    target: "color",
+    candidate: "color-memo-v1",
+    baseline_ms,
+    best_ms,
+    candidate_ms,
+    guard_pass: guardPass,
+    guard_errors: guardErrors.slice(0, 8),
+    kept,
+    reason,
+    timestamp: Date.now(),
+  };
+  return { entry, baseline_ms, candidate_ms, best_ms, guard_pass: guardPass, guard_errors: guardErrors, kept, reason };
+}
+
+// ---------------------------------------------------------------- history + output
+
+export function validateHistoryEntries(entries) {
+  if (!Array.isArray(entries)) throw new DriverError("E_HISTORY", "history must be an array", EXIT_GUARD);
+  const out = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new DriverError("E_HISTORY", `history[${index}] must be an object`, EXIT_GUARD);
+    if (!Number.isInteger(entry.round) || entry.round < 1) throw new DriverError("E_HISTORY", `history[${index}].round invalid`, EXIT_GUARD);
+    if (entry.target !== "color" && entry.target !== "pixel") throw new DriverError("E_HISTORY", `history[${index}].target invalid`, EXIT_GUARD);
+    if (typeof entry.candidate !== "string" || entry.candidate.length === 0) throw new DriverError("E_HISTORY", `history[${index}].candidate invalid`, EXIT_GUARD);
+    try {
+      validateMetric(`history[${index}].baseline_ms`, entry.baseline_ms);
+      validateMetric(`history[${index}].best_ms`, entry.best_ms);
+      if (entry.candidate_ms !== undefined && entry.candidate_ms !== null) validateMetric(`history[${index}].candidate_ms`, entry.candidate_ms);
+    } catch {
+      throw new DriverError("E_HISTORY", `history[${index}] timing is non-finite, non-positive or negative zero`, EXIT_GUARD);
+    }
+    if (typeof entry.guard_pass !== "boolean") throw new DriverError("E_HISTORY", `history[${index}].guard_pass invalid`, EXIT_GUARD);
+    if (!Array.isArray(entry.guard_errors) || entry.guard_errors.some((e) => typeof e !== "string")) {
+      throw new DriverError("E_HISTORY", `history[${index}].guard_errors invalid`, EXIT_GUARD);
+    }
+    if (typeof entry.kept !== "boolean") throw new DriverError("E_HISTORY", `history[${index}].kept invalid`, EXIT_GUARD);
+    if (typeof entry.reason !== "string") throw new DriverError("E_HISTORY", `history[${index}].reason invalid`, EXIT_GUARD);
+    if (typeof entry.timestamp !== "number" || !Number.isFinite(entry.timestamp) || entry.timestamp < 0 || Object.is(entry.timestamp, -0)) {
+      throw new DriverError("E_HISTORY", `history[${index}].timestamp invalid`, EXIT_GUARD);
+    }
+    out.push({
+      round: entry.round,
+      target: entry.target,
+      candidate: entry.candidate,
+      baseline_ms: entry.baseline_ms,
+      best_ms: entry.best_ms,
+      candidate_ms: entry.candidate_ms ?? null,
+      guard_pass: entry.guard_pass,
+      guard_errors: entry.guard_errors.slice(),
+      kept: entry.kept,
+      reason: entry.reason,
+      timestamp: entry.timestamp,
+    });
+  }
+  return out.slice(-MAX_HISTORY);
+}
+
+export function readPriorHistory(outDir) {
+  const filePath = path.join(outDir, "history.json");
+  if (!fs.existsSync(filePath)) return [];
+  let parsed;
+  try { parsed = JSON.parse(fs.readFileSync(filePath, "utf8")); } catch (error) {
+    throw new DriverError("E_HISTORY", `existing history.json is not valid JSON: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+  }
+  return validateHistoryEntries(parsed);
+}
+
+export function writeJsonAtomic(filePath, value) {
+  const temp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  fs.renameSync(temp, filePath);
+}
+
+function normalizeRunOptions(options) {
+  return {
+    colorPath: options.colorPath ?? DEFAULT_COLOR,
+    pngPath: options.pngPath ?? DEFAULT_PNG,
+    candidate: options.candidate ?? null,
+    outDir: options.outDir ?? DEFAULT_OUT,
+    rounds: options.rounds ?? null,
+    iterations: options.iterations ?? DEFAULT_ITERATIONS,
+    timeoutMs: options.timeoutMs ?? 5000,
+    requireIsolation: Boolean(options.requireIsolation),
+    noBwrap: Boolean(options.noBwrap),
+    noPixel: Boolean(options.noPixel),
+  };
+}
+
+export async function executeRun(rawOptions = {}) {
+  const options = normalizeRunOptions(rawOptions);
+  const outDir = options.outDir;
+  let priorHistory = [];
+  let historyOk = true;
+  let client = null;
+  let sandboxDir = null;
+  try {
+    if (!Number.isInteger(options.iterations) || options.iterations < 1 || options.iterations > MAX_ITERATIONS) {
+      throw new DriverError("E_ARGUMENT", `iterations must be 1..${MAX_ITERATIONS}`, EXIT_USAGE);
+    }
+    if (options.rounds !== null && (!Number.isInteger(options.rounds) || options.rounds < 1 || options.rounds > 3)) {
+      throw new DriverError("E_ARGUMENT", "rounds must be 1..3", EXIT_USAGE);
+    }
+    if (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 50) {
+      throw new DriverError("E_ARGUMENT", "timeout must be an integer >= 50", EXIT_USAGE);
+    }
+    fs.mkdirSync(outDir, { recursive: true });
+    try { priorHistory = readPriorHistory(outDir); } catch (error) {
+      historyOk = false;
+      throw error;
+    }
+    const fixtures = loadCommittedFixtures();
+    const color = await loadColorCore(options.colorPath);
+    const parentGolden = computeParentGolden(color, fixtures.corpus, fixtures.colorGolden);
+    const pixelMeta = options.noPixel ? null : buildPixelFixture(options.pngPath, fixtures.sampleGolden);
+    const pixelGuard = pixelMeta ? guardPixelFixture(pixelMeta) : null;
+    const isolation = resolveIsolation(options);
+    sandboxDir = fs.mkdtempSync(path.join(outDir, ".work-"));
+    prepareSandbox({ sandboxDir, colorPath: options.colorPath, candidatePath: options.candidate });
+    client = new WorkerClient({ isolation, sandboxDir, timeoutMs: options.timeoutMs });
+    await client.init();
+
+    const rounds = [];
+    const colorResult = await runColorStrategy(
+      client, color, parentGolden, fixtures.corpus, options.iterations, 1
+    );
+    rounds.push(colorResult.entry);
+    const roundLimit = options.rounds === null ? 2 : options.rounds;
+    let pixelEntry = null;
+    if (pixelGuard && roundLimit >= 2) {
+      const pixelResult = runPixelStrategy(pixelMeta, pixelGuard, options.iterations, rounds.length + 1);
+      pixelEntry = pixelResult.entry;
+      rounds.push(pixelEntry);
+    }
+    await client.close();
+    client = null;
+
+    const colorBaselineMs = validateMetric("baseline_ms", colorResult.baseline_ms);
+    const colorBestMs = validateMetric("best_ms", colorResult.kept ? colorResult.candidate_ms : colorResult.baseline_ms);
+    const speedup = validateMetric("speedup", colorBaselineMs / colorBestMs);
+    let keptCount = 0, rejectedCount = 0, guardFailures = 0;
+    for (const round of rounds) {
+      if (round.kept) keptCount += 1; else rejectedCount += 1;
+      if (!round.guard_pass) guardFailures += 1;
+    }
+    const ok = colorResult.guard_pass && rounds.every((round) => round.guard_pass);
+    const mergedHistory = priorHistory.concat(rounds).slice(-MAX_HISTORY);
+    const summaryObj = {
+      ok,
+      schema: ENGINE_VERSION,
+      engine: ENGINE_VERSION,
+      isolation: isolation.mode,
+      baseline: { strategy: "baseline", target: "color", ms: colorBaselineMs, iterations: options.iterations },
+      best: {
+        strategy: colorResult.kept ? "color-memo-v1" : "baseline",
+        target: "color",
+        ms: colorBestMs,
+        iterations: options.iterations,
+      },
+      rounds,
+      history: mergedHistory,
+      summary: {
+        kept: keptCount,
+        rejected: rejectedCount,
+        guardFailures,
+        baseline_ms: colorBaselineMs,
+        best_ms: colorBestMs,
+        speedup,
+      },
+      pixel: pixelEntry
+        ? {
+          baseline_ms: pixelEntry.baseline_ms,
+          best_ms: pixelEntry.best_ms,
+          candidate_ms: pixelEntry.candidate_ms,
+          kept: pixelEntry.kept,
+          reason: pixelEntry.reason,
+        }
+        : null,
+      fixtures: {
+        colorGoldenDigest: parentGolden.digest,
+        corpusSha256: fixtures.colorGolden.corpusSha256,
+        samplePngSha256: pixelMeta ? pixelMeta.sha256 : null,
+        samplePngBytes: pixelMeta ? pixelMeta.bytes : null,
+        pixelGoldenDigest: pixelGuard ? pixelGuard.digest : null,
+      },
+      candidate: {
+        id: options.candidate ? path.basename(options.candidate) : "good-memo.mjs",
+        source: options.candidate ? "file" : "builtin",
+      },
+      strategies: listStrategies(),
+    };
+    if (!ok) {
+      summaryObj.error = {
+        code: "E_GUARD",
+        message: colorResult.guard_errors.slice(0, 3).join("; ") || "candidate failed guard",
+      };
+    }
+    writeJsonAtomic(path.join(outDir, "summary.json"), summaryObj);
+    if (historyOk) writeJsonAtomic(path.join(outDir, "history.json"), mergedHistory);
+    return { exitCode: ok ? EXIT_OK : EXIT_GUARD, summary: summaryObj, outDir };
+  } catch (error) {
+    const driven = error instanceof DriverError
+      ? error
+      : new DriverError("E_INTERNAL", bound(error?.message ?? error), EXIT_GUARD);
+    const failure = {
+      ok: false,
+      schema: ENGINE_VERSION,
+      engine: ENGINE_VERSION,
+      error: { code: driven.code, message: bound(driven.message) },
+      baseline: null,
+      best: null,
+      rounds: [],
+      history: priorHistory,
+      summary: { kept: 0, rejected: 0, guardFailures: 0, baseline_ms: null, best_ms: null, speedup: null },
+    };
+    try {
+      fs.mkdirSync(outDir, { recursive: true });
+      writeJsonAtomic(path.join(outDir, "summary.json"), failure);
+      if (historyOk) writeJsonAtomic(path.join(outDir, "history.json"), priorHistory);
+    } catch {}
+    return { exitCode: driven.exitCode, summary: failure, outDir };
+  } finally {
+    if (client) {
+      try { client.kill(); } catch {}
+      try { await client.close(); } catch {}
+    }
+    if (sandboxDir) {
+      try { fs.rmSync(sandboxDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+}
+
+// ---------------------------------------------------------------- adversarial selftest
+
+function syntheticClock() {
+  let tick = 0;
+  return () => {
+    tick += 1;
+    return tick;
+  };
+}
+
+export async function executeSelftest(options = {}) {
+  const outDir = options.outDir ?? DEFAULT_OUT;
+  const colorPath = options.colorPath ?? DEFAULT_COLOR;
+  const pngPath = options.pngPath ?? DEFAULT_PNG;
+  const baseTimeout = options.timeoutMs ?? 5000;
+  fs.mkdirSync(outDir, { recursive: true });
+  const workRoot = fs.mkdtempSync(path.join(outDir, ".selftest-"));
+  const checks = [];
+  const check = async (id, fn) => {
+    try {
+      const result = await fn();
+      const ok = Boolean(result && typeof result === "object" ? result.ok : result);
+      const detail = result && typeof result === "object" ? String(result.detail ?? (ok ? "ok" : "failed")) : (ok ? "ok" : "failed");
+      checks.push({ id, ok, detail: bound(detail, 220) });
+    } catch (error) {
+      checks.push({ id, ok: false, detail: bound(`threw: ${error?.message ?? error}`, 220) });
+    }
+  };
+  try {
+    const fixtures = loadCommittedFixtures();
+    const color = await loadColorCore(colorPath);
+    const pixelMeta = buildPixelFixture(pngPath, fixtures.sampleGolden);
+    const baseOpts = { colorPath, pngPath, outDir: path.join(workRoot, "case"), timeoutMs: baseTimeout, iterations: 12 };
+
+    await check("engine_adversarial_selftest", async () => {
+      const st = await adversarialSelfTest({
+        color,
+        fixtures: {
+          color: { ...fixtures.corpus, goldenSha256: fixtures.colorGolden.digest },
+          pixel: {
+            width: pixelMeta.fixture.width,
+            height: pixelMeta.fixture.height,
+            encodedRgba: pixelMeta.fixture.encodedRgba,
+            points: pixelMeta.fixture.points,
+            invalid: pixelMeta.fixture.invalid,
+          },
+        },
+      });
+      const failed = st.checks.filter((c) => !c.ok).map((c) => c.id);
+      return {
+        ok: st.ok && st.checks.length >= 16,
+        detail: `${st.checks.filter((c) => c.ok).length}/${st.checks.length} engine checks passed${failed.length ? `; failed: ${failed.join(",")}` : ""}`,
+      };
+    });
+
+    await check("engine_host_golden_parity", async () => {
+      const good = await runSelfImprove({
+        color,
+        fixtures: { color: { ...fixtures.corpus, goldenSha256: fixtures.colorGolden.digest } },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const bad = await runSelfImprove({
+        color,
+        fixtures: { color: { ...fixtures.corpus, goldenSha256: "0".repeat(64) } },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      return {
+        ok: good.ok === true && bad.ok === false && bad.error.code === "E_BASELINE_GUARD",
+        detail: good.ok ? "engine digest matches committed host golden; wrong golden rejected" : `engine failed: ${good.error?.code}`,
+      };
+    });
+
+    await check("clean_good_candidate_keeps", async () => {
+      const res = await executeRun({ ...baseOpts, outDir: path.join(workRoot, "clean"), iterations: 16 });
+      const s = res.summary;
+      const colorRound = s.rounds.find((r) => r.target === "color");
+      const pixelRound = s.rounds.find((r) => r.target === "pixel");
+      const ok = res.exitCode === EXIT_OK && s.ok === true && colorRound && colorRound.guard_pass &&
+        colorRound.kept && colorRound.candidate_ms < colorRound.baseline_ms &&
+        s.best.strategy === "color-memo-v1" && s.summary.speedup > 1 &&
+        pixelRound && pixelRound.guard_pass && pixelRound.kept &&
+        fs.existsSync(path.join(res.outDir, "summary.json")) &&
+        fs.existsSync(path.join(res.outDir, "history.json"));
+      return {
+        ok,
+        detail: ok
+          ? `color ${colorRound.baseline_ms.toFixed(3)}->${colorRound.candidate_ms.toFixed(3)} ms (${s.summary.speedup.toFixed(2)}x), pixel ${pixelRound.baseline_ms.toFixed(3)}->${pixelRound.candidate_ms.toFixed(3)} ms`
+          : `exit=${res.exitCode}; ${bound(JSON.stringify(s).slice(0, 180))}`,
+      };
+    });
+
+    await check("wrong_guard_golden_rejected", async () => {
+      const res = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "bad-guard.mjs"),
+        outDir: path.join(workRoot, "bad-guard"),
+        iterations: 4,
+      });
+      const s = res.summary;
+      const round = s.rounds.find((r) => r.target === "color");
+      const ok = res.exitCode === EXIT_GUARD && s.ok === false && s.error && s.error.code === "E_GUARD" &&
+        round && round.guard_pass === false && round.kept === false && round.reason === "guard_failed" &&
+        round.guard_errors.length > 0 && s.best.strategy === "baseline" &&
+        s.best.ms === s.baseline.ms && s.summary.guardFailures >= 1;
+      return { ok, detail: ok ? "bad-guard rejected, baseline retained, exit 1" : `exit=${res.exitCode} ${bound(JSON.stringify(s).slice(0, 180))}` };
+    });
+
+    await check("slow_guard_passing_candidate_not_kept", async () => {
+      const res = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "slow-pass.mjs"),
+        outDir: path.join(workRoot, "slow-pass"),
+        iterations: 8,
+        rounds: 1,
+      });
+      const s = res.summary;
+      const round = s.rounds.find((r) => r.target === "color");
+      const ok = res.exitCode === EXIT_OK && s.ok === true && round && round.guard_pass === true &&
+        round.kept === false && round.reason === "no_improvement" &&
+        round.candidate_ms >= round.baseline_ms && s.best.strategy === "baseline" &&
+        s.best.ms === s.baseline.ms && s.summary.kept === 0;
+      return { ok, detail: ok ? `guard-passing slow candidate reverted (${round.baseline_ms.toFixed(3)} vs ${round.candidate_ms.toFixed(3)} ms)` : `exit=${res.exitCode} ${bound(JSON.stringify(s).slice(0, 180))}` };
+    });
+
+    await check("mutation_unsafe_cache_rejected", async () => {
+      const res = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "bad-cache.mjs"),
+        outDir: path.join(workRoot, "bad-cache"),
+        iterations: 4,
+      });
+      const round = res.summary.rounds.find((r) => r.target === "color");
+      const ok = res.exitCode === EXIT_GUARD && res.summary.ok === false && round && round.guard_pass === false &&
+        round.kept === false && round.guard_errors.some((e) => /mutation|digest/i.test(e));
+      return { ok, detail: ok ? `shared-mutable cache rejected: ${round.guard_errors[0]}` : `exit=${res.exitCode} ${bound(JSON.stringify(res.summary).slice(0, 180))}` };
+    });
+
+    await check("tampered_timed_result_rejected", async () => {
+      const res = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "bad-timed.mjs"),
+        outDir: path.join(workRoot, "bad-timed"),
+        iterations: 24,
+      });
+      const s = res.summary;
+      const round = s.rounds.find((r) => r.target === "color");
+      const ok = res.exitCode === EXIT_GUARD && s.ok === false && round && round.guard_pass === false &&
+        round.kept === false && round.guard_errors.some((e) => /fingerprint|timed|block/i.test(e));
+      return { ok, detail: ok ? `stateful timed candidate rejected: ${round.guard_errors[0]}` : `exit=${res.exitCode} ${bound(JSON.stringify(s).slice(0, 180))}` };
+    });
+
+    await check("spoofed_stdout_fail_closed", async () => {
+      const res = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "spoof-stdout.mjs"),
+        outDir: path.join(workRoot, "spoof-stdout"),
+        iterations: 4,
+      });
+      const ok = res.exitCode === EXIT_GUARD && res.summary.ok === false && res.summary.error &&
+        res.summary.error.code === "E_TAMPER" && /stray|protocol/i.test(res.summary.error.message);
+      return { ok, detail: ok ? "stray stdout frame rejected before init" : `exit=${res.exitCode} ${bound(JSON.stringify(res.summary.error))}` };
+    });
+
+    await check("throwing_candidate_fail_closed", async () => {
+      const res = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "throwing.mjs"),
+        outDir: path.join(workRoot, "throwing"),
+        iterations: 4,
+      });
+      const round = res.summary.rounds.find((r) => r.target === "color");
+      const ok = res.exitCode === EXIT_GUARD && res.summary.ok === false && round && round.guard_pass === false &&
+        round.kept === false && round.guard_errors.some((e) => /boom|threw/i.test(e));
+      return { ok, detail: ok ? "throwing candidate rejected without crashing parent" : `exit=${res.exitCode} ${bound(JSON.stringify(res.summary).slice(0, 180))}` };
+    });
+
+    await check("timeout_fail_closed", async () => {
+      const started = nowMs();
+      const res = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "hang.mjs"),
+        outDir: path.join(workRoot, "hang"),
+        iterations: 4,
+        timeoutMs: 250,
+      });
+      const elapsed = nowMs() - started;
+      const ok = res.exitCode === EXIT_TIMEOUT && res.summary.ok === false &&
+        res.summary.error && res.summary.error.code === "E_TIMEOUT" && elapsed < 5000;
+      return { ok, detail: ok ? `hanging candidate killed in ${elapsed.toFixed(0)} ms, exit 2` : `exit=${res.exitCode} elapsed=${elapsed.toFixed(0)}ms ${bound(JSON.stringify(res.summary.error))}` };
+    });
+
+    await check("tampered_color_core_rejected", async () => {
+      const sourceDir = path.dirname(colorPath);
+      const tamperedDir = path.join(workRoot, "tampered-color");
+      fs.cpSync(sourceDir, tamperedDir, { recursive: true });
+      const indexFile = path.join(tamperedDir, "index.js");
+      const original = fs.readFileSync(indexFile, "utf8");
+      if (!original.includes("text: written")) throw new Error("could not locate formatAll text field to tamper");
+      fs.writeFileSync(indexFile, original.replace("text: written", 'text: written + "!"'));
+      const res = await executeRun({
+        ...baseOpts,
+        colorPath: indexFile,
+        outDir: path.join(workRoot, "tampered-color-run"),
+        iterations: 4,
+      });
+      const ok = res.exitCode === EXIT_GUARD && res.summary.ok === false &&
+        res.summary.error && res.summary.error.code === "E_BASELINE_GUARD" &&
+        /committed golden/.test(res.summary.error.message);
+      return { ok, detail: ok ? "tampered baseline color core rejected against committed golden" : `exit=${res.exitCode} ${bound(JSON.stringify(res.summary.error))}` };
+    });
+
+    await check("isolation_required_unavailable", async () => {
+      const res = await executeRun({
+        ...baseOpts,
+        noBwrap: true,
+        requireIsolation: true,
+        outDir: path.join(workRoot, "isolation"),
+        iterations: 4,
+      });
+      const ok = res.exitCode === EXIT_ISOLATION && res.summary.ok === false &&
+        res.summary.error && res.summary.error.code === "E_ISOLATION";
+      return { ok, detail: ok ? "missing isolation fails closed with exit 3" : `exit=${res.exitCode} ${bound(JSON.stringify(res.summary.error))}` };
+    });
+
+    await check("nonfinite_negative_zero_metrics_fail_closed", async () => {
+      const values = [NaN, Infinity, -Infinity, -0, 0, -5];
+      let metricRejected = true;
+      let durationRejected = true;
+      for (const value of values) {
+        try { validateMetric("x", value); metricRejected = false; } catch {}
+        try { validateDuration(value, "x"); durationRejected = false; } catch {}
+      }
+      let medianRejected = true;
+      for (const samples of [[], [NaN, 1], [Infinity, 2], [-1, 2]]) {
+        try { median(samples); medianRejected = false; } catch {}
+      }
+      const ok = metricRejected && durationRejected && medianRejected;
+      return { ok, detail: ok ? "NaN/Infinity/-0/zero/negative metrics and empty medians rejected" : "metric guard gap" };
+    });
+
+    await check("pixel_fixture_tamper_rejected", async () => {
+      const tamperedGolden = { ...fixtures.sampleGolden, points: fixtures.sampleGolden.points.map((p, i) => i === 0 ? { ...p, rgba: [p.rgba[0] ^ 1, p.rgba[1], p.rgba[2], p.rgba[3]] } : p) };
+      let pointRejected = false;
+      try { buildPixelFixture(pngPath, tamperedGolden); } catch (error) {
+        pointRejected = error instanceof DriverError && error.code === "E_TAMPER";
+      }
+      const badPng = path.join(workRoot, "tampered.png");
+      fs.writeFileSync(badPng, Buffer.concat([fs.readFileSync(pngPath), Buffer.from([0])]));
+      let shaRejected = false;
+      try { buildPixelFixture(badPng, fixtures.sampleGolden); } catch (error) {
+        shaRejected = error instanceof DriverError && error.code === "E_TAMPER";
+      }
+      return { ok: pointRejected && shaRejected, detail: pointRejected && shaRejected ? "wrong golden pixel and modified PNG sha rejected" : `point=${pointRejected} sha=${shaRejected}` };
+    });
+
+    await check("corrupt_history_fail_closed", async () => {
+      const dir = path.join(workRoot, "corrupt-history");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "history.json"), "{\"not\":\"an array\"}\n");
+      const res = await executeRun({ ...baseOpts, outDir: dir, iterations: 4 });
+      const historyStillCorrupt = fs.readFileSync(path.join(dir, "history.json"), "utf8").includes("not");
+      const ok = res.exitCode === EXIT_GUARD && res.summary.error && res.summary.error.code === "E_HISTORY" &&
+        historyStillCorrupt && fs.existsSync(path.join(dir, "summary.json"));
+      return { ok, detail: ok ? "corrupt history fails closed without overwriting history" : `exit=${res.exitCode} ${bound(JSON.stringify(res.summary.error))}` };
+    });
+  } catch (error) {
+    checks.push({ id: "selftest_internal", ok: false, detail: bound(error?.message ?? error, 220) });
+  } finally {
+    try { fs.rmSync(workRoot, { recursive: true, force: true }); } catch {}
+  }
+  const result = {
+    ok: checks.length > 0 && checks.every((c) => c.ok),
+    schema: ENGINE_VERSION,
+    engine: ENGINE_VERSION,
+    checks,
+  };
+  try { writeJsonAtomic(path.join(outDir, "selftest.json"), result); } catch {}
+  return result;
+}
+
+// ---------------------------------------------------------------- CLI
+
+const USAGE = `Usage: node tools/selfimprove/run.mjs [options]
+
+Runs the guarded self-improvement benchmarks against the synced rosebuttonxxt color core and
+committed sample.png pixel fixture, writing summary.json and history.json under --out.
+
+Options:
+  --out <dir>             Output directory (default: repo/selfimprove-out)
+  --candidate <file>      Optional candidate module exporting wrap(base) or color functions
+  --iterations <n>        Timed operations per block, 1..256 (default: 24)
+  --rounds <n>            Target rounds, 1..3 (default: 2 when pixel fixture runs)
+  --timeout <ms>          Per-worker-message timeout (default: 5000)
+  --no-pixel              Skip the sample.png pixel strategy
+  --require-isolation     Fail with exit 3 unless bwrap isolation works
+  --no-bwrap              Use a separate child process instead of bwrap (testing/fallback)
+  --selftest              Run host + engine adversarial checks, write selftest.json
+  --color <file>          Color core index.js (default: synced rosebuttonxxt asset)
+  --png <file>            Sample PNG (default: synced rosebuttonxxt/sample.png)
+  -h, --help              Show this help
+
+Exit codes: 0 ok, 1 guard/tamper/candidate failure, 2 timeout, 3 isolation required unavailable,
+4 usage/fixture I/O error.`;
+
+async function main(argv = process.argv.slice(2)) {
+  let options;
+  try {
+    options = parseArgs(argv);
+  } catch (error) {
+    const driven = error instanceof DriverError ? error : new DriverError("E_ARGUMENT", bound(error?.message ?? error), EXIT_USAGE);
+    process.stderr.write(`${JSON.stringify({ ok: false, error: { code: driven.code, message: driven.message } })}\n`);
+    process.exitCode = driven.exitCode;
+    return;
+  }
+  if (options.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return;
+  }
+  try {
+    if (options.selftest) {
+      const result = await executeSelftest(options);
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      process.exitCode = result.ok ? EXIT_OK : EXIT_GUARD;
+      return;
+    }
+    const result = await executeRun(options);
+    process.stdout.write(`${JSON.stringify(result.summary, null, 2)}\n`);
+    process.exitCode = result.exitCode;
+  } catch (error) {
+    const driven = error instanceof DriverError ? error : new DriverError("E_INTERNAL", bound(error?.message ?? error), EXIT_GUARD);
+    process.stderr.write(`${JSON.stringify({ ok: false, error: { code: driven.code, message: driven.message } })}\n`);
+    process.exitCode = driven.exitCode;
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

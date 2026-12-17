@@ -1,0 +1,88 @@
+{
+  "schema": "rosebutton.selfimprove.color-corpus.v1",
+  "source": "app/src/main/assets/rosebuttonxxt/src/color/index.js",
+  "texts": [
+    "#000000",
+    "#f0a",
+    "#f0af",
+    "#ff00aa",
+    "#ff00aa88",
+    "rgb(255 0 170)",
+    "rgb(255, 0, 170, 0.5)",
+    "tomato",
+    "rebeccapurple",
+    "hsl(330 100% 50%)",
+    "hwb(330 0% 0%)",
+    "lab(50 40 -20)",
+    "lch(50 40 120)",
+    "oklab(0.6 0.1 -0.05)",
+    "oklch(0.6 0.12 300)",
+    "color(srgb 1 0.5 0)",
+    "color(srgb-linear 1 0.5 0)",
+    "color(display-p3 1 0 0)",
+    "color(a98-rgb 0.5 0.2 0.1)",
+    "color(prophoto-rgb 0.4 0.3 0.2)",
+    "color(rec2020 0.5 0.5 0.5)",
+    "color(xyz-d50 0.3 0.4 0.5)",
+    "color(xyz-d65 0.3 0.4 0.5)",
+    "0xff00aa",
+    "255, 128, 0",
+    "0.1, 0.2, 0.3",
+    "hsv(120 50% 80%)",
+    "okhsl(120 50% 50%)",
+    "okhsv(120 50% 50%)",
+    "cmyk(0% 20% 40% 10%)",
+    "\\x1b[38;2;255;0;170m",
+    "colour123",
+    "fg=#112233",
+    "guifg=#112233",
+    "vim.api.nvim_set_hl(0, \"Color\", { fg = \"#112233\" })",
+    "Color(0xFF112233)",
+    "Color(red: 0.2, green: 0.4, blue: 0.6, opacity: 1)",
+    "vec3(0.2, 0.4, 0.6)",
+    "vec4(0.2, 0.4, 0.6, 0.5)",
+    "lab(50 1e200 0)",
+    "",
+    "   ",
+    "notacolor",
+    "#zzz",
+    "rgb(999, 0, 0)",
+    "rgb(1 2)",
+    "color(unknown 1 2 3)",
+    "rgba(0, 0, 0, 2)",
+    "hsv(                                                                                                    x",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "rgba8": [
+    [
+      255,
+      0,
+      0,
+      255
+    ],
+    [
+      0,
+      128,
+      255,
+      128
+    ],
+    [
+      -20,
+      300,
+      12.5,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      255,
+      255,
+      255,
+      1
+    ]
+  ]
+}

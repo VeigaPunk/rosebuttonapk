@@ -1,0 +1,186 @@
+# Recursive self-improvement (A3)
+
+Bounded, guarded self-improvement over frozen parser strategies. There is no runtime code
+generation or dynamic eval in the APK: `web/self-improve/engine.mjs` evaluates prepackaged
+strategies against guards computed from the injected `rosebuttonxxt` color core, and the host
+driver `tools/selfimprove/run.mjs` benchmarks isolated candidate parser files against committed
+fixtures/goldens.
+
+## Engine API — `web/self-improve/engine.mjs`
+
+Pure ESM, browser + Node compatible (no Node built-ins, no DOM dependency, no network, no dynamic
+eval). Contract §3 mentions `createSelfImprove`; this slice finalizes the public surface as exactly
+four named exports instead, and WebSurfaces calls them directly:
+
+```js
+import {
+  ENGINE_VERSION,          // "rosebutton.selfimprove.v1"
+  listStrategies,          // -> [{id, target, label, description}]
+  runSelfImprove,          // async ({color, fixtures?, rounds?, iterations?, now?, history?})
+  adversarialSelfTest,     // async ({color, fixtures?})
+} from "../self-improve/engine.mjs";
+```
+
+### `listStrategies()`
+
+Returns a fresh array of two descriptors (mutating the result cannot poison later calls):
+
+| id | target | summary |
+|---|---|---|
+| `color-memo-v1` | `color` | Value-keyed parse/format memo that clones returned colors and all 43 rows before returning them. |
+| `pixel-cache-v1` | `pixel` | Decodes the base64 RGBA buffer once and samples whole-pixel coordinates with bounds checks instead of re-decoding per sample. |
+
+### `runSelfImprove({color, fixtures?, rounds?, iterations?, now?, history?})`
+
+`color` is the injected `rosebuttonxxt` color core module/object (`parseColor`, `formatAll`,
+`fromRgba8`). Optional fields:
+
+- `fixtures.color` — `{colors?: (string|{text})[], invalid?: string[], rgba8?: number[][], goldenSha256?: string}`.
+  Defaults to a built-in deterministic corpus covering all 37 parseable notations, invalid inputs,
+  `lab(50 1e200 0)`, 1025-character/long-input rejection and `fromRgba8` clamp/rounding cases.
+- `fixtures.pixel` — `{width, height, encodedRgba: "<strict base64 RGBA bytes>" | rgba: bytes[], points: [{x,y,rgba:[r,g,b,a]}], invalid?: [{x,y,kind?}]}`.
+  The pixel target is evaluated only when `fixtures.pixel` is supplied; malformed fixtures,
+  mismatched golden points or bad base64 fail closed. `invalid` defaults to out-of-bounds and
+  fractional probes; `kind` (or `expectedKind`) is `out_of_bounds` or `invalid_coordinate`.
+- `rounds` — integer `1..3`; default evaluates every eligible target (`color`, then `pixel` when
+  supplied). Each round evaluates the next eligible strategy.
+- `iterations` — integer `1..256`, default `16`; operations per timed block.
+- `now` — monotonic millisecond clock function; defaults to `performance.now()` (or `Date.now()`).
+  Non-finite, negative, negative-zero, backwards or throwing clocks fail closed (`ok:false`,
+  `E_CLOCK`).
+- `history` — prior schema-valid history array; merged with this run's entries and bounded to the
+  newest 64 entries. Malformed history fails closed (`E_HISTORY`).
+
+Return value (all plain JSON-serializable):
+
+```js
+{
+  ok: true,
+  schema: "rosebutton.selfimprove.v1",
+  baseline: { strategy: "baseline", target: "color", ms, iterations },
+  best:     { strategy: "baseline" | "color-memo-v1", target: "color", ms, iterations },
+  rounds: [{
+    round, target, candidate, baseline_ms, best_ms, candidate_ms,
+    guard_pass, guard_errors: [], kept, reason: "kept" | "no_improvement" | "guard_failed",
+    timestamp // Date.now() wall milliseconds
+  }],
+  history, // merged, newest 64
+  summary: { kept, rejected, guardFailures, baseline_ms, best_ms, speedup }
+}
+```
+
+`baseline`/`best`/`summary.baseline_ms|best_ms|speedup` describe the primary `color` target;
+per-target metrics are on each round (`pixel` metrics are also in `rounds`). Candidate guard
+failure is a normal rejected round (`ok:true`, `guard_pass:false`, `kept:false`,
+`summary.guardFailures++`, `best` unchanged). Baseline guard failure, tampered/hazardous guard
+outputs, malformed options/fixtures/history and clock/metric fraud return
+`{ok:false, schema, error:{code, message}, baseline:null, best:null, rounds:[], history, summary}`
+with null metrics.
+
+### Guards and timing
+
+- `parseColor` results (`ok`, notation, color space/coordinates/alpha, error kind + message),
+  `fromRgba8` results and every one of the 43 `formatAll` rows × 7 fields
+  (`id,label,family,familyId,text,inGamut,mapped`, exact registry order) are canonicalized and
+  compared against the baseline golden.
+- Canonical JSON rejects non-finite numbers, negative zero, `undefined`, functions, symbols,
+  accessors/non-enumerable properties, holes, non-plain objects and cycles. JSON digest is SHA-256.
+- Mutation safety: returned rows/parse results/colors are mutated between calls, and input colors
+  are mutated between calls; stale cache hits, shared mutable rows or input mutation fail the
+  guard. Guard input fixtures are also checked for mutation.
+- Timed blocks compute a deterministic fingerprint over every output; every timed block must equal
+  the expected fingerprint or the candidate is rejected/fails closed (stateful fakes).
+- Measurement: one warmup block per side, then three interleaved pairs `AB, BA, AB`; baseline and
+  candidate metrics are the median of their 3 block durations. A candidate is kept iff all guards
+  pass and `candidate_ms < baseline_ms * 0.95` (5% noise margin). Rejected candidates revert to
+  baseline (`best_ms = baseline_ms`).
+- Timed workload cycles over the first 8 parseable corpus colors; each timed block constructs a
+  fresh candidate instance, so the memo/pixel caches are populated only by repetition within that
+  block (no cross-block prewarm). Guard checks semantics on the entire corpus.
+
+### `adversarialSelfTest({color, fixtures?})`
+
+Returns `{ok, checks:[{id, ok, detail}]}` and never throws. Checks cover strategy catalog,
+canonical-JSON hazards, SHA-256 vectors, baseline guard, wrong-row/error-message tampering,
+non-finite and negative-zero outputs/metrics, shared-mutable cache, stateful timed output,
+throwing candidate, input mutation, clock fraud (NaN/Infinity/-0/throw/backwards), history bounds
+and validation, option/fixture rejection, pixel guards/invalid coordinates/tamper (when
+`fixtures.pixel` is given; otherwise reported as skipped) and fake-clock no-false-keep.
+
+## Host driver — `tools/selfimprove/run.mjs`
+
+Node 24, npm-free, zero dependencies. Run with fnm Node:
+
+```sh
+node tools/selfimprove/run.mjs --out /path/to/selfimprove-out
+node tools/selfimprove/run.mjs --candidate tools/selfimprove/candidates/<file>.mjs --out <dir>
+node tools/selfimprove/run.mjs --selftest --out <dir>
+node tools/selfimprove/run.mjs --require-isolation --out <dir>
+node tools/selfimprove/gen-golden.mjs --check
+```
+
+Defaults: `--out selfimprove-out` under the repo root, synced
+`app/src/main/assets/rosebuttonxxt/src/color/index.js`, committed
+`app/src/main/assets/rosebuttonxxt/sample.png`, `--iterations 24`, `--timeout 5000` ms.
+`selfimprove-out/` is not in `.gitignore`; pass `--out` under a scratch directory in automated
+runs or clean it up.
+
+### What a host run does
+
+1. Loads committed fixtures: `fixtures/color-guard-corpus.json`,
+   `fixtures/color-golden.json` (pinned baseline SHA-256 golden computed by `gen-golden.mjs`) and
+   `fixtures/sample-golden.json` (sample.png sha256 + golden pixel points/invalid coordinates).
+2. Parent computes the baseline color guard digest from the unmodified color core and compares it
+   to the committed golden (tamper/baseline drift fails closed). Parent also decodes `sample.png`
+   with `tools/selfimprove/png.mjs`, verifies its sha256/dimensions/points and builds the pixel
+   fixture.
+3. Prepares a read-only sandbox copy (worker, protocol, copied color core tree including vendor,
+   candidate file capped at 64 KiB, symlinks rejected). Runs the worker under `bwrap --unshare-all
+   --die-with-parent --new-session --cap-drop ALL --clearenv` with `/usr`, `/lib`, `/lib64`,
+   `/bin`, the fnm Node install root and the sandbox only; no repo path is mounted. If bwrap is
+   missing or its capability probe fails, a separate child process with a minimal env is used
+   unless `--require-isolation` (then exit 3).
+4. Parent generates a 16-byte nonce and owns all goldens and the clock. Worker stdout must be
+   exactly nonce-prefixed JSON frames; stray output, malformed frames, oversized frames, extra
+   frames, nonzero exit or trailing bytes fail closed. Block timing is parent `hrtime` between the
+   worker's `block-start` and `block-done` frames; the worker never reports a metric.
+5. Color strategy: isolated baseline guard + candidate guard (including mutation second-pass
+   digest) must both equal the parent golden; warmup and every AB/BA block output fingerprint must
+   equal the parent-computed expected fingerprint. Each timed candidate block runs a fresh
+   `wrap(base)` instance (no cross-block cache prewarm). Pixel strategy runs parent-side with the
+   same per-block fresh sampler, AB/BA median and 5% margin against the cached RGBA sampler.
+6. Writes `summary.json` and `history.json` atomically under `--out` (history merged and bounded to
+   64). `summary.json` follows the engine shape plus `isolation`, `pixel`, `fixtures`, `candidate`
+   and `strategies`.
+
+Candidate module contract (`--candidate <file>`): a single regular file ≤64 KiB exporting either
+`export function wrap(base)` returning `{parseColor, formatAll, fromRgba8}`, or direct
+`parseColor`/`formatAll`/`fromRgba8` exports (default export accepted too). Functions must be
+synchronous; Promise results are rejected. Built-ins under `tools/selfimprove/candidates/`:
+`good-memo.mjs` (default), `slow-pass.mjs`, `bad-guard.mjs`, `bad-cache.mjs`, `bad-timed.mjs`,
+`throwing.mjs`, `hang.mjs`, `spoof-stdout.mjs` (test-only).
+
+Exit codes: `0` clean (candidate may be kept or rejected for no improvement), `1` guard failure /
+tamper / malformed protocol / corrupt history / baseline golden mismatch, `2` worker timeout, `3`
+required isolation unavailable, `4` usage or fixture I/O error. Any failure still writes
+`summary.json` when possible (`--selftest` writes `selftest.json`).
+
+### Host selftest (`--selftest`)
+
+Runs the engine adversarial suite, engine/host golden parity, clean good-candidate keep, wrong
+guard golden rejection, guard-passing slow candidate reversion, mutation-unsafe cache rejection,
+stateful timed-output rejection, stray stdout spoof rejection, throwing candidate rejection,
+timeout kill, tampered color-core
+golden mismatch, missing required isolation, non-finite/negative-zero metric rejection, pixel
+fixture tamper rejection and corrupt history fail-closed. Exits 0 only when every check passes.
+
+## Tests
+
+```sh
+node --test tools/selfimprove/test/png.test.mjs \
+  tools/selfimprove/test/engine.test.mjs \
+  tools/selfimprove/test/run.test.mjs
+```
+
+Tests use Node's built-in test runner and keep temporary output under `tools/selfimprove/` then
+remove it; no npm dependencies.

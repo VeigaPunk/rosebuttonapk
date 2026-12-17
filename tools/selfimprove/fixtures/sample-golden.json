@@ -1,0 +1,26 @@
+{
+  "schema": "rosebutton.selfimprove.pixel-fixture.v1",
+  "source": "app/src/main/assets/rosebuttonxxt/sample.png",
+  "sha256": "e0fc267db5f0d14660ebf99e2d0c9fb8d16456ce6834c6066da1010b8016ee1e",
+  "width": 200,
+  "height": 200,
+  "points": [
+    { "x": 0, "y": 0, "rgba": [230, 40, 90, 255] },
+    { "x": 199, "y": 0, "rgba": [20, 110, 240, 255] },
+    { "x": 0, "y": 199, "rgba": [250, 210, 30, 255] },
+    { "x": 100, "y": 100, "rgba": [40, 40, 40, 255] },
+    { "x": 199, "y": 199, "rgba": [40, 40, 40, 255] },
+    { "x": 40, "y": 40, "rgba": [230, 40, 90, 255] }
+  ],
+  "invalid": [
+    { "x": -1, "y": 0, "expectedKind": "out_of_bounds" },
+    { "x": 200, "y": 0, "expectedKind": "out_of_bounds" },
+    { "x": 0, "y": 200, "expectedKind": "out_of_bounds" },
+    { "x": 200, "y": 200, "expectedKind": "out_of_bounds" },
+    { "x": 0.5, "y": 0, "expectedKind": "invalid_coordinate" },
+    { "x": 1, "y": 2.25, "expectedKind": "invalid_coordinate" },
+    { "x": "1", "y": 0, "expectedKind": "invalid_coordinate" },
+    { "y": 0, "expectedKind": "invalid_coordinate" },
+    { "x": -0, "y": 0, "expectedKind": "invalid_coordinate" }
+  ]
+}

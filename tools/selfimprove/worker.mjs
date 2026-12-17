@@ -1,0 +1,245 @@
+// Isolated self-improvement worker. Runs inside bwrap (or a separate child process) and speaks
+// a single-line nonce-prefixed JSON protocol over stdin/stdout with tools/selfimprove/run.mjs.
+// Parent owns goldens, the clock and the metric line; the worker only returns output digests.
+
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  runColorGuardPass,
+  mutateGuardRefs,
+  digestColorRecords,
+  runColorBlock,
+  requireColorApi,
+} from "./protocol.mjs";
+
+const readSync = fs.readSync;
+const writeSync = fs.writeSync;
+const bufferFrom = Buffer.from;
+const bufferConcat = Buffer.concat;
+const bufferAllocUnsafe = Buffer.allocUnsafe;
+const parseJSON = JSON.parse;
+const stringifyJSON = JSON.stringify;
+const processExit = process.exit.bind(process);
+const MAX_FRAME = 1 << 20;
+
+const saved = {
+  arrayPush: Array.prototype.push,
+  arraySlice: Array.prototype.slice,
+  arrayMap: Array.prototype.map,
+  objectKeys: Object.keys,
+  objectGetPrototypeOf: Object.getPrototypeOf,
+  objectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
+  numberIsFinite: Number.isFinite,
+  numberIsInteger: Number.isInteger,
+  mapGet: Map.prototype.get,
+  mapSet: Map.prototype.set,
+  mapHas: Map.prototype.has,
+  setAdd: Set.prototype.add,
+  setHas: Set.prototype.has,
+  charCodeAt: String.prototype.charCodeAt,
+  bufferSlice: Buffer.prototype.subarray,
+  bufferToString: Buffer.prototype.toString,
+  bufferIndexOf: Buffer.prototype.indexOf,
+  jsonStringify: JSON.stringify,
+  jsonParse: JSON.parse,
+};
+
+let pending = Buffer.alloc(0);
+
+function readLine() {
+  for (;;) {
+    const newline = pending.indexOf(10);
+    if (newline >= 0) {
+      const line = pending.subarray(0, newline).toString("utf8");
+      pending = pending.subarray(newline + 1);
+      return line;
+    }
+    if (pending.length > MAX_FRAME) throw new Error("worker input frame exceeds cap");
+    const chunk = bufferAllocUnsafe(65536);
+    const count = readSync(0, chunk, 0, chunk.length, null);
+    if (count <= 0) return null;
+    pending = bufferConcat([pending, chunk.subarray(0, count)]);
+  }
+}
+
+let nonce = null;
+function writeFrame(frame) {
+  const line = `${nonce}:${stringifyJSON(frame)}\n`;
+  writeSync(1, line);
+}
+
+function bound(text, limit = 180) {
+  const value = String(text ?? "");
+  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+}
+
+function cloneCorpus(corpus) {
+  return {
+    texts: corpus.texts.slice(),
+    rgba8: corpus.rgba8.map((entry) => entry.slice()),
+  };
+}
+
+function instantiateCandidate(mod, base) {
+  const factories = [];
+  if (mod && typeof mod.wrap === "function") factories.push(() => mod.wrap(base));
+  if (mod && mod.default !== undefined) {
+    if (typeof mod.default === "function") factories.push(() => mod.default(base));
+    else if (mod.default && typeof mod.default.wrap === "function") factories.push(() => mod.default.wrap(base));
+  }
+  let impl;
+  if (factories.length > 0) impl = factories[0]();
+  else if (mod && typeof mod.parseColor === "function") impl = mod;
+  else if (mod && mod.default && typeof mod.default.parseColor === "function") impl = mod.default;
+  else throw new Error("candidate must export wrap(base) or parseColor/formatAll/fromRgba8");
+  requireColorApi(impl, "candidate");
+  return impl;
+}
+
+function primitivesIntact() {
+  const checks = [
+    Array.prototype.push === saved.arrayPush,
+    Array.prototype.slice === saved.arraySlice,
+    Array.prototype.map === saved.arrayMap,
+    Object.keys === saved.objectKeys,
+    Object.getPrototypeOf === saved.objectGetPrototypeOf,
+    Object.getOwnPropertyDescriptor === saved.objectGetOwnPropertyDescriptor,
+    Number.isFinite === saved.numberIsFinite,
+    Number.isInteger === saved.numberIsInteger,
+    Map.prototype.get === saved.mapGet,
+    Map.prototype.set === saved.mapSet,
+    Map.prototype.has === saved.mapHas,
+    Set.prototype.add === saved.setAdd,
+    Set.prototype.has === saved.setHas,
+    String.prototype.charCodeAt === saved.charCodeAt,
+    Buffer.prototype.subarray === saved.bufferSlice,
+    Buffer.prototype.toString === saved.bufferToString,
+    Buffer.prototype.indexOf === saved.bufferIndexOf,
+    JSON.stringify === saved.jsonStringify,
+    JSON.parse === saved.jsonParse,
+  ];
+  return checks.every(Boolean);
+}
+
+async function main() {
+  const first = readLine();
+  if (first === null) processExit(2);
+  let init;
+  try { init = parseJSON(first); } catch { processExit(2); }
+  if (!init || init.cmd !== "init" || typeof init.nonce !== "string" || init.nonce.length < 16) processExit(2);
+  nonce = init.nonce;
+  let base, candidateImpl, candidateFactory;
+  try {
+    const baseModule = await import(pathToFileURL(path.resolve(init.colorPath)).href);
+    base = baseModule;
+    requireColorApi(base, "base color");
+    const candidateModule = await import(pathToFileURL(path.resolve(init.candidatePath)).href);
+    candidateFactory = () => instantiateCandidate(candidateModule, base);
+    candidateImpl = candidateFactory();
+  } catch (error) {
+    writeFrame({ type: "init", ok: false, error: bound(error?.message ?? error) });
+    processExit(0);
+  }
+  if (!primitivesIntact()) {
+    writeFrame({ type: "init", ok: false, error: "candidate tampered with worker primitives" });
+    processExit(0);
+  }
+  const impls = { baseline: base, candidate: candidateImpl };
+  writeFrame({ type: "init", ok: true });
+
+  for (;;) {
+    const line = readLine();
+    if (line === null) break;
+    if (line.length > MAX_FRAME) {
+      writeFrame({ type: "error", error: "command frame exceeds cap" });
+      processExit(1);
+    }
+    let command;
+    try { command = parseJSON(line); } catch {
+      writeFrame({ type: "error", error: "malformed command JSON" });
+      processExit(1);
+    }
+    if (!command || typeof command.cmd !== "string") {
+      writeFrame({ type: "error", error: "command must have cmd" });
+      processExit(1);
+    }
+    if (command.cmd === "quit") break;
+    if (command.cmd === "guard") {
+      const side = command.side;
+      const impl = impls[side];
+      if (!impl) {
+        writeFrame({ type: "guard", side, ok: false, errors: ["unknown side"] });
+        continue;
+      }
+      const corpus = command.corpus;
+      if (!corpus || !Array.isArray(corpus.texts) || !Array.isArray(corpus.rgba8)) {
+        writeFrame({ type: "guard", side, ok: false, errors: ["malformed corpus"] });
+        continue;
+      }
+      try {
+        const pass1 = runColorGuardPass(impl, cloneCorpus(corpus));
+        const errors = pass1.errors.slice();
+        let digest1 = null, digest2 = null;
+        try { digest1 = digestColorRecords(pass1.records); } catch (error) {
+          errors.push(`guard canonicalization failed: ${error?.message ?? error}`);
+        }
+        mutateGuardRefs(pass1.refs);
+        const pass2 = runColorGuardPass(impl, cloneCorpus(corpus));
+        for (const error of pass2.errors) errors.push(`mutation-safety second pass: ${error}`);
+        try { digest2 = digestColorRecords(pass2.records); } catch (error) {
+          errors.push(`mutation-safety second-pass canonicalization failed: ${error?.message ?? error}`);
+        }
+        if (digest1 !== null && digest2 !== null && digest1 !== digest2) {
+          errors.push("mutation-safety second-pass output differs from the first pass");
+        }
+        writeFrame({
+          type: "guard",
+          side,
+          ok: errors.length === 0,
+          errors: errors.slice(0, 8).map((e) => bound(e)),
+          digest: digest1,
+          mutationDigest: digest2,
+        });
+      } catch (error) {
+        writeFrame({ type: "guard", side, ok: false, errors: [bound(error?.message ?? error)], digest: null, mutationDigest: null });
+      }
+      continue;
+    }
+    if (command.cmd === "block") {
+      const side = command.side;
+      const id = typeof command.id === "string" ? command.id : "";
+      if (side !== "baseline" && side !== "candidate") {
+        writeFrame({ type: "block-start", side, id });
+        writeFrame({ type: "block-done", side, id, ok: false, error: "unknown side" });
+        continue;
+      }
+      writeFrame({ type: "block-start", side, id });
+      try {
+        const items = command.items;
+        if (!Array.isArray(items) || items.length === 0 || !Number.isInteger(command.iterations) || command.iterations < 1) {
+          throw new Error("malformed block request");
+        }
+        let impl;
+        if (side === "baseline") impl = base;
+        else if (command.fresh === true) impl = candidateFactory();
+        else impl = impls.candidate;
+        const digest = runColorBlock(impl, items, command.iterations);
+        writeFrame({ type: "block-done", side, id, ok: true, digest });
+      } catch (error) {
+        writeFrame({ type: "block-done", side, id, ok: false, error: bound(error?.message ?? error) });
+      }
+      continue;
+    }
+    writeFrame({ type: "error", error: "unknown command" });
+    processExit(1);
+  }
+  processExit(0);
+}
+
+main().catch((error) => {
+  if (nonce) {
+    try { writeFrame({ type: "error", error: bound(error?.message ?? error) }); } catch {}
+  }
+  processExit(1);
+});
