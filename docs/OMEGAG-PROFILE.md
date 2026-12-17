@@ -386,7 +386,7 @@ CONTRACT.md:427-445; checker behavior MEASURED].
 | `android:keycode:<0..360>` | Numeric Android keycode in `0..360`; emits `input keyevent <code>`. | CONTRACT.md:431 |
 | `android:text:<literal>` | Literal non-empty text; emits `input text <escaped>`; spaces become `%s`. | CONTRACT.md:432 |
 | `android:tap:<x>,<y>` | Tap at integer coordinates `x,y` in `0..100000`; `input tap x y`. | CONTRACT.md:433; checker range unified with host/Kotlin `0..100000` |
-| `android:swipe:<x1>,<y1>,<x2>,<y2>,<ms>` | Swipe from `(x1,y1)` to `(x2,y2)` over `ms`; coordinates `0..100000`, `ms` `1..60000`; `input swipe x1 y1 x2 y2 ms`. | CONTRACT.md:433; checker range unified with host/Kotlin `0..100000` |
+| `android:swipe:<x1>,<y1>,<x2>,<y2>,<ms>` | Swipe from `(x1,y1)` to `(x2,y2)` over `ms`; coordinates `0..100000`, `ms` `1..60000`; `input swipe x1 y1 x2 y2 ms`. | CONTRACT.md:433; checker/host/Kotlin ranges unified (`0..100000` coordinates, `1..60000` ms) |
 | `android:am:start -n <pkg>/<activity>` | Start an explicit activity; tokens must match `^[A-Za-z0-9_.$-]+$`; note `$` is in the allowlist, so the executor must shell-quote tokens (`--resolve` does). | CONTRACT.md:434-435; checker MEASURED |
 | `android:am:broadcast <action>` | Broadcast an action; action token must match `^[A-Za-z0-9_.$-]+$`. | CONTRACT.md:434-435 |
 

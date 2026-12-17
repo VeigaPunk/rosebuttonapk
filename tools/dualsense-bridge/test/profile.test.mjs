@@ -277,6 +277,8 @@ test("invalid profiles are rejected with errors", () => {
 		["bad long hold", "[buttons]\ncross = \"text:a\"\ncross_long = \"hold:mouse:left\"\n", /_long cannot be/],
 		["unsafe am", "[buttons]\nl1 = \"android:am:start -n pkg/act;rm\"\n", /unsafe|target/],
 		["empty android text", "[buttons]\ncircle = \"android:text:\"\n", /non-empty/],
+		["swipe zero duration", "[buttons]\nshare = \"android:swipe:1,2,3,4,0\"\n", /swipe/],
+		["swipe long duration", "[buttons]\nshare = \"android:swipe:1,2,3,4,60001\"\n", /swipe/],
 		["unknown android key", "[buttons]\ncross = \"android:key:nope\"\n", /unknown android key/],
 		["unknown action", "[buttons]\ncross = \"bogus:x\"\n", /unknown action/],
 		["missing launcher", "[buttons]\nr3 = \"launcher:nope\"\n", /no non-empty text/],

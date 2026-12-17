@@ -31,7 +31,7 @@ Native pieces:
   debugging enabled), `RosebuttonNative` JS interface, `BridgeRuntime`, loopback HTTP server on
   `127.0.0.1:5190`, optional `UsbManager` DualSense path for real USB-OTG devices, and
   `su -c 'input …'` execution of resolved Android profile actions.
-- **Bundle assets** (synced, 62 files, 2.3 MB): `assets/rosebutton/**`, `assets/rosebuttonxxt/**`
+- **Bundle assets** (synced, 63 files, 2.34 MB): `assets/rosebutton/**`, `assets/rosebuttonxxt/**`
   (extension source + Android page + sample PNG), `assets/bridge/**`, and
   `assets/profiles/android.toml`.
 
@@ -84,7 +84,7 @@ both reach host loopback.
 | `force` | rumble motors (classic v1/v2), adaptive trigger effects, haptic power, lightbar, player LEDs, audio path/volumes/preamp, stop-all | No physical vibrator path / DualSense output surface |
 | `audio` | stereo channels treated as derived motion axes (`left_rms`, `right_rms`, `mid_rms`, `side_rms`), parsed through AFT (`aft extract` + strict WAV/ffmpeg decode) | `hw.audioOutput=no`, no ALSA soundcards, `-no-audio` |
 | `touchpad` | DualSense touchpad surface: two 1920×1080 contact slots, physical click, omegag pointer motion | No gamepad/touchpad device; guest only has touch + keyboard |
-| `commands` | strict bridge command grammar (`rumble`, `trigger`, `lightbar`, `player-leds`, `haptic-power`, `audio`, `mic toggle`/`mic:mute`, `stop-all`) | Deterministic command parsing for guest tools |
+| `commands` | strict bridge command grammar (`rumble`, `trigger`, `lightbar`, `player-leds`, `haptic-power`, `audio`, `mic toggle` / `mute` / `unmute`, `stop-all`) | Deterministic command parsing for guest tools |
 | `profile` | omegag-referenced Android shortcut profile (3 profiles, 21 controls + `_long`, touchpad/stick/scroll/gyro tables) resolved to Android `input` commands or bridge commands | Maps DualSense inputs to Android commands/inputs without omegad/ds4cc on the guest |
 
 **Transport on the emulator**: the guest has no USB/Bluetooth passthrough, so live DualSense
@@ -180,7 +180,7 @@ and AGP 9.5.2 (built-in Kotlin 2.2.10) are fully cached on this host; offline bu
 ```sh
 export ANDROID_HOME=/home/vgpnk/Android/Sdk
 ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
-# APK: app/build/outputs/apk/debug/app-debug.apk (~4.6 MB)
+# APK: app/build/outputs/apk/debug/app-debug.apk (~4.9 MB)
 ```
 
 Install on the andypip vanilla ROM with an isolated instance (never the shared adb 5037):
@@ -218,11 +218,11 @@ Measured results after integration (2026-12-16):
 
 | Gate | Result |
 |---|---|
-| `tools/dualsense-bridge` `node --test` | 69 tests, 69 pass |
+| `tools/dualsense-bridge` `node --test` | 82 tests, 82 pass |
 | `profiles/test/profile-check.test.mjs` | 20 pass |
 | `tools/profile-check.mjs profiles/android.toml --json` | ok, 3 profiles, 21 buttons each, 0 warnings |
-| `tools/sync-assets.mjs --check` | clean, 62 files / 2,336,462 bytes |
-| `./gradlew :app:testDebugUnitTest` | 43 tests, 0 failures (6 suites) |
+| `tools/sync-assets.mjs --check` | clean, 63 files / 2,341,833 bytes |
+| `./gradlew :app:testDebugUnitTest` | 44 tests, 0 failures (6 suites) |
 | `./gradlew :app:assembleDebug` | APK `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity` |
 | `verify-host.mjs` | PASS 11/11 |
 | `verify-emulator.sh` | PASS 30/30 (install, launch/resumed, loopback HTTP, 50-frame fixture window physics, `rumble 200 120 100`, profile/press, screenshot, UI dump, no crashes, clean stop) |

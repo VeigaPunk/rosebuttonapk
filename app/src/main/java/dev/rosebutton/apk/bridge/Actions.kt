@@ -281,7 +281,7 @@ object ActionResolver {
             val x2 = parseCoord(parts[2]) ?: return null
             val y2 = parseCoord(parts[3]) ?: return null
             val ms = parts[4].takeIf { it.matches(Regex("^[0-9]+$")) }?.toIntOrNull() ?: return null
-            if (ms !in 0..600000) return null
+            if (ms !in 1..60000) return null
             return ResolvedAction(
                 raw = raw, type = "android", kind = "swipe",
                 fields = linkedMapOf("x1" to x1, "y1" to y1, "x2" to x2, "y2" to y2, "ms" to ms),

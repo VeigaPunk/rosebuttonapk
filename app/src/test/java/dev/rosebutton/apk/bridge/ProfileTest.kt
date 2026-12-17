@@ -194,6 +194,8 @@ class ProfileTest {
         assertEquals("input swipe 1 2 3 4 500", swipe.androidCommand)
         assertNull(resolve("android:swipe:1,2,3,4"))
         assertNull(resolve("android:swipe:1,2,3,4,x"))
+        assertNull(resolve("android:swipe:1,2,3,4,0"))
+        assertNull(resolve("android:swipe:1,2,3,4,60001"))
 
         val amStart = resolve("android:am:start -n com.example/.MainActivity")!!
         assertEquals("am-start", amStart.kind)

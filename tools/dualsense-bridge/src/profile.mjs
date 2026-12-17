@@ -760,7 +760,7 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 		if (parsed.error) return fail(parsed.error);
 		const [x1, y1, x2, y2, ms] = parsed.values;
 		if ([x1, y1, x2, y2].some((v) => v < 0 || v > 100000)) return fail("android:swipe coordinates out of range");
-		if (ms < 0 || ms > 600000) return fail("android:swipe duration out of range");
+		if (ms < 1 || ms > 60000) return fail("android:swipe duration out of range");
 		return make(
 			{ type: "android", kind: "swipe", x1, y1, x2, y2, ms },
 			{ android_command: `input swipe ${x1} ${y1} ${x2} ${y2} ${ms}` },

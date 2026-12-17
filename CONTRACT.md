@@ -236,6 +236,7 @@ audio path <headphones|speaker>
 audio speaker-volume <0..255>
 audio headphone-volume <0..127>
 audio preamp <gain 0..7>
+mic toggle|mute|unmute
 stop-all
 ```
 `left` = motor_left (strong/heavy), `right` = motor_right (weak/light).
@@ -245,7 +246,7 @@ Each successful command returns:
   "ok": true,
   "command": {"name": "rumble", "args": {...normalized...}, "duration_ms": 250},
   "interpretation": {
-    "kind": "rumble|trigger|lightbar|player-leds|haptic-power|audio|stop-all",
+    "kind": "rumble|trigger|lightbar|player-leds|haptic-power|audio|mic|stop-all",
     "summary": "human readable force-driven interpretation",
     "detail": {"...": "..."}
   },
@@ -262,6 +263,11 @@ instant; haptic-power: flag1 b6; audio path: flag0 b7 + audio_control bits5:4
 preamp: flag1 b7 + audio_control2). Other bytes keep the bridge's last output state (zero
 initially). `stop-all` sets motors 0, both trigger blocks 0x05, clears flag0 bits 0/1/2/3 and
 flag2 bit2, preserving lightbar/audio/other fields.
+`mic toggle` flips the bridge's mic-muted state (default unmuted); `mic mute` sets muted,
+`mic unmute` clears it. Muted writes common[9] (`power_save_control`) bit4 `0x10` with
+common[6] (`mic_volume`) 0; unmuted clears bit4 with common[6] = 64 (`0x40`). Both set flag1
+bit1 (`0x02`) and flag0 bit6 (`0x40`). Interpretation kind `"mic"` with detail
+`{muted, mic_volume}`; the force view exposes `mic: {muted, mic_volume, power_save_control}`.
 `force` view:
 ```json
 {
@@ -309,7 +315,12 @@ Commands:
 - `parse-output <hex> [--json]`
 - `command "<line>" [--json]` (builds frames; no device write unless `--send --device PATH`)
 - `serve [--port 5189] [--host 127.0.0.1] [--device auto|PATH] [--fixture FILE] [--token-file PATH]`
-- `measure correlate --left N --right N --cycles N --on-ms N --off-ms N [--audio <media>] [--reports <hexfile>] [--simulate] [--json]`
+- `measure correlate --left N --right N --cycles N --on-ms N --off-ms N [--audio <media>] [--reports <hexfile>] [--simulate] [--device auto|PATH] [--pre-ms N] [--post-ms N] [--json]`
+  (`--device auto|PATH` runs the live loop: Sony hidraw discovery/verification, feature 0x05,
+  scheduled v2 rumble frames written while input reports are polled at 4 ms, optional AFT audio
+  correlation; `auto` without a device reports a non-crashing empty/live-absent report with
+  notes, an explicit unusable PATH returns typed errors `E_DEVICE_NOT_FOUND`,
+  `E_DEVICE_NOT_SONY`, `E_DEVICE_IO`)
 - `aft status [--json]`
 
 HTTP endpoints (host bridge, default port 5189, loopback only; bearer token via
@@ -413,6 +424,8 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
 
 ### omegag-referenced Android shortcut profile (`profiles/android.toml`)
 
+The bundled copy lives at `app/src/main/assets/profiles/android.toml` (synced from
+`profiles/android.toml`; the APK prefers it at startup and keeps `DefaultProfile.kt` as fallback).
 TOML subset supported by both parsers: comments `#`, blank lines, `key = value` top-level,
 table headers `[buttons]`, `[profile_1]`..`[profile_4]`, `[launchers.<name>]`, `[lightbar]`,
 `[rumble]`, `[touchpad]`, `[stick_mouse]`, `[scroll]`, `[gyro]`; values: basic/literal strings
@@ -430,7 +443,8 @@ Action grammar (resolution order: `""` unmapped; explicit prefixes; bare Android
   volume-down=25, volume-mute=164, power=26, menu=82, search=84, media-play=126,
   media-next=87, media-prev=85, media-pause=127); or `android:keycode:<0..360>`.
 - `android:text:<literal>` -> `input text <escaped>` (literal non-empty; spaces -> `%s`).
-- `android:tap:<x>,<y>`; `android:swipe:<x1>,<y1>,<x2>,<y2>,<ms>`.
+-- `android:tap:<x>,<y>`; `android:swipe:<x1>,<y1>,<x2>,<y2>,<ms>` (coordinates `0..100000`,
+  swipe duration `ms` `1..60000`, validated identically by checker/host/Kotlin).
 - `android:am:start -n <pkg>/<activity>` or `android:am:broadcast <action>` (tokens validated
   `^[A-Za-z0-9_.$-]+$`, no shell metacharacters).
 - `bridge:<command>` -> bridge command grammar (e.g. `bridge:rumble 0 96 60`).
@@ -442,7 +456,7 @@ Action grammar (resolution order: `""` unmapped; explicit prefixes; bare Android
 - `repeat:<android action>` (two-frame confirm, first repeat at 300 ms, then every 100 ms).
 - `seq:<action> <action> ...` (2+ actions).
 - `macro:<steps>`: `+<key>`, `-<key>`, `~<ms 0..5000>`, `"<text>"` (only `\"` and `\\` escapes).
-- `mic:toggle` (bridge audio input mute).
+-- `mic:toggle` (resolves to bridge command `mic toggle`, toggling the DualSense mic mute fields).
 Long press: `_long` present -> short fires on release before `long_press_ms`; long fires once at
 threshold while held; release after long does nothing; base `repeat:`/`hold:` ignore `_long`;
 `_long` cannot be `profile:`/`repeat:`/`hold:`.
