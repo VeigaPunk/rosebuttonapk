@@ -1,13 +1,54 @@
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     alias(libs.plugins.android.application)
 }
 
-// Optional release signing: without keystore.properties a fresh clone still builds an unsigned release APK.
+// Optional release signing: without a keystore properties file a fresh clone still builds
+// an unsigned release APK. The properties file is read from ROSEBUTTON_KEYSTORE_PROPERTIES
+// when set, otherwise from <repo root>/keystore.properties. Secrets stay outside the repo.
+val envKeystorePropertiesPath = providers.environmentVariable("ROSEBUTTON_KEYSTORE_PROPERTIES")
+    .orNull
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+
+val keystorePropertiesFile = if (envKeystorePropertiesPath != null) {
+    rootProject.file(envKeystorePropertiesPath).also { file ->
+        if (!file.isFile) {
+            throw GradleException(
+                "ROSEBUTTON_KEYSTORE_PROPERTIES points to a missing file: $envKeystorePropertiesPath",
+            )
+        }
+    }
+} else {
+    rootProject.file("keystore.properties").takeIf { it.isFile }
+}
+
 val keystoreProperties = Properties().apply {
-    val file = rootProject.file("keystore.properties")
-    if (file.isFile) file.inputStream().use(::load)
+    keystorePropertiesFile?.let { file -> file.inputStream().use(::load) }
+}
+
+// storeFile may be absolute or relative to the repository root (never relative to app/).
+// A properties file that exists is treated as an intent to sign: missing keys fail clearly
+// instead of silently producing an unsigned release APK.
+val releaseStoreFile: File? = keystorePropertiesFile?.let {
+    val storePath = keystoreProperties.getProperty("storeFile")?.trim()
+    if (storePath.isNullOrEmpty()) {
+        throw GradleException("Release signing properties are missing required key: storeFile")
+    }
+    val missingKeys = listOf("storePassword", "keyAlias", "keyPassword")
+        .filter { keystoreProperties.getProperty(it).isNullOrBlank() }
+    if (missingKeys.isNotEmpty()) {
+        throw GradleException(
+            "Release signing properties are missing required keys: ${missingKeys.joinToString()}",
+        )
+    }
+    rootProject.file(storePath).also { file ->
+        if (!file.isFile) {
+            throw GradleException("Release keystore file not found: $storePath")
+        }
+    }
 }
 
 android {
@@ -18,14 +59,14 @@ android {
         applicationId = "dev.rosebutton.apk"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     signingConfigs {
-        if (keystoreProperties.getProperty("storeFile") != null) {
+        if (releaseStoreFile != null) {
             create("release") {
-                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storeFile = releaseStoreFile
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")

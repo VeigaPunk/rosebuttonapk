@@ -4,9 +4,19 @@
 build/
 app/build/
 local.properties
-keystore.properties
 *.iml
 .idea/
 .DS_Store
 *.log
 out/
+
+# Signing material (never commit; keep release keystores outside the repository)
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Release artifacts generated locally by tools/package-release.mjs
+dist/
+*.idsig
