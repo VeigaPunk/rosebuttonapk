@@ -40,6 +40,56 @@ install on a phone.
 | A7 | **Compatibility & optimizations** | WebView 133/phone compatibility (file upload/save/share, cleartext loopback restrictions, edge-to-edge, memory/canvas limits), fast PNG decode, no dead/debug assets, no reliance on WebHID or server-only APIs; measured wins | Asset/size audit, before/after benchmark, emulator checks on all surfaces |
 | A8 | **Verification & honest evidence** | Host tests, emulator checks on final release APK, spatial fixtures, image gen/parse, self-improvement guard tests, UI interactions, logs/screenshots; explicitly report hardware/credential/cost limits | `verify-host`, `verify-assets`, `verify-emulator` + new release/surface gates all pass with evidence files |
 
+## Recon wave (28 m_flash lanes, 2026-12-16/17) — refined facts
+
+- **Spatial parity**: all 39 fixtures (`fixtures/*.hex`, excluding `calibration.hex`) match
+  rosebutton-agent `rb_spatial`; golden JSON captured at
+  `/fast/scratch/rosebuttonapk/recon2/ReconSpatialSpec.fixtures.json` (all 50 reports, 200 ms,
+  text <=268 chars). Existing `Physics.clampWindow` overflows huge inputs (`toInt()`); Kotlin
+  `BridgeRuntime` does not skip BT simple/audio frames and overwrites `lastInput`; Android
+  `DualSenseUsb` GET_REPORT feature uses `0x0500` instead of `0x0305` (and SET_REPORT `0x0200`
+  vs `0x0202`). Live probe found connected USB DualSense at `/dev/hidraw12` (054c:0ce6), 250 Hz,
+  rest pitch -10.12/roll -0.07/flat face up, calibration == fixtures/calibration.hex.
+- **Live hardware correlation (parent-measured 2026-12-16)**: `measure correlate --device auto`
+  (left 140, right 90, 2 cycles 250 ms on/350 ms off, pre/post 400 ms) → source=live, 501 samples
+  over 2000 ms, `accel_variance_g2` r=0.8675 at lag 100 ms (pulse mean 0.023947 vs baseline
+  0.016763), accel magnitude r=-0.104, gyro magnitude r=0.422. Evidence:
+  `/fast/scratch/rosebuttonapk/evidence/round2/dualsense-live/live-correlate.json`.
+- **Image generation verified live (parent-measured 2026-12-17)**: one paid `opdomp_image`
+  call (gpt-image-2.6-flare, 1:1@1K, quality low, output_format png, complexity low) → 1024x1024
+  PNG 828,365 bytes, task `mit_yk9cax90thvd4fei58hfsnru`, sidecar valid/no secrets, centre pixel
+  `#f60203` (`rgba(246,2,3,255)`, nearest name red, Δmax=13 vs #ff0000), 186 distinct colours;
+  independent rosebuttonxxt PNG decode + 43-notation color core verified. Artifact/evidence:
+  `/fast/scratch/rosebuttonapk/evidence/round2/image-verify/`. Dry-run cost ~$0.0087.
+- **OpenDesign surfaces/wire**: native root `https://amr-link.open-design.ai/api/v1/media`
+  (Bearer key), public catalog `https://amr-api.open-design.ai/api/v1/public/media/catalog`
+  (anonymous, live 26 models / 11 image; opdomp fixture snapshot 24/10; public ≠ entitlement),
+  `GET /models?expand=schema&include_audio=false`, free dry-run is local schema validation,
+  `POST /images/generations` returns 202 task_id, poll task, download signed URL without
+  Authorization, `Idempotency-Key` per paid POST, no auto-replay. Daemon 127.0.0.1:7456 currently
+  reachable (0.27.4); local model llama.cpp 127.0.0.1:8080 health ok; rosebutton-bridge 5180
+  401 without token. Minimal implementable surfaces: 4th `studio` tab (OpenDesign image studio +
+  image inspector + self-improvement + settings/services) and Spatial section in bridge page;
+  remote daemon/Studio pages only via allowlisted external browser intents.
+- **rosebuttonxxt image parsing**: bundled 43-notation color core + `lib/pixel.js` (PNG only);
+  WebView canvas fallback (`createImageBitmap`/OffscreenCanvas) needed for JPEG/WebP; cache RGBA
+  once; palette/3x3 stats must run in RGBA domain (formatAll ~210 µs/px); deterministic sample.png
+  200x200 center `[40,40,40,255]` = `#282828`.
+- **Self-improvement**: frozen declarative candidate variants (no eval/dynamic code) with
+  golden semantic guards + adversarial fail-closed tests; color memoization prototype measured
+  ~37–40% improvement on 400 mixed colors while preserving 43-row/parse-error guards; host runner
+  adds isolated candidate evaluation and selftest. Background jobs/emulators must stay untouched.
+- **Phone/sideload gaps**: manifest currently allows global cleartext + predictive back breaks
+  `onBackPressed` on targetSdk 36; add network_security_config (loopback/10.0.2.2 only), back
+  invocation fix, cutout insets, MediaStore save/export + system share, generated image same-origin
+  route; no public loopback secret/paid endpoints; release needs keystore outside repo, version
+  0.2.0, apksigner/zipalign checks, and artifact under `dist/`.
+- **TV/demo safety**: live demo emulator is PID 443071 / scrcpy 443539 on port 5590/adb 5037;
+  our isolated test instance is `rosebuttonapk-tv` on port 5582/private adb 15042 with state at
+  `/fast/scratch/tvport-rosebuttonapk/state`, window moved to tvport workspace `tv` via
+  address/pid-specific dispatch; `tvport key hdmi` was issued at operator request. Do not stop
+  or reconfigure the demo instance or TV input.
+
 ## Explicitly out of scope
 
 - Editing sibling repos (`rosebutton`, `rosebuttonxxt`, `rosebutton-agent`, `opdomp`, `opengame`,
