@@ -11,6 +11,7 @@ import {
 	parseFixtureText,
 } from "../src/reports.mjs";
 import { computePhysics, sampleFromInput } from "../src/physics.mjs";
+import { buildSnapshot, response as spatialResponse } from "../src/spatial.mjs";
 import { ForceState, parseOutputReport as parseOut } from "../src/force.mjs";
 import { parseProfileToml, profileCheckSummary } from "../src/profile.mjs";
 import { measureCorrelate } from "../src/correlate.mjs";
@@ -24,6 +25,7 @@ const USAGE = `rosebutton-dualsense-bridge ${VERSION}
 
 Usage:
   rosebutton-dualsense-bridge parse-input <hex|@file> [--calibration <hex|@file>] [--json]
+  rosebutton-dualsense-bridge spatial --input <file|@hex> [--calibration <file>] [--window-ms N] [--json]
   rosebutton-dualsense-bridge parse-output <hex> [--json]
   rosebutton-dualsense-bridge command "<line>" [--json] [--send --device PATH]
   rosebutton-dualsense-bridge profile check <toml> [--json]
@@ -136,6 +138,91 @@ function cmdParseInput(args) {
 	else {
 		process.stdout.write(`${formatInputText(result.input)}\n${formatPhysicsText(result.physics)}\n`);
 	}
+}
+
+function looksLikeHex(text) {
+	const clean = String(text).replace(/\s+/g, "");
+	return clean.length > 0 && /^[0-9a-fA-F]+$/.test(clean);
+}
+
+function readSpatialInput(spec) {
+	if (spec.startsWith("@")) {
+		const target = spec.slice(1);
+		if (fs.existsSync(target)) {
+			const text = fs.readFileSync(target, "utf8");
+			return { wires: parseFixtureText(text, target) };
+		}
+		if (looksLikeHex(target)) return { wires: parseFixtureText(target.trim(), "input") };
+		const text = fs.readFileSync(target, "utf8");
+		return { wires: parseFixtureText(text, target) };
+	}
+	if (fs.existsSync(spec)) {
+		const text = fs.readFileSync(spec, "utf8");
+		return { wires: parseFixtureText(text, spec) };
+	}
+	if (looksLikeHex(spec) || !/[./\\]/.test(spec)) {
+		return { wires: parseFixtureText(spec.trim(), "input") };
+	}
+	const text = fs.readFileSync(spec, "utf8");
+	return { wires: parseFixtureText(text, spec) };
+}
+
+function resolveSpatialCalibration(spec) {
+	if (spec === undefined) return defaultCalibration();
+	if (spec.startsWith("@")) {
+		const target = spec.slice(1);
+		if (fs.existsSync(target)) return loadCalibrationFile(target);
+		if (looksLikeHex(target)) return calibrationFromSpec(target);
+		return loadCalibrationFile(target);
+	}
+	if (fs.existsSync(spec)) return loadCalibrationFile(spec);
+	if (looksLikeHex(spec)) return calibrationFromSpec(spec);
+	return loadCalibrationFile(spec);
+}
+
+function cmdSpatial(args) {
+	const parsed = parseArgs(args, { flags: ["json"], values: ["input", "calibration", "window-ms"] });
+	if (parsed.positional.length > 0) throw new UsageError(`unexpected argument "${parsed.positional[0]}"`);
+	if (parsed.values.input === undefined) throw new UsageError("spatial requires --input <file|@hex>");
+	let requestedWindowMs;
+	if (parsed.values["window-ms"] !== undefined) {
+		const n = Number(parsed.values["window-ms"]);
+		if (!Number.isFinite(n)) throw new UsageError("--window-ms must be a finite number");
+		requestedWindowMs = n;
+	}
+	const calibration = resolveSpatialCalibration(parsed.values.calibration);
+	const { wires } = readSpatialInput(parsed.values.input);
+	const inputs = wires.map((wire) => decodeInputWire(wire, { calibration }));
+	const samples = [];
+	let latestInput = null;
+	let simpleCount = 0;
+	for (const input of inputs) {
+		const sample = sampleFromInput(input);
+		if (sample) {
+			samples.push(sample);
+			latestInput = input;
+		} else if (input.decoder === "dualsense-bt-simple-0x01") {
+			simpleCount++;
+		}
+	}
+	if (samples.length === 0) {
+		const error = new Error(
+			simpleCount > 0
+				? "DualSense Bluetooth simple report 0x01 has no IMU data; read feature report 0x05 to enable full 0x31 reports"
+				: "no IMU samples in input",
+		);
+		error.code = "E_NO_DATA";
+		throw error;
+	}
+	const snapshot = buildSnapshot(latestInput, samples, requestedWindowMs);
+	if (!snapshot) {
+		const error = new Error("no usable IMU samples in input");
+		error.code = "E_NO_DATA";
+		throw error;
+	}
+	const result = spatialResponse(snapshot);
+	if (parsed.flags.json) printJson(result);
+	else process.stdout.write(`${result.text}\n`);
 }
 
 function cmdParseOutput(args) {
@@ -348,6 +435,9 @@ async function main() {
 		switch (cmd) {
 			case "parse-input":
 				cmdParseInput(rest);
+				break;
+			case "spatial":
+				cmdSpatial(rest);
 				break;
 			case "parse-output":
 				cmdParseOutput(rest);

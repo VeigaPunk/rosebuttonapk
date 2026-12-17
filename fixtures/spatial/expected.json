@@ -1,0 +1,1402 @@
+{
+  "cross-pressed": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "dpad-up-right": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav up-right | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad up-right | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "up-right",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "up-right",
+      "touches": []
+    }
+  },
+  "flat-14-5": {
+    "text": "space 250 Hz, 50 reports | pose pitch 14.50 roll 0.00 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 14.500288473839458,
+        "roll_deg": 0,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "left-stick-up": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav up | sticks L up 1.00 (0.00,1.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "up",
+      "sticks": {
+        "left": {
+          "dir": "up",
+          "magnitude": 1,
+          "x": 0,
+          "y": 1
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "nose-down-60": {
+    "text": "space 250 Hz, 50 reports | pose pitch -60.00 roll 0.00 deg | tilt nose down 60 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -59.99695367388394,
+        "roll_deg": 0,
+        "tilt": "nose down 60 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "nose-up-120": {
+    "text": "space 250 Hz, 50 reports | pose pitch 120.00 roll 0.00 deg | tilt nose up 120 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 120.00304632611606,
+        "roll_deg": 0,
+        "tilt": "nose up 120 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "nose-up-134": {
+    "text": "space 250 Hz, 50 reports | pose pitch 134.00 roll 0.00 deg | tilt nose up 134 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 134.00040810037183,
+        "roll_deg": 0,
+        "tilt": "nose up 134 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "nose-up-135": {
+    "text": "space 250 Hz, 50 reports | pose pitch 135.00 roll 0.00 deg | tilt upside down | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 134.99795455644488,
+        "roll_deg": 0,
+        "tilt": "upside down"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "nose-up-16": {
+    "text": "space 250 Hz, 50 reports | pose pitch 16.00 roll 0.00 deg | tilt nose up 16 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 15.998010772287355,
+        "roll_deg": 0,
+        "tilt": "nose up 16 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "nose-up-60": {
+    "text": "space 250 Hz, 50 reports | pose pitch 60.00 roll 0.00 deg | tilt nose up 60 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 59.99695367388394,
+        "roll_deg": 0,
+        "tilt": "nose up 60 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "nose-up-95": {
+    "text": "space 250 Hz, 50 reports | pose pitch 95.00 roll 0.00 deg | tilt nose up 95 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 94.9990841090212,
+        "roll_deg": 0,
+        "tilt": "nose up 95 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "pitch-roll-30-45": {
+    "text": "space 250 Hz, 50 reports | pose pitch 30.00 roll 45.00 deg | tilt tilted right 45 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 30.001842768639488,
+        "roll_deg": 44.998254401502166,
+        "tilt": "tilted right 45 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "r2-half": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "rest": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "roll-left-120": {
+    "text": "space 250 Hz, 50 reports | pose pitch 0.00 roll -120.00 deg | tilt on its side 120 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 0,
+        "roll_deg": -120.00013091731574,
+        "tilt": "on its side 120 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "roll-left-45": {
+    "text": "space 250 Hz, 50 reports | pose pitch 0.00 roll -45.00 deg | tilt tilted left 45 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 0,
+        "roll_deg": -45.00319156475641,
+        "tilt": "tilted left 45 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "roll-right-100": {
+    "text": "space 250 Hz, 50 reports | pose pitch 0.00 roll 100.00 deg | tilt on its side 100 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 0,
+        "roll_deg": 100.00129620034932,
+        "tilt": "on its side 100 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "roll-right-120": {
+    "text": "space 250 Hz, 50 reports | pose pitch 0.00 roll 120.00 deg | tilt on its side 120 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 0,
+        "roll_deg": 120.00013091731574,
+        "tilt": "on its side 120 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "roll-right-135": {
+    "text": "space 250 Hz, 50 reports | pose pitch 0.00 roll 135.00 deg | tilt upside down | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 0,
+        "roll_deg": 134.9968084352436,
+        "tilt": "upside down"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "roll-right-45": {
+    "text": "space 250 Hz, 50 reports | pose pitch 0.00 roll 45.00 deg | tilt tilted right 45 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 0,
+        "roll_deg": 45.00319156475641,
+        "tilt": "tilted right 45 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "roll-right-95": {
+    "text": "space 250 Hz, 50 reports | pose pitch 0.00 roll 95.00 deg | tilt on its side 95 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 0,
+        "roll_deg": 94.99877406339787,
+        "tilt": "on its side 95 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "stick-up-right": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav up-right | sticks L up-right 1.00 (1.00,1.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "up-right",
+      "sticks": {
+        "left": {
+          "dir": "up-right",
+          "magnitude": 1,
+          "x": 1,
+          "y": 1
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "tilt-60-60": {
+    "text": "space 250 Hz, 50 reports | pose pitch 60.00 roll 60.00 deg | tilt on its side 60 deg | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 60.001014530171034,
+        "roll_deg": 60.002693311720094,
+        "tilt": "on its side 60 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "touch-bottom": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:0@960,1079 norm 0.500,0.999 cell 1,2 bottom",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 960,
+          "raw_y": 1079,
+          "norm_x": 0.5,
+          "norm_y": 0.9990740740740741,
+          "cell_x": 1,
+          "cell_y": 2,
+          "zone": "bottom"
+        }
+      ]
+    }
+  },
+  "touch-bottom-right": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 1:7@1919,1079 norm 0.999,0.999 cell 2,2 bottom-right",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 1,
+          "id": 7,
+          "raw_x": 1919,
+          "raw_y": 1079,
+          "norm_x": 0.9994791666666667,
+          "norm_y": 0.9990740740740741,
+          "cell_x": 2,
+          "cell_y": 2,
+          "zone": "bottom-right"
+        }
+      ]
+    }
+  },
+  "touch-boundary-1280-720": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:2@1280,720 norm 0.667,0.667 cell 2,2 bottom-right",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 2,
+          "raw_x": 1280,
+          "raw_y": 720,
+          "norm_x": 0.6666666666666666,
+          "norm_y": 0.6666666666666666,
+          "cell_x": 2,
+          "cell_y": 2,
+          "zone": "bottom-right"
+        }
+      ]
+    }
+  },
+  "touch-boundary-640-360": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:2@640,360 norm 0.333,0.333 cell 1,1 center",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 2,
+          "raw_x": 640,
+          "raw_y": 360,
+          "norm_x": 0.3333333333333333,
+          "norm_y": 0.3333333333333333,
+          "cell_x": 1,
+          "cell_y": 1,
+          "zone": "center"
+        }
+      ]
+    }
+  },
+  "touch-centre": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:0@960,540 norm 0.500,0.500 cell 1,1 center",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 960,
+          "raw_y": 540,
+          "norm_x": 0.5,
+          "norm_y": 0.5,
+          "cell_x": 1,
+          "cell_y": 1,
+          "zone": "center"
+        }
+      ]
+    }
+  },
+  "touch-counter": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:1@700,500 norm 0.365,0.463 cell 1,1 center",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 1,
+          "raw_x": 700,
+          "raw_y": 500,
+          "norm_x": 0.3645833333333333,
+          "norm_y": 0.46296296296296297,
+          "cell_x": 1,
+          "cell_y": 1,
+          "zone": "center"
+        }
+      ]
+    }
+  },
+  "touch-id-127": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:127@100,200 norm 0.052,0.185 cell 0,0 top-left",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 127,
+          "raw_x": 100,
+          "raw_y": 200,
+          "norm_x": 0.052083333333333336,
+          "norm_y": 0.18518518518518517,
+          "cell_x": 0,
+          "cell_y": 0,
+          "zone": "top-left"
+        }
+      ]
+    }
+  },
+  "touch-left": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:0@0,540 norm 0.000,0.500 cell 0,1 left",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 0,
+          "raw_y": 540,
+          "norm_x": 0,
+          "norm_y": 0.5,
+          "cell_x": 0,
+          "cell_y": 1,
+          "zone": "left"
+        }
+      ]
+    }
+  },
+  "touch-right": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:0@1919,540 norm 0.999,0.500 cell 2,1 right",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 1919,
+          "raw_y": 540,
+          "norm_x": 0.9994791666666667,
+          "norm_y": 0.5,
+          "cell_x": 2,
+          "cell_y": 1,
+          "zone": "right"
+        }
+      ]
+    }
+  },
+  "touch-stale-slot": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:5@200,900 norm 0.104,0.833 cell 0,2 bottom-left",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 5,
+          "raw_x": 200,
+          "raw_y": 900,
+          "norm_x": 0.10416666666666667,
+          "norm_y": 0.8333333333333334,
+          "cell_x": 0,
+          "cell_y": 2,
+          "zone": "bottom-left"
+        }
+      ]
+    }
+  },
+  "touch-top": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:0@960,0 norm 0.500,0.000 cell 1,0 top",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 960,
+          "raw_y": 0,
+          "norm_x": 0.5,
+          "norm_y": 0,
+          "cell_x": 1,
+          "cell_y": 0,
+          "zone": "top"
+        }
+      ]
+    }
+  },
+  "touch-top-left": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:0@0,0 norm 0.000,0.000 cell 0,0 top-left",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 0,
+          "raw_y": 0,
+          "norm_x": 0,
+          "norm_y": 0,
+          "cell_x": 0,
+          "cell_y": 0,
+          "zone": "top-left"
+        }
+      ]
+    }
+  },
+  "touch-top-right": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:0@1919,0 norm 0.999,0.000 cell 2,0 top-right",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 1919,
+          "raw_y": 0,
+          "norm_x": 0.9994791666666667,
+          "norm_y": 0,
+          "cell_x": 2,
+          "cell_y": 0,
+          "zone": "top-right"
+        }
+      ]
+    }
+  },
+  "touch-two": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 0:3@100,200 norm 0.052,0.185 cell 0,0 top-left;1:7@1800,1000 norm 0.938,0.926 cell 2,2 bottom-right",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 3,
+          "raw_x": 100,
+          "raw_y": 200,
+          "norm_x": 0.052083333333333336,
+          "norm_y": 0.18518518518518517,
+          "cell_x": 0,
+          "cell_y": 0,
+          "zone": "top-left"
+        },
+        {
+          "slot": 1,
+          "id": 7,
+          "raw_x": 1800,
+          "raw_y": 1000,
+          "norm_x": 0.9375,
+          "norm_y": 0.9259259259259259,
+          "cell_x": 2,
+          "cell_y": 2,
+          "zone": "bottom-right"
+        }
+      ]
+    }
+  },
+  "touch-window-change": {
+    "text": "space 250 Hz, 50 reports | pose pitch -9.85 roll -0.27 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch 1:7@1800,1000 norm 0.938,0.926 cell 2,2 bottom-right",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 1,
+          "id": 7,
+          "raw_x": 1800,
+          "raw_y": 1000,
+          "norm_x": 0.9375,
+          "norm_y": 0.9259259259259259,
+          "cell_x": 2,
+          "cell_y": 2,
+          "zone": "bottom-right"
+        }
+      ]
+    }
+  },
+  "upside-down": {
+    "text": "space 250 Hz, 50 reports | pose pitch -180.00 roll 180.00 deg | tilt upside down | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.03 (-0.02,0.02) | dpad none | touch none",
+    "details": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -180,
+        "roll_deg": 180,
+        "tilt": "upside down"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  }
+}
