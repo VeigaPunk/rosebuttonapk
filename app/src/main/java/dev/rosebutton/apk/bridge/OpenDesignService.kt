@@ -749,7 +749,7 @@ class OpenDesignService(
                     } catch (_: Throwable) {
                         null
                     }
-                    if (body != null && body["ok"] == false) {
+                    if (body == null || body["ok"] == false) {
                         Json.obj("configured" to true, "ok" to false, "status" to response.status, "latency_ms" to elapsed, "error" to "E_HEALTH")
                     } else {
                         Json.obj("configured" to true, "ok" to true, "status" to response.status, "latency_ms" to elapsed)

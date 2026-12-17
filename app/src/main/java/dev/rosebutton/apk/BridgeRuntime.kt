@@ -538,13 +538,12 @@ object BridgeRuntime {
         deviceName: String? = null,
     ) {
         val wasConnected = usbConnected
-        val hadImuState = lastImuInput != null || rawImuFrames.isNotEmpty() || physicsWindow.count() > 0
         usbConnected = connected
         usbStatus = status
         usbVendorId = vendorId
         usbProductId = productId
         usbDeviceName = deviceName
-        if (!connected && (wasConnected || hadImuState)) {
+        if (wasConnected && !connected) {
             clearImuWindowLocked()
             if (calibrationSource == "device") {
                 calibrationValue = null
