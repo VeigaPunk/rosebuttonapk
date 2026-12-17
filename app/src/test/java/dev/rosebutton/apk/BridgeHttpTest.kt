@@ -17,7 +17,7 @@ class BridgeHttpTest {
     private lateinit var server: BridgeHttpServer
     private var port = 0
 
-    private data class Response(val status: Int, val body: String)
+    private data class Response(val status: Int, val headers: Map<String, String>, val body: String)
 
     @Before
     fun setUp() {
@@ -34,7 +34,13 @@ class BridgeHttpTest {
         BridgeRuntime.resetForTests()
     }
 
-    private fun request(method: String, path: String, body: String? = null, contentType: String = "application/json"): Response {
+    private fun request(
+        method: String,
+        path: String,
+        body: String? = null,
+        contentType: String = "application/json",
+        headers: Map<String, String> = emptyMap(),
+    ): Response {
         Socket("127.0.0.1", port).use { socket ->
             socket.soTimeout = 3000
             val out: OutputStream = socket.getOutputStream()
@@ -42,6 +48,7 @@ class BridgeHttpTest {
             val head = buildString {
                 append("$method $path HTTP/1.1\r\n")
                 append("Host: 127.0.0.1:$port\r\n")
+                for ((name, value) in headers) append("$name: $value\r\n")
                 if (body != null) {
                     append("Content-Type: $contentType\r\n")
                     append("Content-Length: ${payload.size}\r\n")
@@ -55,11 +62,16 @@ class BridgeHttpTest {
             val statusLine = reader.readLine() ?: error("no response")
             val status = statusLine.split(" ")[1].toInt()
             var contentLength = 0
+            val responseHeaders = LinkedHashMap<String, String>()
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
-                if (line.lowercase().startsWith("content-length:")) {
-                    contentLength = line.substringAfter(':').trim().toInt()
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val name = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    responseHeaders[name] = value
+                    if (name == "content-length") contentLength = value.toIntOrNull() ?: 0
                 }
             }
             val chars = CharArray(contentLength)
@@ -69,7 +81,55 @@ class BridgeHttpTest {
                 if (n < 0) break
                 read += n
             }
-            return Response(status, String(chars, 0, read))
+            return Response(status, responseHeaders, String(chars, 0, read))
+        }
+    }
+
+    private fun fixtureFirstLine(name: String): String =
+        javaClass.classLoader!!.getResourceAsStream(name)!!.bufferedReader().use { it.readLine().trim() }
+
+    private fun openSse(path: String): Pair<Socket, BufferedReader> {
+        val socket = Socket("127.0.0.1", port)
+        socket.soTimeout = 4000
+        val out = socket.getOutputStream()
+        val head = "GET $path HTTP/1.1\r\n" +
+            "Host: 127.0.0.1:$port\r\n" +
+            "Origin: https://appassets.androidplatform.net\r\n" +
+            "Accept: text/event-stream\r\n\r\n"
+        out.write(head.toByteArray(Charsets.US_ASCII))
+        out.flush()
+        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+        val statusLine = reader.readLine() ?: error("no SSE response")
+        assertEquals("HTTP/1.1 200 OK", statusLine)
+        val headers = LinkedHashMap<String, String>()
+        while (true) {
+            val line = reader.readLine() ?: break
+            if (line.isEmpty()) break
+            val colon = line.indexOf(':')
+            if (colon > 0) headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+        }
+        assertEquals("text/event-stream; charset=utf-8", headers["content-type"])
+        assertEquals("https://appassets.androidplatform.net", headers["access-control-allow-origin"])
+        assertEquals("Origin", headers["vary"])
+        return socket to reader
+    }
+
+    private fun readSseObservation(reader: BufferedReader): JSONObject {
+        var data: String? = null
+        var eventName: String? = null
+        while (true) {
+            val line = reader.readLine() ?: error("SSE stream ended before observation")
+            if (line.isEmpty()) {
+                if (eventName == "observation" && data != null) return JSONObject(data)
+                data = null
+                eventName = null
+                continue
+            }
+            when {
+                line.startsWith(":") || line.startsWith("retry:") || line.startsWith("id:") -> {}
+                line.startsWith("event:") -> eventName = line.substringAfter(':').trim()
+                line.startsWith("data:") -> data = (data ?: "") + line.substringAfter(':').trim()
+            }
         }
     }
 
@@ -285,5 +345,192 @@ class BridgeHttpTest {
         assertEquals(404, request("GET", "/opendesign/generated/test-id").status)
         assertEquals(404, request("GET", "/nope").status)
         assertEquals(405, request("DELETE", "/state").status)
+    }
+
+    @Test
+    fun hostBridgeCompatibleClockDictionaryAndCors() {
+        val assetOrigin = "https://appassets.androidplatform.net"
+        val clock = request(
+            "GET",
+            "/clock",
+            headers = mapOf(
+                "Authorization" to "Bearer test-token",
+                "Origin" to assetOrigin,
+            ),
+        )
+        assertEquals(200, clock.status)
+        assertEquals(assetOrigin, clock.headers["access-control-allow-origin"])
+        assertEquals("Origin", clock.headers["vary"])
+        assertEquals("true", clock.headers["access-control-allow-private-network"])
+        val clockJson = JSONObject(clock.body)
+        val monoUs = clockJson.getLong("monoUs")
+        val realtimeUs = clockJson.getLong("realtimeUs")
+        assertTrue(monoUs > 0)
+        assertTrue(realtimeUs > 0)
+        assertEquals("mono", clockJson.getString("evdevClock"))
+        assertTrue(Math.abs(monoUs - System.nanoTime() / 1000) < 10_000_000L)
+        assertTrue(Math.abs(realtimeUs - System.currentTimeMillis() * 1000) < 60_000_000L)
+
+        val hostToolClock = request("GET", "/clock")
+        assertEquals(200, hostToolClock.status)
+        assertFalse(hostToolClock.headers.containsKey("access-control-allow-origin"))
+
+        val evilClock = request("GET", "/clock", headers = mapOf("Origin" to "https://evil.example"))
+        assertEquals(403, evilClock.status)
+        assertEquals("origin not allowed", JSONObject(evilClock.body).getString("error"))
+        assertFalse(evilClock.headers.containsKey("access-control-allow-origin"))
+
+        val loopbackOriginClock = request("GET", "/clock", headers = mapOf("Origin" to "http://127.0.0.1:5178"))
+        assertEquals(200, loopbackOriginClock.status)
+        assertEquals("http://127.0.0.1:5178", loopbackOriginClock.headers["access-control-allow-origin"])
+
+        val dictionary = request("GET", "/tmux/dictionary", headers = mapOf("Authorization" to "Bearer test-token"))
+        assertEquals(200, dictionary.status)
+        val dictJson = JSONObject(dictionary.body)
+        val sections = dictJson.getJSONObject("sections")
+        for (field in listOf("version", "prefix", "prefix2", "listKeys", "listCommands")) {
+            assertNotNull("missing section $field", sections.getString(field))
+        }
+        assertTrue(sections.getString("listKeys").trim().isNotEmpty())
+        assertEquals(1, dictJson.getJSONArray("errors").length())
+        assertEquals(false, dictJson.getBoolean("usedProbe"))
+        assertTrue(dictJson.isNull("probeSocket"))
+
+        val preflight = request(
+            "OPTIONS",
+            "/clock",
+            headers = mapOf(
+                "Origin" to assetOrigin,
+                "Access-Control-Request-Method" to "GET",
+                "Access-Control-Request-Headers" to "authorization",
+                "Access-Control-Request-Private-Network" to "true",
+            ),
+        )
+        assertEquals(204, preflight.status)
+        assertEquals(assetOrigin, preflight.headers["access-control-allow-origin"])
+        assertEquals("Origin", preflight.headers["vary"])
+        val allowedHeaders = preflight.headers["access-control-allow-headers"]?.lowercase() ?: ""
+        assertTrue(allowedHeaders.contains("authorization"))
+        assertTrue(allowedHeaders.contains("content-type"))
+        assertEquals("true", preflight.headers["access-control-allow-private-network"])
+
+        val evilPreflight = request(
+            "OPTIONS",
+            "/clock",
+            headers = mapOf("Origin" to "https://evil.example", "Access-Control-Request-Method" to "GET"),
+        )
+        assertEquals(403, evilPreflight.status)
+        assertFalse(evilPreflight.headers.containsKey("access-control-allow-origin"))
+
+        // Legacy routes keep their original wildcard CORS and OPTIONS behavior.
+        val legacyPreflight = request(
+            "OPTIONS",
+            "/state",
+            headers = mapOf("Origin" to "https://evil.example", "Access-Control-Request-Method" to "GET"),
+        )
+        assertEquals(204, legacyPreflight.status)
+        assertEquals("*", legacyPreflight.headers["access-control-allow-origin"])
+        assertFalse(legacyPreflight.headers.containsKey("access-control-allow-private-network"))
+
+        val evilEvents = request("GET", "/events?session=rb-test-1", headers = mapOf("Origin" to "https://evil.example"))
+        assertEquals(403, evilEvents.status)
+
+        for (path in listOf("/clock", "/tmux/dictionary", "/events")) {
+            assertEquals("POST $path", 405, request("POST", path, "{}").status)
+        }
+        assertEquals(400, request("GET", "/events").status)
+        val badSession = request("GET", "/events?session=bad%20session")
+        assertEquals(400, badSession.status)
+        assertEquals("session must be 1..128 safe characters", JSONObject(badSession.body).getString("error"))
+    }
+
+    @Test
+    fun eventsStreamsDoNotOccupyRequestWorkers() {
+        val streams = (1..4).map { index -> openSse("/events?session=rb-pool-$index") }
+        try {
+            for ((_, reader) in streams) {
+                assertEquals(": rosebutton bridge", reader.readLine())
+                assertEquals("retry: 2000", reader.readLine())
+                assertEquals("", reader.readLine())
+            }
+            val health = request("GET", "/health")
+            assertEquals(200, health.status)
+            assertEquals(true, JSONObject(health.body).getBoolean("ok"))
+        } finally {
+            for ((socket, _) in streams) {
+                try {
+                    socket.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    @Test
+    fun secondSubscriberDoesNotResetSharedBaseline() {
+        val (firstSocket, firstReader) = openSse("/events?session=rb-multi-1")
+        firstSocket.use {
+            assertEquals(": rosebutton bridge", firstReader.readLine())
+            assertEquals("retry: 2000", firstReader.readLine())
+            assertEquals("", firstReader.readLine())
+            val rest = fixtureFirstLine("rest.hex")
+            val cross = fixtureFirstLine("cross-pressed.hex")
+            assertEquals(true, JSONObject(request("POST", "/frame", rest, "text/plain").body).getBoolean("ok"))
+
+            val (secondSocket, secondReader) = openSse("/events?session=rb-multi-2")
+            secondSocket.use {
+                assertEquals(": rosebutton bridge", secondReader.readLine())
+                assertEquals("retry: 2000", secondReader.readLine())
+                assertEquals("", secondReader.readLine())
+                assertEquals(true, JSONObject(request("POST", "/frame", cross, "text/plain").body).getBoolean("ok"))
+
+                val firstPress = readSseObservation(firstReader)
+                val secondPress = readSseObservation(secondReader)
+                assertEquals("rb-multi-1", firstPress.getString("sessionId"))
+                assertEquals("rb-multi-2", secondPress.getString("sessionId"))
+                assertEquals("face.bottom", firstPress.getJSONObject("data").getString("control"))
+                assertEquals(1, firstPress.getJSONObject("data").getInt("value"))
+                assertEquals("face.bottom", secondPress.getJSONObject("data").getString("control"))
+                assertEquals(1, secondPress.getJSONObject("data").getInt("value"))
+                assertEquals(0, secondPress.getInt("arrivalIndex"))
+            }
+        }
+    }
+
+    @Test
+    fun eventsStreamLiveNativeTapObservations() {
+        val (socket, reader) = openSse("/events?session=rb-test-1&token=any-token")
+        socket.use {
+            assertEquals(": rosebutton bridge", reader.readLine())
+            assertEquals("retry: 2000", reader.readLine())
+            assertEquals("", reader.readLine())
+
+            val rest = fixtureFirstLine("rest.hex")
+            val cross = fixtureFirstLine("cross-pressed.hex")
+            assertEquals(true, JSONObject(request("POST", "/frame", rest, "text/plain").body).getBoolean("ok"))
+            assertEquals(true, JSONObject(request("POST", "/frame", cross, "text/plain").body).getBoolean("ok"))
+
+            val press = readSseObservation(reader)
+            assertEquals("rosebutton.observation/1", press.getString("schema"))
+            assertEquals("native-tap", press.getString("channel"))
+            assertEquals("rb-test-1", press.getString("sessionId"))
+            assertEquals(0, press.getInt("arrivalIndex"))
+            assertEquals("mono", press.getJSONObject("t").getString("domain"))
+            assertEquals("unknown", press.getString("stage"))
+            val pressData = press.getJSONObject("data")
+            assertEquals("face.bottom", pressData.getString("control"))
+            assertEquals(1, pressData.getInt("value"))
+            assertEquals("EV_KEY", pressData.getString("typeName"))
+            assertEquals("mono", pressData.getString("clockDomain"))
+            assertTrue(pressData.getLong("timeUs") > 0)
+
+            assertEquals(true, JSONObject(request("POST", "/frame", rest, "text/plain").body).getBoolean("ok"))
+            val release = readSseObservation(reader)
+            assertEquals(1, release.getInt("arrivalIndex"))
+            assertEquals("rb-test-1", release.getString("sessionId"))
+            val releaseData = release.getJSONObject("data")
+            assertEquals("face.bottom", releaseData.getString("control"))
+            assertEquals(0, releaseData.getInt("value"))
+        }
     }
 }

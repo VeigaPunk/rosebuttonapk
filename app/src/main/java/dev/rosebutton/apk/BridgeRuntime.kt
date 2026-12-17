@@ -2,6 +2,7 @@ package dev.rosebutton.apk
 
 import android.content.Context
 import android.util.Log
+import dev.rosebutton.apk.bridge.BridgeEventHub
 import dev.rosebutton.apk.bridge.CalibratedImu
 import dev.rosebutton.apk.bridge.CorrelationEngine
 import dev.rosebutton.apk.bridge.DecodedInput
@@ -22,6 +23,8 @@ import dev.rosebutton.apk.bridge.ProfileEngine
 import dev.rosebutton.apk.bridge.SelfImproveHistoryStore
 import dev.rosebutton.apk.bridge.SettingsStore
 import dev.rosebutton.apk.bridge.SpatialComputer
+import dev.rosebutton.apk.bridge.TapDeviceInfo
+import dev.rosebutton.apk.bridge.TapObservationEncoder
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -67,6 +70,8 @@ object BridgeRuntime {
     @Volatile var usbDeviceName: String? = null
     @Volatile private var usbTransport: DualSenseUsb? = null
     private val startNanos = System.nanoTime()
+    private val tapEncoder = TapObservationEncoder()
+    private val eventHub = BridgeEventHub()
 
     fun init(context: Context) {
         if (initialized) return
@@ -128,6 +133,11 @@ object BridgeRuntime {
     }
 
     fun nowMs(): Long = (System.nanoTime() - startNanos) / 1_000_000L
+
+    /** Host-bridge SSE subscribers receive live native-tap observations derived from input frames. */
+    fun addEventListener(listener: BridgeEventHub.Listener) = eventHub.addListener(listener)
+
+    fun removeEventListener(listener: BridgeEventHub.Listener) = eventHub.removeListener(listener)
 
     private fun touch(now: Long = System.currentTimeMillis()) {
         updatedMs = now
@@ -291,6 +301,7 @@ object BridgeRuntime {
         }
         lastInput = input
         lastInputJson = input.toJson()
+        publishTapLocked(input)
         if (input.audioVariant) {
             touch()
             return Json.obj("ok" to true, "input" to lastInputJson, "physics" to lastPhysicsJson, "audio_variant" to true)
@@ -389,6 +400,7 @@ object BridgeRuntime {
 
     @Synchronized
     fun onUsbDisconnected() {
+        tapEncoder.deviceReconnected()
         clearImuWindowLocked()
         if (calibrationSource == "device") {
             calibrationValue = null
@@ -636,6 +648,8 @@ object BridgeRuntime {
         rawImuFrames.clear()
         physicsWindow.clear()
         lastPointerEvents = emptyList()
+        tapEncoder.reset()
+        eventHub.clear()
         runCatching { engine.loadProfileJson(DefaultProfile.TOML, 0L) }
         engine.executedAndroidCommands.clear()
         usbConnected = false
@@ -652,6 +666,38 @@ object BridgeRuntime {
     }
 
     fun lastPointerEvents(): List<LinkedHashMap<String, Any?>> = lastPointerEvents
+
+    private fun publishTapLocked(input: DecodedInput) {
+        if (input.audioVariant) return
+        // Encoder state advances even with no SSE subscribers, so a subscriber connecting later
+        // never resets the shared baseline/packet sequence for existing subscribers.
+        val observations = tapEncoder.encode(
+            input,
+            System.nanoTime() / 1000,
+            tapDeviceLocked(input),
+            collect = eventHub.hasListeners(),
+        )
+        if (observations.isNotEmpty()) eventHub.publish(observations)
+    }
+
+    private fun tapDeviceLocked(input: DecodedInput): TapDeviceInfo {
+        val vendor = if (usbConnected && usbVendorId != 0) usbVendorId else InputDecoder.SONY_VENDOR_ID
+        val product = when {
+            usbConnected && usbProductId != 0 -> usbProductId
+            input.model == "dualsense-edge" -> InputDecoder.PID_DUALSENSE_EDGE
+            else -> InputDecoder.PID_DUALSENSE
+        }
+        val defaultName = if (input.model == "dualsense-edge") "DualSense Edge" else "DualSense"
+        val name = usbDeviceName?.takeIf { it.isNotBlank() } ?: "$defaultName (${input.transport})"
+        return TapDeviceInfo(
+            devicePath = "apk://${input.transport}/${input.model}",
+            deviceName = name,
+            vendorId = hex4(vendor),
+            productId = hex4(product),
+        )
+    }
+
+    private fun hex4(value: Int): String = Integer.toHexString(value and 0xffff).padStart(4, '0')
 
     fun orgJsonToKotlin(value: Any?): Any? = when (value) {
         null, JSONObject.NULL -> null

@@ -108,6 +108,12 @@ class MainActivity : android.app.Activity() {
                     return !(url.startsWith("https://${AssetRequestMapping.HOST}/") || url == "about:blank")
                 }
 
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    if (view != null && RosebuttonBridgeHint.matchesPage(url)) {
+                        runCatching { view.evaluateJavascript(RosebuttonBridgeHint.SCRIPT, null) }
+                    }
+                }
+
                 override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                     handler.cancel()
                 }
