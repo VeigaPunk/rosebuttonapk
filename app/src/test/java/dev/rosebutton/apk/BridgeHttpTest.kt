@@ -205,6 +205,15 @@ class BridgeHttpTest {
         assertEquals(state.getJSONObject("spatial").toString(), spatialJson.getJSONObject("spatial").toString())
         assertEquals(6, state.getJSONArray("components").length())
 
+        val windowed = request("GET", "/spatial?window_ms=500")
+        assertEquals(200, windowed.status)
+        val windowedJson = JSONObject(windowed.body)
+        assertEquals(true, windowedJson.getBoolean("ok"))
+        assertEquals(500, windowedJson.getJSONObject("spatial").getInt("window_ms"))
+        val badWindow = request("GET", "/spatial?window_ms=abc")
+        assertEquals(400, badWindow.status)
+        assertEquals("E_ARGUMENT", JSONObject(badWindow.body).getString("code"))
+
         val settings = request("GET", "/settings")
         assertEquals(200, settings.status)
         val settingsJson = JSONObject(settings.body)

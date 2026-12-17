@@ -491,17 +491,24 @@ object BridgeRuntime {
         return Json.stringify(report)
     }
 
-    fun syncHostJson(url: String): String {
-        val base = url.trim().trimEnd('/')
+    @Synchronized
+    fun syncHostJson(url: String?): String {
+        val relay = getService().hostRelayConfig()
+        val configuredBase = relay.first.trim().trimEnd('/')
+        val explicit = url?.trim().orEmpty()
+        val base = if (explicit.isNotEmpty()) explicit.trimEnd('/') else configuredBase
         if (!(base.startsWith("http://") || base.startsWith("https://"))) {
-            return Json.stringify(error("E_ARGUMENT", "syncHost url must start with http:// or https://"))
+            return Json.stringify(error("E_ARGUMENT", "syncHost url must be a non-empty http:// or https:// URL"))
         }
+        // Send the stored relay token only to the configured relay origin, never to an arbitrary URL.
+        val token = if (base == configuredBase) relay.second else ""
         val fetched = try {
             val conn = (URL("$base/state").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 3000
                 readTimeout = 3000
                 setRequestProperty("Accept", "application/json")
+                if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
             }
             try {
                 val code = conn.responseCode

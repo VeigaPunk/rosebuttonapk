@@ -1252,7 +1252,7 @@ async function refreshSpatial() {
   if (store.spatialInFlight) return;
   const native = getNative();
   const gravity = spatialGravityFromState();
-  if (!native || native.__accessError || typeof native.spatial !== 'function') {
+  if (!native || native.__accessError || (typeof native.spatial !== 'function' && typeof native.spatialWindow !== 'function')) {
     store.spatialNote = 'spatial unavailable (native method not present)';
     const fallback = store.lastState && store.lastState.spatial !== undefined && store.lastState.spatial !== null
       ? store.lastState.spatial
@@ -1264,7 +1264,10 @@ async function refreshSpatial() {
   store.spatialNote = null;
   store.spatialInFlight = true;
   try {
-    const res = await callNative('spatial');
+    const windowInput = $('spatial-window');
+    const windowMs = windowInput ? Number(windowInput.value) : NaN;
+    const useWindow = Number.isFinite(windowMs) && windowMs > 0 && typeof native.spatialWindow === 'function';
+    const res = useWindow ? await callNative('spatialWindow', windowMs) : await callNative('spatial');
     renderSpatial(res, gravity);
   } catch (err) {
     renderSpatial({

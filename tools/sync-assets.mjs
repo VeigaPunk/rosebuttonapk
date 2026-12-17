@@ -192,12 +192,13 @@ function copyFreshRosebuttonDist(destDir) {
 
 function copyXxtSnapshot(destDir) {
   if (!existsSync(join(XXT_DIR, "src"))) fail(`rosebuttonxxt source not found at ${XXT_DIR}`);
-  // Copy only the modules reachable from the Android page (color/font core, pixel sampler,
-  // renderer DOM helpers, shared fonts, panel.css, favicon and sample.png). Extension-only
-  // files (manifest, panel/background/content scripts, browser-api, icons other than 32px)
-  // are deliberately excluded so the APK carries no dead extension assets.
+  // Copy only the modules reachable from the Android page (color/font core, renderer DOM
+  // helpers, shared fonts, panel.css, favicon and sample.png). Extension-only files
+  // (manifest, panel/background/content scripts, browser-api, lib/pixel.js which only
+  // background.js imports, icons other than 32px) are deliberately excluded so the APK
+  // carries no dead extension assets.
   const requiredXxt = [
-    "icons/icon32.png", "src/color", "src/font", "src/lib/pixel.js", "src/ui/render.js",
+    "icons/icon32.png", "src/color", "src/font", "src/ui/render.js",
     "src/ui/dom.js", "src/assets", "src/panel.css", "tools/e2e/fixtures/quad.png",
   ];
   for (const rel of requiredXxt) {
@@ -209,7 +210,7 @@ function copyXxtSnapshot(destDir) {
   for (const dir of ["color", "font", "assets"]) {
     copyDirFiltered(join(XXT_DIR, "src", dir), join(destDir, "src", dir), () => true);
   }
-  for (const file of ["lib/pixel.js", "ui/render.js", "ui/dom.js", "panel.css"]) {
+  for (const file of ["ui/render.js", "ui/dom.js", "panel.css"]) {
     copyFile(join(XXT_DIR, "src", file), join(destDir, "src", file));
   }
 
@@ -231,7 +232,7 @@ function copyXxtSnapshot(destDir) {
     "",
     `- Source commit: \`${commit}\` (${short})`,
     `- Source commit date: ${date}`,
-    "- Snapshot (Android-reachable whitelist): `icons/icon32.png`, `src/color/`, `src/font/`, `src/lib/pixel.js`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).",
+    "- Snapshot (Android-reachable whitelist): `icons/icon32.png`, `src/color/`, `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).",
     "- Android page: `web/xxt-android.html` -> `index.html`, `web/xxt-android.js` -> `xxt-android.js` (repository-owned; uses the real ES modules under `./src/` with no `chrome.*` APIs).",
     `- Sample image: \`tools/e2e/fixtures/quad.png\` -> \`sample.png\` (${sample.length} bytes, sha256 \`${sha256(sample)}\`).`,
   ];

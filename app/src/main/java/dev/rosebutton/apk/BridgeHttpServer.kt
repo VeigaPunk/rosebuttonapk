@@ -100,11 +100,12 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                 }
                 val bodyText = String(body, 0, read, Charsets.UTF_8)
                 val path = target.substringBefore('?')
+                val query = target.substringAfter('?', "")
                 if (method == "OPTIONS") {
                     respond(output, 204, "No Content", "", "application/json; charset=utf-8")
                     return
                 }
-                route(output, method, path, bodyText)
+                route(output, method, path, query, bodyText)
                 } catch (_: Throwable) {
                     try {
                         respondJson(s.getOutputStream(), 500, "Internal Server Error", errorBody("E_INTERNAL", "internal error"))
@@ -114,7 +115,15 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
         }
     }
 
-    private fun route(output: OutputStream, method: String, path: String, body: String) {
+    private fun queryParameter(query: String, name: String): String? {
+        if (query.isEmpty()) return null
+        for (part in query.split('&')) {
+            if (part.substringBefore('=') == name) return part.substringAfter('=', "")
+        }
+        return null
+    }
+
+    private fun route(output: OutputStream, method: String, path: String, query: String, body: String) {
         if (method == "GET") {
             when (path) {
                 "/health" -> {
@@ -146,7 +155,19 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                 "/components" -> respondJson(output, 200, "OK", runtime.componentsJson())
                 "/profile" -> respondJson(output, 200, "OK", runtime.profileJson())
                 "/correlation" -> respondRawJson(output, 200, "OK", runtime.correlationJson())
-                "/spatial" -> respondJson(output, 200, "OK", runtime.spatialJson())
+                "/spatial" -> {
+                    val rawWindow = queryParameter(query, "window_ms") ?: queryParameter(query, "windowMs")
+                    if (rawWindow == null) {
+                        respondJson(output, 200, "OK", runtime.spatialJson())
+                    } else {
+                        val parsed = rawWindow.toDoubleOrNull()
+                        if (parsed == null || !parsed.isFinite() || parsed <= 0.0) {
+                            respondJson(output, 400, "Bad Request", errorBody("E_ARGUMENT", "window_ms must be a positive number"))
+                        } else {
+                            respondJson(output, 200, "OK", runtime.spatialWindowJson(parsed))
+                        }
+                    }
+                }
                 "/settings" -> respondJson(output, 200, "OK", runtime.settingsJson())
                 "/services" -> respondJson(output, 200, "OK", runtime.probeServicesJson())
                 "/openDesign/catalog" -> respondJson(output, 200, "OK", runtime.openDesignCatalogJson(false))

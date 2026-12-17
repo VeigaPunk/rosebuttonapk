@@ -126,6 +126,12 @@ class OpenDesignService(
         }
     }
 
+    /** Host relay URL and bearer token for syncHost; the token is never logged or echoed. */
+    fun hostRelayConfig(): Pair<String, String> {
+        val values = settingsStore.load()
+        return values.hostRelayUrl to values.hostRelayToken
+    }
+
     // ------------------------------------------------------------------ catalog / dry-run / submit / task
 
     fun openDesignCatalogJson(refresh: Boolean): String = runJson {

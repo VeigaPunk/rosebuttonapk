@@ -1484,6 +1484,32 @@ async function refreshGeneratedImages() {
       });
     }
     host.append(button);
+    const metaButton = el("button", {
+      type: "button",
+      class: "palette-item",
+      "data-testid": `insp-generated-meta-${id}`,
+      text: `metadata · ${id || "(no id)"}`
+    });
+    metaButton.addEventListener("click", async () => {
+      const metaHost = $("insp-generated-meta");
+      if (!metaHost) return;
+      clear(metaHost);
+      const meta = await callNative("openDesignImageMeta", id);
+      if (!meta || meta.ok === false) {
+        metaHost.append(msgNode("error", `image metadata failed: ${errorText(meta)}`));
+        return;
+      }
+      const info = meta.image && typeof meta.image === "object" ? meta.image : {};
+      metaHost.append(
+        kv("id", info.id ?? id),
+        kv("sha256", info.sha256 ?? ""),
+        kv("dimensions", info.width !== undefined && info.height !== undefined ? `${info.width}×${info.height}` : ""),
+        kv("bytes", info.bytes !== undefined ? formatBytes(info.bytes) : ""),
+        kv("sidecar", meta.sidecar ? "present" : "absent"),
+        jsonDetails("openDesignImageMeta() JSON", meta)
+      );
+    });
+    host.append(metaButton);
   }
 }
 

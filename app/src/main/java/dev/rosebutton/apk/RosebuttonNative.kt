@@ -57,9 +57,7 @@ class RosebuttonNative {
     fun measureDemo(): String = safe { BridgeRuntime.measureDemoJson() }
 
     @JavascriptInterface
-    fun syncHost(url: String?): String = safe {
-        if (url == null) errorJson("E_ARGUMENT", "url is null") else BridgeRuntime.syncHostJson(url)
-    }
+    fun syncHost(url: String?): String = safe { BridgeRuntime.syncHostJson(url) }
 
     @JavascriptInterface
     fun spatial(): String = safe { BridgeRuntime.spatialJson() }

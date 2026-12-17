@@ -405,8 +405,12 @@ details.raw > pre { margin-bottom: 10px; }
 
 <section id="section-spatial" class="card span-2" data-testid="section-spatial" aria-labelledby="heading-spatial">
   <h2 id="heading-spatial">Spatial</h2>
-  <p class="hint"><code>rb_spatial</code>-equivalent view of the live stream: pose/tilt, nav, sticks, d-pad, and 3&times;3 touch grid/zone from <code>RosebuttonNative.spatial()</code> / <code>state().spatial</code>.</p>
+  <p class="hint"><code>rb_spatial</code>-equivalent view of the live stream: pose/tilt, nav, sticks, d-pad, and 3&times;3 touch grid/zone from <code>RosebuttonNative.spatialWindow(ms)</code> / <code>spatial()</code> / <code>state().spatial</code>; the loopback route is <code>GET /spatial?window_ms=N</code>.</p>
   <div class="controls">
+    <div class="field tiny">
+      <label for="spatial-window">windowMs</label>
+      <input id="spatial-window" data-testid="spatial-window" type="number" min="1" max="10000" step="1" value="200">
+    </div>
     <label class="badge spatial-live-toggle" for="spatial-live"><input type="checkbox" id="spatial-live" data-testid="spatial-live" checked> live 10 Hz</label>
     <button type="button" id="spatial-probe" data-testid="spatial-probe">Probe spatial</button>
   </div>
@@ -415,7 +419,7 @@ details.raw > pre { margin-bottom: 10px; }
 
 <section id="section-profile" class="card span-2" data-testid="section-profile" aria-labelledby="heading-profile">
   <h2 id="heading-profile">Profile</h2>
-  <p class="hint">Active shortcut profile, button mappings, TOML reload and dry-run press resolution.</p>
+  <p class="hint">Active shortcut profile, button mappings, TOML reload and press resolution. &ldquo;Resolve press&rdquo; executes the resolved Android/bridge action (not a dry run).</p>
   <div id="profile-output" class="output-stack" data-testid="profile-output"></div>
   <h3>Button mappings</h3>
   <div id="mapping-output" class="output-stack" data-testid="mapping-output"></div>
@@ -432,7 +436,7 @@ details.raw > pre { margin-bottom: 10px; }
       <div id="load-profile-output" class="output-stack" data-testid="load-profile-output"></div>
     </div>
     <div class="form-block">
-      <h3>Dry-run press resolution</h3>
+      <h3>Press resolution (executes the resolved action)</h3>
       <div class="controls">
         <div class="field">
           <label for="press-control">Control</label>

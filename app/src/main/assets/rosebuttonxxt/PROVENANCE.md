@@ -4,6 +4,6 @@ This directory is a synced snapshot of the `rosebuttonxxt` package plus the Andr
 
 - Source commit: `fc23f241a31bc785a4651a58bb12a8692b62469d` (fc23f24)
 - Source commit date: 2026-12-16T17:47:53-03:00
-- Snapshot (Android-reachable whitelist): `icons/icon32.png`, `src/color/`, `src/font/`, `src/lib/pixel.js`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).
+- Snapshot (Android-reachable whitelist): `icons/icon32.png`, `src/color/`, `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).
 - Android page: `web/xxt-android.html` -> `index.html`, `web/xxt-android.js` -> `xxt-android.js` (repository-owned; uses the real ES modules under `./src/` with no `chrome.*` APIs).
 - Sample image: `tools/e2e/fixtures/quad.png` -> `sample.png` (892 bytes, sha256 `e0fc267db5f0d14660ebf99e2d0c9fb8d16456ce6834c6066da1010b8016ee1e`).
