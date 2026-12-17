@@ -22,6 +22,12 @@ set as omegaG (`[buttons]` = P1, `[profile_1]` = P2, `[profile_2]` = P3, and opt
 bridge force commands, or profile/pointer actions instead of PC key/macro/tmux actions.
 [SOURCE: CONTRACT.md:414-458; profiles/android.toml:1-20]
 
+`profiles/android.toml` is the single source of truth: `tools/sync-assets.mjs` copies it to
+`app/src/main/assets/profiles/android.toml` (and `--check` verifies the bundled copy), and
+`BridgeRuntime` prefers that asset when loading the profile. `DefaultProfile.kt` keeps an
+equivalent built-in fallback (identical mappings/sections; only the header comments differ).
+[MEASURED: worktree diff of `DefaultProfile.TOML` vs `profiles/android.toml`; sync-assets --check]
+
 Header settings in `profiles/android.toml`:
 
 | Key | Value in `profiles/android.toml` | Meaning |
@@ -379,8 +385,8 @@ CONTRACT.md:427-445; checker behavior MEASURED].
 | `android:key:<name>` | Maps a key name to a keycode; emits `input keyevent <keycode>`. Names and keycodes below. | CONTRACT.md:428-431 |
 | `android:keycode:<0..360>` | Numeric Android keycode in `0..360`; emits `input keyevent <code>`. | CONTRACT.md:431 |
 | `android:text:<literal>` | Literal non-empty text; emits `input text <escaped>`; spaces become `%s`. | CONTRACT.md:432 |
-| `android:tap:<x>,<y>` | Tap at integer coordinates `x,y` in `0..10000`; `input tap x y`. | CONTRACT.md:433; checker range |
-| `android:swipe:<x1>,<y1>,<x2>,<y2>,<ms>` | Swipe from `(x1,y1)` to `(x2,y2)` over `ms`; coordinates `0..10000`, `ms` `1..60000`; `input swipe x1 y1 x2 y2 ms`. | CONTRACT.md:433; checker range |
+| `android:tap:<x>,<y>` | Tap at integer coordinates `x,y` in `0..100000`; `input tap x y`. | CONTRACT.md:433; checker range unified with host/Kotlin `0..100000` |
+| `android:swipe:<x1>,<y1>,<x2>,<y2>,<ms>` | Swipe from `(x1,y1)` to `(x2,y2)` over `ms`; coordinates `0..100000`, `ms` `1..60000`; `input swipe x1 y1 x2 y2 ms`. | CONTRACT.md:433; checker range unified with host/Kotlin `0..100000` |
 | `android:am:start -n <pkg>/<activity>` | Start an explicit activity; tokens must match `^[A-Za-z0-9_.$-]+$`; note `$` is in the allowlist, so the executor must shell-quote tokens (`--resolve` does). | CONTRACT.md:434-435; checker MEASURED |
 | `android:am:broadcast <action>` | Broadcast an action; action token must match `^[A-Za-z0-9_.$-]+$`. | CONTRACT.md:434-435 |
 
@@ -425,10 +431,21 @@ audio path <headphones|speaker>
 audio speaker-volume <0..255>
 audio headphone-volume <0..127>
 audio preamp <gain 0..7>
+mic toggle
+mic mute
+mic unmute
 stop-all
 ```
 
-[SOURCE: CONTRACT.md:223-240,436]
+[SOURCE: CONTRACT.md:223-240,436; `mic` added by the integration slice: strict grammar in host
+`tools/dualsense-bridge/src/commands.mjs` and Android `CommandParser`]
+
+- `mic toggle|mute|unmute` toggles/sets the output mic mute state: `power_save_control` bit4
+  (`0x10` mic mute), `mic_volume` (`0` when muted, `64` when unmuted), valid-flag
+  `valid_flag1` bit1 (`0x02` power-save enable) and `valid_flag0` bit6 (`0x40` mic-volume
+  enable). The command interpretation has `kind: "mic"` with `muted` state (and `mic_volume`)
+  in `detail`; the force view exposes `mic: {muted, mic_volume, power_save_control}`.
+  [MEASURED: JS/Kotlin tests for `mic` commands]
 
 - Bridge command semantics: `rumble` drives `motor_left`/`motor_right` (strong/weak);
   `trigger` applies DualSense adaptive-trigger effect blocks; `lightbar` sets RGB;
@@ -447,6 +464,8 @@ stop-all
   `bridge:trigger l2 vibration 1023 6 80`, `bridge:trigger l2 weapon 0 9 6`,
   `bridge:lightbar 0 120 255`, `bridge:audio path speaker`, `bridge:stop-all`,
   `bridge:audio path headphones`, `bridge:lightbar 150 70 240`, `rumble:0,96,60`.
+  The profile action `mic:toggle` resolves to `bridge_command: "mic toggle"` (not the
+  ungrammatical `"mic:toggle"`) in both the host JS resolver and Kotlin `ActionResolver`.
 
 ### 6.3 Profiles, launchers, text, pointer, and misc actions
 
@@ -461,7 +480,7 @@ stop-all
 | `repeat:<android action>` | Repeating Android action: two-frame confirmation, first repeat at 300 ms from press, then every 100 ms while held; `_long` is ignored. Checker requires the inner action to be `android:*` (e.g. `repeat:android:key:up`) and forbids `repeat:` as a `_long` action. | CONTRACT.md:442,446-448; `src/mapper.rs:173-174,172-221` |
 | `seq:<action> <action> ...` | Sequence of 2+ whitespace-separated actions; each element is one whitespace-free action token (e.g. `seq:android:key:up android:key:down`); nested `seq:` is rejected. Actions whose syntax contains spaces (e.g. `android:am:start -n ...`, `bridge:` with arguments) cannot appear as `seq:` elements under the strict whitespace-token grammar. | CONTRACT.md:443; checker behavior MEASURED |
 | `macro:<steps>` | Steps: `+<key>` (down), `-<key>` (up), `~<ms 0..5000>` (wait), `"<text>"` (text, only `\"` and `\\` escapes). Checker `<key>` is one of the Android key names in the table above (`enter`, `tab`, `del`, `back`, …). | CONTRACT.md:444; `docs/MAPPING.md:310-331`; `OmegaMapper.md` §5 |
-| `mic:toggle` | Toggle bridge audio input mute. | CONTRACT.md:445 |
+| `mic:toggle` | Toggle bridge audio input mute; resolves to `bridge_command: "mic toggle"` (strict bridge grammar) in JS and Kotlin. | CONTRACT.md:445; checker/JS/Kotlin MEASURED |
 
 ### 6.4 Forbidden / unsupported omegaG actions
 

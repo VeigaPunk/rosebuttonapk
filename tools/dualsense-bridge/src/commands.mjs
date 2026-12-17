@@ -243,6 +243,16 @@ export function parseCommand(line) {
 		return { ok: true, command: { name: "stop-all", args: {} } };
 	}
 
+	if (keyword === "mic") {
+		const arity = checkArity(tokens, 2, 2, "mic <toggle|mute|unmute>");
+		if (arity) return arity;
+		const action = tokens[1];
+		if (action !== "toggle" && action !== "mute" && action !== "unmute") {
+			return fail("E_ARGUMENT", `mic action must be toggle, mute or unmute, got "${action}"`);
+		}
+		return { ok: true, command: { name: "mic", args: { action } } };
+	}
+
 	return fail("E_UNKNOWN", `unknown command "${keyword}"`);
 }
 
@@ -288,6 +298,8 @@ export function formatCommand(command) {
 			return `audio ${args.target} ${args.value}`;
 		case "stop-all":
 			return "stop-all";
+		case "mic":
+			return `mic ${args.action}`;
 		default:
 			return name;
 	}

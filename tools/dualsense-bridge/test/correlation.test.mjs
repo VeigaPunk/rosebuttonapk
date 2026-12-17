@@ -7,11 +7,15 @@ import {
 	audioEnvelopes,
 	buildCorrelationReport,
 	correlationAtLag,
+	DRIVE_CONVENTION_NOTE,
+	driveWindowAverage,
 	lagScan,
 	measureCorrelate,
 	motionEnvelopes,
 	pearson,
+	simulateAudio,
 	simulateCorrelation,
+	simulateMotionSamples,
 	stereoBalance,
 } from "../src/correlate.mjs";
 import { AftError, aftExtract, aftStatus, decodeAudioFile, parseWavRiff, WavError } from "../src/aft.mjs";
@@ -81,6 +85,57 @@ test("simulate correlation: driven axes high r, undriven low r, deterministic", 
 	assert.ok(report.notes.length > 0);
 	const again = simulateCorrelation(rumble);
 	assert.deepEqual(again, report);
+});
+
+test("drive envelope is time-weighted, handles short pulses/zero motors and clips post tail", () => {
+	const short = { left: 200, right: 120, cycles: 10, on_ms: 5, off_ms: 15 };
+	const level = (200 + 120) / 510;
+	// [0,50] covers ON intervals [0,5], [20,25], [40,45] = 15 ms of 50 ms.
+	assert.ok(Math.abs(driveWindowAverage(short, 0, 50) - (15 / 50) * level) < 1e-12);
+	assert.ok(Math.abs(driveWindowAverage(short, 0, 5) - level) < 1e-12);
+	assert.equal(driveWindowAverage(short, 5, 20), 0);
+	assert.equal(driveWindowAverage({ left: 0, right: 0, cycles: 2, on_ms: 300, off_ms: 300 }, 0, 50), 0);
+	const zeroRumble = { left: 0, right: 0, cycles: 2, on_ms: 200, off_ms: 200 };
+	const zeroReport = buildCorrelationReport({
+		source: "simulate",
+		rumble: zeroRumble,
+		motionSamples: simulateMotionSamples(zeroRumble),
+	});
+	assert.equal(zeroReport.motion.components.gyro_magnitude_dps.r, 0);
+	assert.ok(zeroReport.notes.includes(DRIVE_CONVENTION_NOTE));
+
+	const rumble = { left: 200, right: 120, cycles: 2, on_ms: 200, off_ms: 200 };
+	const samples = simulateMotionSamples(rumble);
+	const base = buildCorrelationReport({ source: "simulate", rumble, motionSamples: samples });
+	// Samples beyond schedule end (post-roll) must not leak into the final analysis windows.
+	const tail = [];
+	for (let i = 0; i < 60; i++) {
+		tail.push({
+			t_ms: 800 + i * 4,
+			sensorTicks: 0x100000 + Math.round((800 + i * 4) * 3000),
+			gyroDps: [99, 99, 99],
+			accelG: [5, 5, 5],
+		});
+	}
+	const tailed = buildCorrelationReport({
+		source: "simulate",
+		rumble,
+		motionSamples: samples.concat(tail),
+	});
+	assert.deepEqual(tailed.motion.components, base.motion.components);
+	// Extra audio frames beyond the schedule also do not leak into the final audio windows.
+	const audio = simulateAudio(rumble);
+	const extra = 4800;
+	const left2 = new Float32Array(audio.frames + extra);
+	const right2 = new Float32Array(audio.frames + extra);
+	left2.set(audio.left);
+	right2.set(audio.right);
+	left2.fill(5, audio.frames);
+	right2.fill(-5, audio.frames);
+	const audio2 = { ...audio, left: left2, right: right2, frames: left2.length };
+	const baseAudio = buildCorrelationReport({ source: "simulate", rumble, motionSamples: samples, audio });
+	const tailAudio = buildCorrelationReport({ source: "simulate", rumble, motionSamples: samples, audio: audio2 });
+	assert.deepEqual(tailAudio.audio.components, baseAudio.audio.components);
 });
 
 test("strict WAV/RIFF parser supports PCM16/24/32, F32, mono, WAVE_FORMAT_EXTENSIBLE", () => {

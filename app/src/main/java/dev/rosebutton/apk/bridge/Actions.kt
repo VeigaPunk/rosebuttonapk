@@ -217,7 +217,8 @@ object ActionResolver {
         if (raw == "mic:toggle") {
             return ResolvedAction(
                 raw = raw, type = "bridge", kind = "mic-toggle",
-                bridgeCommand = "mic:toggle",
+                fields = linkedMapOf("command" to "mic toggle"),
+                bridgeCommand = "mic toggle",
             )
         }
         if (raw in KEYCODES) {

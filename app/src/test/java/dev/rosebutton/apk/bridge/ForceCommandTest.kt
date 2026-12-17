@@ -205,8 +205,76 @@ class ForceCommandTest {
         assertEquals(true, state.toggleMicMute())
         assertEquals(0x10, state.common[9].toInt() and 0x10)
         assertEquals(0x02, state.common[1].toInt() and 0x02)
+        assertEquals(0, state.common[6].toInt())
+        assertEquals(0x40, state.common[0].toInt() and 0x40)
         assertEquals(false, state.toggleMicMute())
         assertEquals(0, state.common[9].toInt() and 0x10)
+        assertEquals(64, state.common[6].toInt())
+    }
+
+    @Test
+    fun micCommandGrammarFlagsWireAndRejections() {
+        val state = OutputState()
+        val mute = ForceController.execute(state, "mic toggle", 10)
+        assertEquals(true, mute["ok"])
+        assertEquals("mic", (mute["interpretation"] as Map<*, *>)["kind"])
+        val command = mute["command"] as Map<*, *>
+        assertEquals("mic", command["name"])
+        assertEquals("toggle", (command["args"] as Map<*, *>)["action"])
+        val detail = (mute["interpretation"] as Map<*, *>)["detail"] as Map<*, *>
+        assertEquals(true, detail["muted"])
+        assertEquals(0, detail["mic_volume"])
+        val flags = mute["valid_flags"] as Map<*, *>
+        assertEquals(0x40, (flags["flag0"] as Int) and 0x40)
+        assertEquals(0x02, (flags["flag1"] as Int) and 0x02)
+        val usb = Hex.parse(mute["wire_hex"] as String)!!
+        assertEquals(48, usb.size)
+        assertEquals(0x02, usb[0].toInt() and 0xff)
+        assertEquals(0x40, usb[1].toInt() and 0x40) // valid_flag0 mic-volume enable
+        assertEquals(0x02, usb[2].toInt() and 0x02) // valid_flag1 power-save enable
+        assertEquals(0, usb[7].toInt() and 0xff) // common[6] mic_volume
+        assertEquals(0x10, usb[10].toInt() and 0x10) // common[9] power_save_control bit4
+        val bt = Hex.parse(mute["wire_bt_hex"] as String)!!
+        assertEquals(78, bt.size)
+        assertEquals(0x31, bt[0].toInt() and 0xff)
+        assertEquals(0x10, bt[12].toInt() and 0x10) // common[9] at bt offset 3+9
+        assertTrue(Crc32.checkBtInputCrc(0x31, bt.copyOfRange(1, 78), Crc32.SEED_OUTPUT)!!.ok)
+        val view = state.toView()
+        val micView = view["mic"] as Map<*, *>
+        assertEquals(true, micView["muted"])
+        assertEquals(0, micView["mic_volume"])
+        assertEquals(0x10, micView["power_save_control"])
+
+        val unmute = ForceController.execute(state, "mic toggle", 20)
+        assertEquals(false, ((unmute["interpretation"] as Map<*, *>)["detail"] as Map<*, *>)["muted"])
+        assertEquals(64, state.common[6].toInt() and 0xff)
+        assertEquals(0, state.common[9].toInt() and 0x10)
+        assertEquals(0x40, state.common[0].toInt() and 0x40)
+        assertEquals(0x02, state.common[1].toInt() and 0x02)
+        assertEquals(64, (state.toView()["mic"] as Map<*, *>)["mic_volume"])
+
+        // explicit mute/unmute are idempotent
+        val explicitMute = ForceController.execute(state, "mic mute", 30)
+        assertEquals(true, ((explicitMute["interpretation"] as Map<*, *>)["detail"] as Map<*, *>)["muted"])
+        val again = ForceController.execute(state, "mic mute", 31)
+        assertEquals(true, ((again["interpretation"] as Map<*, *>)["detail"] as Map<*, *>)["muted"])
+        val explicitUnmute = ForceController.execute(state, "mic unmute", 32)
+        assertEquals(false, ((explicitUnmute["interpretation"] as Map<*, *>)["detail"] as Map<*, *>)["muted"])
+        assertEquals(64, state.common[6].toInt() and 0xff)
+
+        // invalid mic forms rejected with structured errors
+        val missing = ForceController.execute(state, "mic", 40)
+        assertEquals(false, missing["ok"])
+        assertEquals("E_SYNTAX", missing["code"])
+        val badAction = ForceController.execute(state, "mic hold", 41)
+        assertEquals(false, badAction["ok"])
+        assertEquals("E_ARGUMENT", badAction["code"])
+        val extra = ForceController.execute(state, "mic toggle extra", 42)
+        assertEquals(false, extra["ok"])
+        assertEquals("E_SYNTAX", extra["code"])
+        val legacy = ForceController.execute(state, "mic:toggle", 43)
+        assertEquals(false, legacy["ok"])
+        assertEquals("E_UNKNOWN", legacy["code"])
     }
 
     @Test

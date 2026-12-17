@@ -300,12 +300,35 @@ class OutputState {
         andFlag2(0x04)
     }
 
-    /** Toggle the output power-save mic-mute bit (bit4) and return the new muted state. */
-    fun toggleMicMute(): Boolean {
-        val muted = ((common[9].toInt() ushr 4) and 1) == 0
+    fun micMuted(): Boolean = ((common[9].toInt() ushr 4) and 1) == 1
+
+    fun micVolume(): Int = common[6].toInt() and 0xff
+
+    /**
+     * Apply `mic toggle|mute|unmute`: power_save_control bit4 = mic mute, mic_volume 0/64,
+     * valid_flag1 bit1 (power save enable) and valid_flag0 bit6 (mic volume enable).
+     * Returns the resulting muted state.
+     */
+    fun applyMic(action: String): Boolean {
+        val muted = when (action) {
+            "mute" -> true
+            "unmute" -> false
+            else -> !micMuted()
+        }
         common[9] = ((common[9].toInt() and 0x10.inv()) or (if (muted) 0x10 else 0)).toByte()
+        common[6] = (if (muted) 0 else 64).toByte()
         orFlag1(0x02)
+        orFlag0(0x40)
         return muted
+    }
+
+    /**
+     * Toggle the mic mute via the strict `mic toggle` command path so frames, history,
+     * lastCommand and the `kind: "mic"` interpretation match bridge commands.
+     */
+    fun toggleMicMute(): Boolean {
+        ForceController.execute(this, "mic toggle", System.currentTimeMillis())
+        return micMuted()
     }
 
     fun recordCommand(line: String, wireHex: String, nowMs: Long, result: LinkedHashMap<String, Any?>) {
@@ -329,6 +352,11 @@ class OutputState {
             "headphone_volume" to (common[4].toInt() and 0x7f),
             "preamp_gain" to (common[37].toInt() and 0x07),
         )
+        val mic = Json.obj(
+            "muted" to micMuted(),
+            "mic_volume" to micVolume(),
+            "power_save_control" to (common[9].toInt() and 0xff),
+        )
         val playerLeds = Json.obj(
             "mask" to (common[43].toInt() and 0x1f),
             "instant" to (((common[43].toInt() ushr 5) and 1) == 1),
@@ -348,6 +376,7 @@ class OutputState {
             "player_leds" to playerLeds,
             "haptic_power_level" to (common[36].toInt() and 0x07),
             "audio" to audio,
+            "mic" to mic,
             "frame_usb" to Hex.encode(frameUsb()),
             "frame_bt" to Hex.encode(frameBt(lastBuiltSeq)),
             "last_command" to lastCommand,

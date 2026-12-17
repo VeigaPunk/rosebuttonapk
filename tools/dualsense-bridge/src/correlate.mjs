@@ -1,9 +1,24 @@
 // Correlation measurement: rumble schedule, motion/audio envelopes, Pearson r + lag scan,
 // deterministic synthetic simulation, and rosebutton.correlation.v1 report.
 // Normative source: CONTRACT.md §2 "Correlation report (rosebutton.correlation.v1)".
-import { decodeInputWire, loadCalibrationFile, DEFAULT_CALIBRATION_PATH, readFixtureWires } from "./reports.mjs";
+import {
+	decodeInputWire,
+	loadCalibrationFile,
+	parseCalibration,
+	DEFAULT_CALIBRATION_PATH,
+	readFixtureWires,
+} from "./reports.mjs";
 import { sampleFromInput, windowStats, pitchRollDeg } from "./physics.mjs";
 import { extractAndDecodeAudio } from "./aft.mjs";
+import { discoverSonyDevices, readFeature05, verifySonyDevicePath } from "./hid.mjs";
+import {
+	DEFAULT_POST_MS,
+	DEFAULT_PRE_MS,
+	LiveCaptureError,
+	createHidrawIo,
+	resolveLiveDevice,
+	runLiveCapture,
+} from "./live.mjs";
 import * as fs from "node:fs";
 
 export const CORRELATION_SCHEMA = "rosebutton.correlation.v1";
@@ -22,16 +37,42 @@ export const MOTION_AXES = Object.freeze([
 ]);
 
 export const AUDIO_AXES = Object.freeze(["left_rms", "right_rms", "mid_rms", "side_rms"]);
+export const DRIVE_CONVENTION_NOTE =
+	"drive envelope: time-weighted average of normalized motor level (left+right)/510 over each window";
 
 export function scheduleTotalMs(rumble) {
 	return rumble.cycles * (rumble.on_ms + rumble.off_ms);
 }
 
 export function driveAt(rumble, tMs) {
+	if ((rumble.left ?? 0) + (rumble.right ?? 0) === 0) return 0;
 	const period = rumble.on_ms + rumble.off_ms;
 	if (period <= 0) return 0;
 	const phase = ((tMs % period) + period) % period;
 	return phase < rumble.on_ms ? 1 : 0;
+}
+
+/** Time-weighted average of the schedule drive over [t0Ms, t1Ms] clipped to the schedule. */
+export function driveWindowAverage(rumble, t0Ms, t1Ms) {
+	const totalMs = scheduleTotalMs(rumble);
+	const a = Math.max(0, t0Ms);
+	const b = Math.min(totalMs, t1Ms);
+	if (!(b > a)) return 0;
+	const level = ((rumble.left ?? 0) + (rumble.right ?? 0)) / 510;
+	if (level === 0) return 0;
+	const period = rumble.on_ms + rumble.off_ms;
+	if (period <= 0) return 0;
+	let onMs = 0;
+	const first = Math.max(0, Math.floor(a / period));
+	const last = Math.min(rumble.cycles - 1, Math.floor((b - 1e-9) / period));
+	for (let c = first; c <= last; c++) {
+		const start = c * period;
+		const end = start + rumble.on_ms;
+		const lo = Math.max(a, start);
+		const hi = Math.min(b, end);
+		if (hi > lo) onMs += hi - lo;
+	}
+	return (onMs / (b - a)) * level;
 }
 
 export function pearson(a, b) {
@@ -139,7 +180,7 @@ function makeTimes(k, hopMs) {
 }
 
 /** Compute motion metric envelopes over 50 ms windows at 20 ms hop. */
-export function motionEnvelopes(samples, times, { windowMs = DEFAULT_WINDOW_MS, hopMs = DEFAULT_HOP_MS } = {}) {
+export function motionEnvelopes(samples, times, { windowMs = DEFAULT_WINDOW_MS, hopMs = DEFAULT_HOP_MS, endMs = Infinity } = {}) {
 	const k = times.length;
 	const components = {};
 	for (const axis of MOTION_AXES) components[axis] = new Float64Array(k);
@@ -149,7 +190,8 @@ export function motionEnvelopes(samples, times, { windowMs = DEFAULT_WINDOW_MS, 
 	let startIdx = 0;
 	for (let i = 0; i < k; i++) {
 		const t0 = i * hopMs;
-		const t1 = t0 + windowMs;
+		const t1 = Math.min(t0 + windowMs, endMs);
+		if (t1 <= t0) continue;
 		while (startIdx < sorted.length && sorted[startIdx].t_ms < t0) startIdx++;
 		const windowSamples = [];
 		for (let j = startIdx; j < sorted.length && sorted[j].t_ms < t1; j++) windowSamples.push(sorted[j]);
@@ -166,7 +208,7 @@ export function motionEnvelopes(samples, times, { windowMs = DEFAULT_WINDOW_MS, 
 }
 
 /** Compute stereo RMS envelopes (50 ms windows at 20 ms hop) for left/right/mid/side. */
-export function audioEnvelopes(audio, times, { windowMs = DEFAULT_WINDOW_MS, hopMs = DEFAULT_HOP_MS } = {}) {
+export function audioEnvelopes(audio, times, { windowMs = DEFAULT_WINDOW_MS, hopMs = DEFAULT_HOP_MS, endMs = Infinity } = {}) {
 	const k = times.length;
 	const components = {};
 	for (const axis of AUDIO_AXES) components[axis] = new Float64Array(k);
@@ -175,7 +217,11 @@ export function audioEnvelopes(audio, times, { windowMs = DEFAULT_WINDOW_MS, hop
 	const hopFrames = (hopMs / 1000) * sampleRate;
 	for (let i = 0; i < k; i++) {
 		const start = Math.round(i * hopFrames);
-		const end = Math.min(frames, start + winFrames);
+		const windowEndMs = Math.min(i * hopMs + windowMs, endMs);
+		const endBySchedule = Number.isFinite(endMs)
+			? Math.round((windowEndMs / 1000) * sampleRate)
+			: Number.POSITIVE_INFINITY;
+		const end = Math.max(start, Math.min(frames, start + winFrames, endBySchedule));
 		const count = end - start;
 		if (count <= 0) continue;
 		let sumL = 0;
@@ -228,11 +274,13 @@ export function buildCorrelationReport({
 	const k = Math.max(1, Math.floor(totalMs / hopMs));
 	const times = makeTimes(k, hopMs);
 	const drive = new Float64Array(k);
-	const lastCenter = Math.max(0, totalMs - 1e-6);
-	for (let i = 0; i < k; i++) drive[i] = driveAt(rumble, Math.min(i * hopMs + windowMs / 2, lastCenter));
+	for (let i = 0; i < k; i++) {
+		const t0 = i * hopMs;
+		drive[i] = driveWindowAverage(rumble, t0, Math.min(t0 + windowMs, totalMs));
+	}
 
 	const motionSampleCount = motionSamples ? motionSamples.length : 0;
-	const motionEnv = motionEnvelopes(motionSamples ?? [], times, { windowMs, hopMs });
+	const motionEnv = motionEnvelopes(motionSamples ?? [], times, { windowMs, hopMs, endMs: totalMs });
 	const motionComponents = {};
 	for (const axis of MOTION_AXES) {
 		motionComponents[axis] = componentResult(drive, motionEnv[axis], times, hopMs);
@@ -245,7 +293,7 @@ export function buildCorrelationReport({
 	let audioEnv = null;
 	let audioSection;
 	if (audio) {
-		audioEnv = audioEnvelopes(audio, times, { windowMs, hopMs });
+		audioEnv = audioEnvelopes(audio, times, { windowMs, hopMs, endMs: totalMs });
 		for (const axis of AUDIO_AXES) {
 			audioComponents[axis] = componentResult(drive, audioEnv[axis], times, hopMs);
 		}
@@ -301,7 +349,7 @@ export function buildCorrelationReport({
 		},
 		audio: audioSection,
 		derived_axes: derivedAxes,
-		notes: [...notes],
+		notes: [...notes, DRIVE_CONVENTION_NOTE],
 	};
 }
 
@@ -428,9 +476,29 @@ function decodeReportsToSamples(reportsPath, calibration) {
 	return { samples, reports: wires.length, simple };
 }
 
+function loadDefaultCalibration() {
+	try {
+		if (fs.existsSync(DEFAULT_CALIBRATION_PATH)) return loadCalibrationFile(DEFAULT_CALIBRATION_PATH);
+	} catch {
+		// no default calibration available
+	}
+	return null;
+}
+
+function asLiveError(error, fallbackCode = "E_DEVICE_IO") {
+	if (error instanceof LiveCaptureError) return error;
+	return new LiveCaptureError(fallbackCode, error?.message ?? String(error));
+}
+
 /**
- * Run a correlation measurement from reports file, audio file, or deterministic simulation.
- * Options: {left, right, cycles, on_ms, off_ms, audio, reports, simulate, calibration, tmpRoot, aftBin}
+ * Run a correlation measurement from live hardware, reports file, audio file, or deterministic simulation.
+ * Options: {left, right, cycles, on_ms, off_ms, device, pre_ms, post_ms, audio, reports, simulate,
+ *           calibration, tmpRoot, aftBin, liveDeps}
+ * Live mode (default when neither --simulate nor --reports is given) discovers a Sony DualSense
+ * 054c:0ce6/0df2 hidraw node, reads feature 0x05 calibration (falling back to --calibration or the
+ * default fixture), sends the rumble schedule while polling input reports at 4 ms, and correlates
+ * the decoded motion samples. liveDeps injects discoverDevices/verifyDevice/readFeature/openIo/read/
+ * write/wait/clock/pollMs for tests without hardware.
  */
 export function measureCorrelate(options = {}) {
 	const left = parsePositiveInt(options.left ?? 200, "left", { min: 0, max: 255 });
@@ -438,19 +506,13 @@ export function measureCorrelate(options = {}) {
 	const cycles = parsePositiveInt(options.cycles ?? 2, "cycles", { min: 1, max: 100 });
 	const on_ms = parsePositiveInt(options.on_ms ?? 300, "on-ms", { min: 1, max: 60000 });
 	const off_ms = parsePositiveInt(options.off_ms ?? 300, "off-ms", { min: 0, max: 60000 });
+	const pre_ms = parsePositiveInt(options.pre_ms ?? options.preMs ?? DEFAULT_PRE_MS, "pre-ms", { min: 0, max: 600000 });
+	const post_ms = parsePositiveInt(options.post_ms ?? options.postMs ?? DEFAULT_POST_MS, "post-ms", { min: 0, max: 600000 });
 	const rumble = { left, right, cycles, on_ms, off_ms };
 	const notes = [];
 	const hopMs = DEFAULT_HOP_MS;
 	const windowMs = DEFAULT_WINDOW_MS;
-
-	let calibration = options.calibration ?? null;
-	if (calibration === null) {
-		try {
-			if (fs.existsSync(DEFAULT_CALIBRATION_PATH)) calibration = loadCalibrationFile(DEFAULT_CALIBRATION_PATH);
-		} catch {
-			calibration = null;
-		}
-	}
+	const providedCalibration = options.calibration ?? null;
 
 	if (options.simulate) {
 		if (options.audio) {
@@ -471,20 +533,107 @@ export function measureCorrelate(options = {}) {
 
 	let motionSamples = [];
 	let source = "live";
+	let liveCaptured = false;
 	if (options.reports) {
 		source = "fixture";
+		const calibration = providedCalibration ?? loadDefaultCalibration();
 		const decoded = decodeReportsToSamples(options.reports, calibration);
 		motionSamples = decoded.samples;
 		notes.push(`motion from fixture ${options.reports}: ${decoded.reports} reports, ${motionSamples.length} IMU samples`);
 		if (decoded.simple > 0) notes.push(`${decoded.simple} Bluetooth simple report(s) skipped (no IMU)`);
 	} else {
-		notes.push("no live DualSense device read in host measure; supply --reports or --simulate");
+		const deviceOption = options.device === undefined || options.device === null ? "auto" : options.device;
+		const liveDisabled = deviceOption === false || deviceOption === "off" || deviceOption === "none";
+		const deps = options.liveDeps ?? {};
+		let device = null;
+		if (!liveDisabled) {
+			device = resolveLiveDevice(deviceOption, {
+				discoverDevices: deps.discoverDevices ?? discoverSonyDevices,
+				verifyDevice: deps.verifyDevice ?? verifySonyDevicePath,
+			});
+		} else {
+			notes.push("live capture disabled by device option");
+		}
+
+		if (device) {
+			let calibration;
+			const readFeature = deps.readFeature ?? readFeature05;
+			try {
+				const feature = readFeature(device.path);
+				calibration =
+					feature &&
+					typeof feature === "object" &&
+					!(feature instanceof Uint8Array) &&
+					!Buffer.isBuffer(feature) &&
+					"gyroSpeedPlus" in feature
+						? feature
+						: parseCalibration(feature);
+				notes.push(`calibration from device feature 0x05 (${device.path})`);
+			} catch (error) {
+				const reason = error?.message ?? String(error);
+				if (providedCalibration) {
+					calibration = providedCalibration;
+					notes.push(`feature 0x05 read failed (${reason}); fallback to --calibration`);
+				} else {
+					calibration = loadDefaultCalibration();
+					notes.push(
+						`feature 0x05 read failed (${reason}); fallback to ${calibration ? "default fixture calibration" : "raw uncalibrated scaling"}`,
+					);
+				}
+			}
+
+			let io = null;
+			const hasCallbackIo = typeof deps.read === "function" && typeof deps.write === "function";
+			try {
+				if (typeof deps.openIo === "function") io = deps.openIo(device);
+				else if (!hasCallbackIo) io = createHidrawIo(device.path);
+				const captured = runLiveCapture({
+					rumble,
+					preMs: pre_ms,
+					postMs: post_ms,
+					calibration,
+					productId: device.productId ?? 0x0ce6,
+					read: deps.read ?? ((atMs) => io.read(atMs)),
+					write: deps.write ?? ((frame, event) => io.write(frame, event)),
+					wait: deps.wait,
+					clock: deps.clock,
+					pollMs: deps.pollMs,
+				});
+				motionSamples = captured.samples;
+				liveCaptured = true;
+				notes.push(
+					`live capture from ${device.path} (${device.transport ?? "unknown"} ${device.model ?? "dualsense"}): ` +
+						`${captured.reports} reports, ${motionSamples.length} IMU samples over ${captured.timeline_ms} ms ` +
+						`(pre=${pre_ms} schedule=${captured.schedule_ms} post=${post_ms}, poll=${captured.poll_ms} ms)`,
+				);
+				if (captured.simple_reports > 0) notes.push(`${captured.simple_reports} Bluetooth simple report(s) skipped (no IMU)`);
+				if (captured.audio_variant_reports > 0) {
+					notes.push(`${captured.audio_variant_reports} Bluetooth audio-variant report(s) skipped (no IMU)`);
+				}
+				if (captured.decode_errors.length > 0) {
+					notes.push(`${captured.decode_errors.length} malformed input report(s) skipped`);
+				}
+			} catch (error) {
+				throw asLiveError(error, "E_DEVICE_CAPTURE");
+			} finally {
+				try {
+					io?.close?.();
+				} catch {
+					// ignore close errors during teardown
+				}
+			}
+		} else if (!liveDisabled) {
+			notes.push("no Sony DualSense hidraw device (054c:0ce6/0df2) found for auto discovery; live capture not performed");
+		}
+		if (!liveCaptured && !device) {
+			notes.push("no live input reports captured; supply --reports or --simulate for motion data");
+		}
 	}
 
 	let audio = null;
 	let audioMeta = { via: "none", media: null };
 	if (options.audio) {
-		if (source === "live") source = "fixture";
+		if (!liveCaptured && source === "live") source = "fixture";
 		const decoded = extractAndDecodeAudio(options.audio, { tmpRoot: options.tmpRoot, aftBin: options.aftBin });
 		audio = decoded;
 		audioMeta = { via: "aft", media: options.audio };

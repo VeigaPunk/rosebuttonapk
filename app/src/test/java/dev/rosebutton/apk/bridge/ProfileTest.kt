@@ -325,7 +325,35 @@ class ProfileTest {
         val mic = resolve("mic:toggle")!!
         assertEquals("bridge", mic.type)
         assertEquals("mic-toggle", mic.kind)
-        assertEquals("mic:toggle", mic.bridgeCommand)
+        assertEquals("mic toggle", mic.bridgeCommand)
+        val micBridge = resolve("bridge:mic toggle")!!
+        assertEquals("bridge", micBridge.type)
+        assertEquals("command", micBridge.kind)
+        assertEquals("mic toggle", micBridge.bridgeCommand)
+
+        // Pressing a profile mic:toggle mapping executes the strict `mic toggle` command path.
+        val micEngine = ProfileEngine()
+        val micToml = """
+            [buttons]
+            mute = "mic:toggle"
+        """.trimIndent()
+        assertEquals(true, micEngine.loadProfileJson(micToml, 0)["ok"])
+        val micPress = micEngine.press("mute", "press", 0, 10)
+        assertEquals("mic toggle", micPress["bridge_command"])
+        assertEquals(true, micPress["mic_muted"])
+        assertEquals(0, micEngine.output.micVolume())
+        assertEquals(0x10, micEngine.output.common[9].toInt() and 0x10)
+        assertEquals(0x40, micEngine.output.flag0() and 0x40)
+        assertEquals(0x02, micEngine.output.flag1() and 0x02)
+        assertEquals("mic", ((micEngine.output.lastCommand!!["interpretation"] as Map<*, *>)["kind"]))
+        assertEquals("mic toggle", (micEngine.output.history.last() as Map<*, *>)["command"])
+        val micRelease = micEngine.press("mute", "release", 0, 20)
+        // short press with no _long fires on press; release is harmless
+        assertNull(micRelease["action"])
+        val micSecond = micEngine.press("mute", "press", 0, 30)
+        assertEquals(false, micSecond["mic_muted"])
+        assertEquals(64, micEngine.output.micVolume())
+        micEngine.press("mute", "release", 0, 40)
 
         val bare = resolve("enter")!!
         assertEquals("android", bare.type)

@@ -274,18 +274,20 @@ export function interpretCommon(common) {
 			detail: { speaker_volume: common[COMMON_OFFSET.speaker_volume] },
 		});
 	}
-	if (f0 & FLAG0.MIC_VOLUME) {
-		records.push({
-			kind: "audio",
-			summary: `mic volume ${common[COMMON_OFFSET.mic_volume]}`,
-			detail: { mic_volume: common[COMMON_OFFSET.mic_volume] },
-		});
-	}
 	if (f1 & FLAG1.AUDIO_CONTROL2) {
 		records.push({
 			kind: "audio",
 			summary: `audio preamp gain ${common[COMMON_OFFSET.audio_control2] & 0x07}`,
 			detail: { preamp_gain: common[COMMON_OFFSET.audio_control2] & 0x07 },
+		});
+	}
+	if (f1 & FLAG1.POWER_SAVE || f0 & FLAG0.MIC_VOLUME) {
+		const muted = Boolean(common[COMMON_OFFSET.power_save_control] & 0x10);
+		const micVolume = common[COMMON_OFFSET.mic_volume];
+		records.push({
+			kind: "mic",
+			summary: `mic ${muted ? "muted" : "unmuted"} (mic_volume=${micVolume})`,
+			detail: { muted, mic_volume: micVolume, power_save_control: common[COMMON_OFFSET.power_save_control] },
 		});
 	}
 	return records;
@@ -481,6 +483,15 @@ export class ForceState {
 					summary: "stop all: motors off, triggers off",
 					detail: { motors: { left: 0, right: 0 }, triggers: { l2: "off", r2: "off" } },
 				};
+			case "mic": {
+				const muted = Boolean(this.common[COMMON_OFFSET.power_save_control] & 0x10);
+				const micVolume = this.common[COMMON_OFFSET.mic_volume];
+				return {
+					kind: "mic",
+					summary: `mic ${muted ? "muted" : "unmuted"} (mic_volume=${micVolume})`,
+					detail: { action: args.action, muted, mic_volume: micVolume },
+				};
+			}
 			default:
 				return { kind: "unknown", summary: name, detail: {} };
 		}
@@ -553,6 +564,15 @@ export class ForceState {
 				this.flag0 &= ~(FLAG0.RUMBLE_V1 | FLAG0.RUMBLE_V2_SELECT | FLAG0.R2_TRIGGER | FLAG0.L2_TRIGGER);
 				this.flag2 &= ~FLAG2.RUMBLE_V2;
 				return;
+			case "mic": {
+				const currentlyMuted = Boolean(this.common[COMMON_OFFSET.power_save_control] & 0x10);
+				const muted = args.action === "mute" ? true : args.action === "unmute" ? false : !currentlyMuted;
+				this.common[COMMON_OFFSET.power_save_control] = (this.common[COMMON_OFFSET.power_save_control] & ~0x10) | (muted ? 0x10 : 0);
+				this.common[COMMON_OFFSET.mic_volume] = muted ? 0 : 64;
+				this.flag1 |= FLAG1.POWER_SAVE;
+				this.flag0 |= FLAG0.MIC_VOLUME;
+				return;
+			}
 			default:
 				throw new Error(`unknown command "${name}"`);
 		}
@@ -634,6 +654,11 @@ export class ForceState {
 				speaker_volume: this.common[COMMON_OFFSET.speaker_volume],
 				headphone_volume: this.common[COMMON_OFFSET.headphone_volume],
 				preamp_gain: this.common[COMMON_OFFSET.audio_control2] & 0x07,
+			},
+			mic: {
+				muted: Boolean(this.common[COMMON_OFFSET.power_save_control] & 0x10),
+				mic_volume: this.common[COMMON_OFFSET.mic_volume],
+				power_save_control: this.common[COMMON_OFFSET.power_save_control],
 			},
 			frame_usb: toHex(frames.usb),
 			frame_bt: toHex(frames.bt),

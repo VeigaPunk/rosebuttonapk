@@ -66,6 +66,7 @@ Entry point: `tools/dualsense-bridge/bin/rosebutton-dualsense-bridge.mjs`
 ```
 rosebutton-dualsense-bridge.mjs measure correlate \
   --left N --right N --cycles N --on-ms N --off-ms N \
+  [--device auto|PATH] [--pre-ms N] [--post-ms N] \
   [--audio <media>] [--reports <hexfile>] [--simulate] [--json]
 ```
 
@@ -76,6 +77,9 @@ rosebutton-dualsense-bridge.mjs measure correlate \
 | `--cycles N` | Number of ON/OFF pulse cycles (positive integer) [SOURCE: `CONTRACT.md:312, 352`]. |
 | `--on-ms N` | ON duration per cycle in ms. The CLI flag list does not state a numeric bound; the protocol command grammar bounds `duration_ms` to `1..65535` [SOURCE: `CONTRACT.md:224`]; use positive integer ms within that bound [INFERENCE on the CLI-specific bound]. |
 | `--off-ms N` | OFF (baseline) duration per cycle in ms, positive integer [INFERENCE; schedule field in report schema `CONTRACT.md:352`]. |
+| `--device auto\|PATH` | Live hidraw target: `auto` (default) discovers a Sony `054c:0ce6/0df2` node via `src/hid.mjs`; `PATH` must exist and pass the Sony identity guard (non-Sony nodes are refused). Internal `off`/`none` disables live capture. Added by the integration slice [SOURCE: `CONTRACT.md:312` baseline flags + `CONTRACT.md:325-330` hardware rules]. |
+| `--pre-ms N` | Lead-in capture time before the first ON window, ms, default `1000` (0..600000). Live capture timeline is `pre_ms + cycles*(on_ms+off_ms) + post_ms`. |
+| `--post-ms N` | Tail capture time after the last cycle, ms, default `1000` (0..600000). |
 | `--audio <media>` | Media file decoded by the 4A CLI path: `aft extract` + strict WAV/ffmpeg stereo PCM decode (§4A, §5). The audio timeline starts at media t=0; no `aft start`/`aft_mic` capture, no ~0.25 s offset and no 0.5585× attenuation. |
 | `--reports <hexfile>` | Replay input reports from a hex file (one wire report per line, 64/78/10 B) instead of reading live hardware. |
 | `--simulate` | Deterministic synthetic report stream for the measurement. |
@@ -83,14 +87,34 @@ rosebutton-dualsense-bridge.mjs measure correlate \
 
 Source selection is reported as `"source": "live|fixture|simulate"` in the report
 [SOURCE: `CONTRACT.md:351`]; `--reports` selects fixture, `--simulate` selects simulate, otherwise
-live [INFERENCE from flag names + schema enum]. No other `measure correlate` flags exist in
-`CONTRACT.md:312`; `--fixture FILE` is a `serve` option (`serve [--port 5189] [--host 127.0.0.1]
-[--device auto|PATH] [--fixture FILE] [--token-file PATH]`, `CONTRACT.md:311`) [SOURCE].
+live [INFERENCE from flag names + schema enum]. `--fixture FILE` is a `serve` option
+(`serve [--port 5189] [--host 127.0.0.1] [--device auto|PATH] [--fixture FILE] [--token-file PATH]`,
+`CONTRACT.md:311`) [SOURCE].
+
+Live-mode behavior when neither `--reports` nor `--simulate` is given [MEASURED in
+`tools/dualsense-bridge/test/live.test.mjs` with injected device callbacks]:
+
+- Hardware present: resolves the Sony device, reads feature `0x05` calibration (fallback
+  `--calibration` then `fixtures/calibration.hex` with a note if the feature read fails), writes
+  the schedule frames while polling input reports every 4 ms, and returns `source: "live"`.
+- No device found with `auto` (including `--device auto`): non-crashing empty report with
+  `source: "live"` (contract enum), `motion.samples: 0`, and explicit notes stating that no Sony
+  hidraw device was found and live capture was **not** performed. With `--audio` and no live
+  capture, the source is `fixture` (audio-only decode path, as before).
+- Explicit `--device PATH` missing/non-Sony/unusable: typed CLI error JSON with
+  `E_DEVICE_NOT_FOUND`, `E_DEVICE_NOT_SONY`, or `E_DEVICE_IO` and exit code 1.
 
 ### 2.2 Envelope construction and statistics
 
 Per `CONTRACT.md:346-378` and the aligned design in `CorrelationMath.md`:
 
+- **Live capture timeline vs analysis timeline**: live capture runs for
+  `pre_ms + cycles*(on_ms+off_ms) + post_ms`. Captured samples carry host-poll timestamps
+  (`t_ms`) shifted so the first ON window starts at `t_ms = 0` (pre-window samples are negative,
+  post-window samples exceed schedule length); the windowed envelopes, drive envelope, pulse vs
+  baseline means and lag scan use the schedule timeline `cycles*(on_ms+off_ms)` at 20 ms hop /
+  50 ms window, lag scan ±100 ms step 5 ms. Pre/post time provides lead-in/tail capture but is
+  not part of the report windows. [MEASURED: `src/live.mjs`, `test/live.test.mjs`]
 - **Drive envelope**: built from the ON/OFF schedule — each cycle is `on_ms` ON with motor levels
   `left`/`right` followed by `off_ms` OFF (zero drive). Per window, the drive envelope is the
   time-weighted average of the scheduled motor level over the window (exact overlap integration
@@ -101,9 +125,15 @@ Per `CONTRACT.md:346-378` and the aligned design in `CorrelationMath.md`:
   has one `r`/`lag_ms` pair per component and does not define how `left`/`right` reduce to one
   drive envelope when `left != right`. `CorrelationMath.md` §3.3 defines `drive_left`,
   `drive_right` and `drive_sum` and §6.2 scans each separately, while
-  `AudioStereoDerivation.md` §5.3 uses the average `(left_norm + right_norm) / 2`. The
-  implementation must pick one fixed convention (e.g. average, or scan left/right/sum and report
-  the selected channel) and record it in `notes`; do not treat any one choice as contract.
+  `AudioStereoDerivation.md` §5.3 uses the average `(left_norm + right_norm) / 2`. The emitted
+  implementation picks the average convention `(left + right) / 510` (zero when both motors are
+  0), computes exact ON-interval overlap per window over `[t0, min(t0+window_ms, schedule_total)]`
+  and appends `DRIVE_CONVENTION_NOTE` to `notes` [MEASURED: `driveWindowAverage` /
+  `buildCorrelationReport` in `src/correlate.mjs` and regression tests in `test/correlation.test.mjs`].
+- **Window clipping**: motion and audio windows are clipped to the schedule timeline
+  `cycles*(on_ms+off_ms)`, so pre-roll/post-roll live samples and media frames beyond the
+  schedule end do not leak into the final windows [MEASURED: `endMs` clipping in
+  `motionEnvelopes`/`audioEnvelopes` + regression test].
 - **Window grid**: window hop **20 ms**; motion analysis window **50 ms** [SOURCE:
   `CONTRACT.md:376`]. Note: `CorrelationMath.md` §4.1 proposed 100 ms window / 25 ms hop and
   ±500 ms lag as a design starting point; the normative contract value is 20 ms hop, 50 ms
@@ -521,16 +551,17 @@ are computed per-sample before RMS, not from RMS values.
 `[-1, 1]`, positive = right-heavy, negative = left-heavy (`CorrelationMath.md` does not define
 this field). Other implementations may use a per-window or per-sample `(R-L)/(R+L)` average; do
 not assume which convention without reading the emitted implementation value — grade any formula
-here [INFERENCE]. Note that `tools/dualsense-bridge/` is not present in this worktree (only
-`tools/profile-check.mjs` exists), so the exact emitted `stereo_balance` formula cannot be
-verified here until the bridge tool is built; interpret `stereo_balance` relative to the measured
-`left_rms`/`right_rms`. Note that `left_rms` vs `right_rms` correlations in `audio.components`
-and `derived_axes.vs_rumble` already encode left/right tracking without relying on
+here [INFERENCE]. The emitted host implementation in `tools/dualsense-bridge/src/correlate.mjs`
+uses the whole-track formula `(RMS(R) - RMS(L)) / (RMS(R) + RMS(L))` over all decoded frames with
+denominator `0` → `0` (the design-reference convention) [MEASURED: `stereoBalance` in
+`src/correlate.mjs` and its test]. Interpret `stereo_balance` relative to the measured
+`left_rms`/`right_rms`; `left_rms` vs `right_rms` correlations in `audio.components` and
+`derived_axes.vs_rumble` already encode left/right tracking without relying on
 `stereo_balance`'s exact convention [INFERENCE].
 
 ---
 
-## 6. Live hardware procedure (pending — no DualSense attached currently)
+## 6. Live hardware procedure (implemented; hardware run pending — no DualSense attached currently)
 
 ### 6.1 Discovery and permissions
 
@@ -562,21 +593,33 @@ getfacl /dev/hidrawN 2>/dev/null
 2. **On BT**, read feature `0x05` (41 B) **before** capturing full input reports so the
    controller switches from BT simple `0x01` (10 B, no IMU) to full `0x31` (78 B) [SOURCE:
    `DualSenseProtocol.md` §3, `ProbeHostDualSense.md` §6.5].
-3. Capture input reports during the `measure correlate` schedule (64 B USB / 78 B BT full; record
-   raw lines to a hexfile if using `--reports`, or let the tool read live hidraw). Drop 10 B BT
-   simple reports from motion analysis.
-4. Write the rumble output frame over hidraw following transport:
-   - USB: 48 B `frame_usb` (`[0x02] + 47 B common`), including valid flags for v1/v2;
-   - BT: 78 B `frame_bt` with CRC32 seed `0xA2` (same common + valid flags).
-   The host bridge's live output write sends `frame_usb` (48 B incl. id `0x02`) over hidraw
-   [SOURCE: `CONTRACT.md:201-204, 329-330`]. BT 78 B output is the protocol frame; confirm actual
-   BT write semantics/report-id handling on the attached hidraw before relying on it
-   [INFERENCE; `DualSenseProtocol.md` §4.1/§6 notes BT output header conflict
-   `[seq_tag,0x10]` vs `[0x02]` and that peer tools had not verified BT writes on hardware].
-5. Run `measure correlate --left ... --right ... --cycles ... --on-ms ... --off-ms ... --json`
-   against live hardware; `--audio <media>` uses the 4A CLI path (`aft extract` + decode, §4A)
-   — no `aft start`/`aft_mic` is needed, and the optional 4B live `aft_mic` probe is separate
-   and not consumed by `measure correlate`.
+3. Live capture (`measure correlate --device auto|PATH`) opens the Sony hidraw node once with
+   `O_RDWR|O_NONBLOCK` after the Sony identity guard, polls input reports every **4 ms** into
+   timestamped samples, and drops 10 B BT simple reports from motion analysis (counted in notes).
+   Feature `0x05` calibration is read first via the Python3 ioctl helper; if the read fails, the
+   tool falls back to `--calibration` if supplied, otherwise `fixtures/calibration.hex` (noted).
+4. The live loop sends the rumble output schedule as v2 frames while polling:
+   - at each ON window start: `rumble <left> <right> <on_ms> v2` (valid_flag0 bit1 `0x02`,
+     valid_flag2 bit2 `0x04`, motors left/right);
+   - at each OFF window start: zero-motors stop frame (`rumble stop`, same v2 valid flags);
+   - at schedule end: one final zero-motors stop frame.
+   Both USB 48 B (`[0x02] + 47 B common`) and BT 78 B (`[0x31, seq<<4, 0x10, ...]` with
+   CRC32 seed `0xA2`) frames are built; the live write sends the USB 48 B frame over hidraw
+   [SOURCE: `CONTRACT.md:201-204, 329-330`; frame bytes/CRC asserted byte-for-byte in
+   `test/live.test.mjs`]. BT 78 B output is the protocol frame; confirm actual BT write
+   semantics/report-id handling on the attached hidraw before relying on it [INFERENCE;
+   `DualSenseProtocol.md` §4.1/§6 notes BT output header conflict `[seq_tag,0x10]` vs `[0x02]`
+   and that peer tools had not verified BT writes on hardware].
+5. Run the live measurement with the exact command:
+   ```sh
+   node tools/dualsense-bridge/bin/rosebutton-dualsense-bridge.mjs measure correlate \
+     --device auto --left 200 --right 120 --cycles 2 --on-ms 300 --off-ms 300 \
+     --pre-ms 1000 --post-ms 1000 --audio /path/to/media.wav --json > corr-live.json
+   ```
+   Capture duration is `pre_ms + cycles*(on_ms+off_ms) + post_ms` = 3200 ms for the example.
+   `--audio <media>` uses the 4A CLI path (`aft extract` + decode, §4A) — no `aft start`/`aft_mic`
+   is needed, and the optional 4B live `aft_mic` probe is separate and not consumed by
+   `measure correlate`; the decoded media axis is not a controller acoustic response.
 6. **Safety**: only write Sony `054c:0ce6/0df2` nodes; never write during fixture replay; use the
    explicit command grammar/wire frames and record `wire_hex`/`valid_flags`.
 
@@ -601,9 +644,26 @@ Live hardware steps **cannot be executed now** and must be re-run when the contr
   Python3 ioctl helper [SOURCE: `CONTRACT.md:304, 327-328`].
 - The host audio graph has no DualSense sink/source/monitor/card [MEASURED:
   `ProbeAftAudio.md` §2/§6].
+- The live capture loop (`src/live.mjs`) and CLI wiring (`measure correlate --device auto|PATH
+  --pre-ms --post-ms`) are implemented and fully unit-tested with injected read/write/wait/clock
+  callbacks (exact v2 USB/BT frames + CRC, timing, sample counts, synthetic correlation r,
+  non-Sony refusal, missing-path and auto-no-device notes) [MEASURED: `node --test
+  tools/dualsense-bridge/test/*.test.mjs`, `test/live.test.mjs`]. Physical motor-to-sensor
+  coupling remains unmeasured; live hardware runs are **pending** until the controller is
+  attached and any live run is unverified until re-run.
+- Limitations on the live path: host-poll timestamps (4 ms cadence) align samples to the schedule
+  rather than the sensor hardware clock (poll timestamps are clamped to the capture timeline);
+  hidraw output writes send the USB 48 B frame for both transports (BT output frame
+  built/CRC-checked but BT hidraw write semantics unverified); classic rumble disables audio
+  haptics while v2 rumble bits are set; the 4A `--audio` media axis is independent of the
+  controller motors. If the capture loop aborts after an ON frame, it attempts a best-effort
+  zero-motor stop frame before closing the device; a hard process kill or Ctrl-C during the
+  synchronous wait cannot run cleanup, so treat unexpected termination by stopping rumble
+  explicitly (`measure` writes stop frames at every OFF window/end, and `stop-all`/`rumble stop`
+  are available via `command`).
 
-All items in §6.1-§6.2 are **pending** until hardware is attached; treat any live run as unverified
-until re-run.
+All items in §6.1-§6.2 are **pending** hardware verification until hardware is attached; treat any
+live run as unverified until re-run.
 
 ---
 
@@ -844,18 +904,23 @@ AFT_NOTIFY=0 aft status --json; echo "aft status rc=$?"
 # 4) Host bridge HTTP server on loopback
 node "$BRIDGE" serve --port 5189 --host 127.0.0.1
 
-# 5) Live hardware discovery (pending until a DualSense is attached)
+# 5) Live hardware discovery and measurement (pending until a DualSense is attached)
 lsusb -d 054c:
 for f in /sys/class/hidraw/*/device/uevent; do
   grep -qE '^HID_ID=000[35]:0000054C:00000(CE6|DF2)' "$f" && { echo "== $f"; cat "$f"; }
 done
 getfacl /dev/hidrawN 2>/dev/null   # expect user:vgpnk:rw- via udev uaccess
-# Read feature 0x05 before BT capture (ioctl HIDIOCGFEATURE(41) = 0xc0294807);
-# host tool does this via Python3 ioctl helper.
-# Then run live measurement:
+# Feature 0x05 is read automatically by measure correlate via Python3 ioctl helper
+# (HIDIOCGFEATURE(41) = 0xc0294807); if that fails it falls back to --calibration/default fixture.
+# Run the live measurement (writes v2 rumble frames to the Sony hidraw node and polls input
+# reports at 4 ms over pre_ms + cycles*(on_ms+off_ms) + post_ms = 3200 ms):
 node "$BRIDGE" measure correlate \
-  --left 200 --right 120 --cycles 2 --on-ms 300 --off-ms 300 \
+  --device auto --left 200 --right 120 --cycles 2 --on-ms 300 --off-ms 300 \
+  --pre-ms 1000 --post-ms 1000 \
   --audio /path/to/media.wav --json > "$WORK/corr-live.json"
+# With no controller attached, --device auto (default) exits 0 with source=live,
+# motion.samples=0 and notes saying live capture was not performed; an explicit missing
+# --device PATH returns typed E_DEVICE_NOT_FOUND (non-Sony -> E_DEVICE_NOT_SONY), exit 1.
 
 # 6) andypip emulator transport (private adb server only; never shared 5037)
 ROM=/home/vgpnk/Projects/andypip

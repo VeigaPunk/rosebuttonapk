@@ -175,6 +175,79 @@ test("ForceState valid flag accumulation and command wire output", () => {
 	assert.equal(force.view().last_command.ok, true);
 });
 
+test("mic command toggles mute, sets enable flags and writes wire fields", () => {
+	const force = new ForceState();
+	// Initially unmuted: toggle mutes (power_save_control bit4, mic_volume 0).
+	const mute = force.applyCommand("mic toggle");
+	assert.equal(mute.ok, true);
+	assert.deepEqual(mute.command, { name: "mic", args: { action: "toggle" } });
+	assert.equal(mute.interpretation.kind, "mic");
+	assert.equal(mute.interpretation.detail.muted, true);
+	assert.equal(mute.interpretation.detail.mic_volume, 0);
+	assert.equal(mute.interpretation.detail.action, "toggle");
+	assert.match(mute.interpretation.summary, /muted/);
+	assert.equal(mute.valid_flags.flag0 & 0x40, 0x40);
+	assert.equal(mute.valid_flags.flag1 & 0x02, 0x02);
+	const usbMute = fromHex(mute.wire_hex);
+	assert.equal(usbMute.length, 48);
+	assert.equal(usbMute[0], 0x02);
+	assert.equal(usbMute[1], 0x40); // valid_flag0 mic volume enable
+	assert.equal(usbMute[2], 0x02); // valid_flag1 power save enable
+	assert.equal(usbMute[7], 0); // common[6] mic_volume
+	assert.equal(usbMute[10], 0x10); // common[9] power_save_control bit4
+	const btMute = fromHex(mute.wire_bt_hex);
+	assert.equal(btMute.length, 78);
+	assert.equal(btMute[0], 0x31);
+	assert.equal(checkCrc32(PS_OUTPUT_CRC_SEED, btMute).ok, true);
+	assert.equal(btMute[12], 0x10);
+	assert.deepEqual(force.view().mic, { muted: true, mic_volume: 0, power_save_control: 0x10 });
+	const parsed = parseOutputReport(mute.wire_hex);
+	assert.ok(parsed.interpretations.some((r) => r.kind === "mic" && r.detail.muted === true));
+	assert.equal(parsed.audio.mic_volume, 0);
+	assert.equal(parsed.audio.audio_control, 0);
+
+	// toggle again unmutes: mic_volume 64, bit4 cleared, flags stay set.
+	const unmute = force.applyCommand("mic toggle");
+	assert.equal(unmute.ok, true);
+	assert.equal(unmute.interpretation.detail.muted, false);
+	assert.equal(unmute.interpretation.detail.mic_volume, 64);
+	assert.equal(unmute.valid_flags.flag0 & 0x40, 0x40);
+	assert.equal(unmute.valid_flags.flag1 & 0x02, 0x02);
+	const usbUnmute = fromHex(unmute.wire_hex);
+	assert.equal(usbUnmute[2], 0x02);
+	assert.equal(usbUnmute[7], 64);
+	assert.equal(usbUnmute[10] & 0x10, 0);
+	assert.equal(checkCrc32(PS_OUTPUT_CRC_SEED, fromHex(unmute.wire_bt_hex)).ok, true);
+	assert.deepEqual(force.view().mic, { muted: false, mic_volume: 64, power_save_control: 0 });
+
+	// explicit mute/unmute are idempotent
+	const explicitMute = force.applyCommand("mic mute");
+	assert.equal(explicitMute.interpretation.detail.muted, true);
+	assert.equal(fromHex(explicitMute.wire_hex)[7], 0);
+	const explicitMuteAgain = force.applyCommand("mic mute");
+	assert.equal(explicitMuteAgain.interpretation.detail.muted, true);
+	assert.equal(fromHex(explicitMuteAgain.wire_hex)[7], 0);
+	const explicitUnmute = force.applyCommand("mic unmute");
+	assert.equal(explicitUnmute.interpretation.detail.muted, false);
+	assert.equal(fromHex(explicitUnmute.wire_hex)[7], 64);
+	// flags accumulate with prior state (e.g. rumble) and history records command lines
+	const rumble = force.applyCommand("rumble 10 20 30");
+	assert.equal(rumble.valid_flags.flag0 & 0x40, 0x40);
+	assert.equal(force.view().history.at(-1).command, "rumble 10 20 30");
+
+	// reject invalid mic forms
+	for (const [line, code] of [
+		["mic", "E_SYNTAX"],
+		["mic toggle extra", "E_SYNTAX"],
+		["mic hold", "E_ARGUMENT"],
+		["mic:toggle", "E_UNKNOWN"],
+	]) {
+		const bad = force.applyCommand(line);
+		assert.equal(bad.ok, false, line);
+		assert.equal(bad.code, code, line);
+	}
+});
+
 test("trigger commands write correct blocks and flags", () => {
 	const force = new ForceState();
 	const r2 = force.applyCommand("trigger r2 feedback 1023 6");
