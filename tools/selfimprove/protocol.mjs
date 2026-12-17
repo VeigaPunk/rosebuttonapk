@@ -1,0 +1,523 @@
+// Host-side shared protocol helpers: canonical guard serialization, guard record building,
+// timed-block fingerprints and pixel sampler helpers. Imported by both the parent driver and the
+// isolated worker; the worker never receives parent goldens. Node ESM (node:crypto only).
+
+import { createHash } from "node:crypto";
+
+export const ROW_KEYS = ["family", "familyId", "id", "inGamut", "label", "mapped", "text"];
+export const EXPECTED_ROW_COUNT = 43;
+export const PIXEL_MAX_PIXELS = 33_554_432;
+
+export function isPlainObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function isFiniteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+export function canonicalJSON(value, seen = new Set()) {
+  if (value === null) return "null";
+  const kind = typeof value;
+  if (kind === "boolean") return value ? "true" : "false";
+  if (kind === "number") {
+    if (!Number.isFinite(value)) throw new Error(`non-finite number ${String(value)}`);
+    if (Object.is(value, -0)) throw new Error("negative zero is not allowed in guarded output");
+    return JSON.stringify(value);
+  }
+  if (kind === "string") return JSON.stringify(value);
+  if (kind === "undefined") throw new Error("undefined is not allowed in guarded output");
+  if (kind !== "object") throw new Error(`non-plain value of type ${kind}`);
+  if (seen.has(value)) throw new Error("cyclic value in guarded output");
+  if (Object.getOwnPropertySymbols(value).length > 0) throw new Error("symbol keys are not allowed");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype) throw new Error("array subclass is not allowed");
+      const names = Object.getOwnPropertyNames(value);
+      for (const key of names) {
+        if (key === "length") continue;
+        if (!/^(?:0|[1-9]\d*)$/.test(key) || Number(key) >= value.length) throw new Error(`unexpected array property ${key}`);
+      }
+      if (names.length !== value.length + 1) throw new Error("sparse array is not allowed");
+      const parts = [];
+      for (let index = 0; index < value.length; index += 1) {
+        const desc = Object.getOwnPropertyDescriptor(value, String(index));
+        if (!desc || !("value" in desc)) throw new Error("accessor or hole in array");
+        parts.push(canonicalJSON(desc.value, seen));
+      }
+      return `[${parts.join(",")}]`;
+    }
+    if (!isPlainObject(value)) throw new Error("non-plain object in guarded output");
+    const names = Object.getOwnPropertyNames(value).sort();
+    const parts = [];
+    for (const name of names) {
+      const desc = Object.getOwnPropertyDescriptor(value, name);
+      if (!desc || !("value" in desc) || !desc.enumerable) throw new Error(`accessor, non-enumerable or missing property ${name}`);
+      parts.push(`${JSON.stringify(name)}:${canonicalJSON(desc.value, seen)}`);
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function sha256Hex(text) {
+  return createHash("sha256").update(String(text), "utf8").digest("hex");
+}
+
+export function requireColorApi(color, label = "color") {
+  if (!color || typeof color !== "object") throw new Error(`${label} must be an object`);
+  for (const name of ["parseColor", "formatAll", "fromRgba8"]) {
+    if (typeof color[name] !== "function") throw new Error(`${label}.${name} must be a function`);
+  }
+}
+
+export function rejectAsync(value, where) {
+  if (value && (typeof value === "object" || typeof value === "function") && typeof value.then === "function") {
+    throw new Error(`${where} returned a Promise; candidate functions must be synchronous`);
+  }
+  return value;
+}
+
+export function canonicalArgs(args) {
+  return args.map((value) => {
+    if (typeof value === "number") {
+      if (Number.isNaN(value)) return "NaN";
+      if (value === Infinity) return "Inf";
+      if (value === -Infinity) return "-Inf";
+      if (Object.is(value, -0)) return "-0";
+      return value;
+    }
+    return String(value);
+  });
+}
+
+export function cloneColor(color) {
+  return {
+    space: color.space,
+    coordinates: Array.isArray(color.coordinates) ? color.coordinates.slice() : color.coordinates,
+    alpha: color.alpha,
+  };
+}
+
+function validateColorValue(color, where, errors) {
+  if (!isPlainObject(color)) { errors.push(`${where}: color must be a plain object`); return; }
+  const keys = Object.keys(color).sort();
+  if (keys.join(",") !== "alpha,coordinates,space") { errors.push(`${where}: color keys must be space,coordinates,alpha`); return; }
+  if (typeof color.space !== "string") errors.push(`${where}: color.space must be a string`);
+  if (!Array.isArray(color.coordinates) || (color.coordinates.length !== 3 && color.coordinates.length !== 4)) {
+    errors.push(`${where}: color.coordinates must have 3 or 4 entries`);
+  } else {
+    for (let i = 0; i < color.coordinates.length; i += 1) {
+      const value = color.coordinates[i];
+      if (value !== null && !isFiniteNumber(value)) errors.push(`${where}: coordinate ${i} must be finite or null`);
+      if (isFiniteNumber(value) && Object.is(value, -0)) errors.push(`${where}: coordinate ${i} is negative zero`);
+    }
+  }
+  if (color.alpha !== null && !isFiniteNumber(color.alpha)) errors.push(`${where}: alpha must be finite or null`);
+  if (isFiniteNumber(color.alpha) && Object.is(color.alpha, -0)) errors.push(`${where}: alpha is negative zero`);
+}
+
+function validateParseResult(parsed, where, errors) {
+  if (!isPlainObject(parsed)) { errors.push(`${where}: parse result must be a plain object`); return false; }
+  if (parsed.ok === true) {
+    const keys = Object.keys(parsed).sort().join(",");
+    if (keys !== "color,notation,ok") { errors.push(`${where}: parse result keys must be ok,color,notation`); return false; }
+    if (typeof parsed.notation !== "string") errors.push(`${where}: notation must be a string`);
+    validateColorValue(parsed.color, where, errors);
+    return true;
+  }
+  if (parsed.ok === false) {
+    const keys = Object.keys(parsed).sort().join(",");
+    if (keys !== "error,ok") { errors.push(`${where}: error parse result keys must be ok,error`); return false; }
+    if (!isPlainObject(parsed.error)) { errors.push(`${where}: error must be a plain object`); return false; }
+    const ekeys = Object.keys(parsed.error).sort().join(",");
+    if (ekeys !== "kind,message") { errors.push(`${where}: error keys must be kind,message`); return false; }
+    if (!["empty", "invalid", "unrecognized"].includes(parsed.error.kind)) errors.push(`${where}: error.kind is not empty|invalid|unrecognized`);
+    if (typeof parsed.error.message !== "string") errors.push(`${where}: error.message must be a string`);
+    return false;
+  }
+  errors.push(`${where}: parse.ok must be true or false`);
+  return false;
+}
+
+function validateFormatRows(rows, where, errors) {
+  if (!Array.isArray(rows)) { errors.push(`${where}: formatAll must return an array`); return; }
+  if (rows.length !== EXPECTED_ROW_COUNT) {
+    errors.push(`${where}: formatAll must return ${EXPECTED_ROW_COUNT} rows, got ${rows.length}`);
+    return;
+  }
+  const ids = new Set();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!isPlainObject(row)) { errors.push(`${where}: row ${i} must be a plain object`); continue; }
+    const keys = Object.keys(row).sort();
+    if (keys.join(",") !== ROW_KEYS.join(",")) { errors.push(`${where}: row ${i} must have exactly 7 fields`); continue; }
+    if (typeof row.id !== "string" || typeof row.label !== "string" || typeof row.family !== "string" ||
+        typeof row.familyId !== "string" || typeof row.text !== "string") {
+      errors.push(`${where}: row ${i} string field has wrong type`);
+    }
+    if (typeof row.inGamut !== "boolean" || typeof row.mapped !== "boolean") errors.push(`${where}: row ${i} boolean field has wrong type`);
+    if (typeof row.id === "string") {
+      if (ids.has(row.id)) errors.push(`${where}: duplicate row id ${row.id}`);
+      ids.add(row.id);
+    }
+  }
+}
+
+/**
+ * Run a full color guard pass over the corpus and return canonical-serializable records.
+ * `refs` keeps references to returned rows/parsed results/colors so the worker can mutate them
+ * and verify a second pass is still pristine (mutation safety).
+ */
+export function runColorGuardPass(impl, corpus) {
+  const errors = [];
+  const records = [];
+  const refs = { rows: [], parsed: [], colors: [] };
+  for (let index = 0; index < corpus.texts.length; index += 1) {
+    const text = corpus.texts[index];
+    const where = `parse[${index}]`;
+    let parsed;
+    try { parsed = rejectAsync(impl.parseColor(text), "parseColor"); } catch (error) {
+      errors.push(`${where}: parseColor threw: ${error?.message ?? error}`);
+      records.push({ kind: "parse", text, parsed: null, rows: null });
+      continue;
+    }
+    const ok = validateParseResult(parsed, where, errors);
+    let rows = null;
+    if (ok) {
+      const inputColor = cloneColor(parsed.color);
+      let before = null;
+      try { before = canonicalJSON(inputColor); } catch (error) { errors.push(`${where}: input color is invalid: ${error?.message ?? error}`); }
+      try { rows = rejectAsync(impl.formatAll(inputColor), "formatAll"); } catch (error) {
+        errors.push(`${where}: formatAll threw: ${error?.message ?? error}`);
+        records.push({ kind: "parse", text, parsed, rows: null });
+        continue;
+      }
+      if (before !== null) {
+        try {
+          if (canonicalJSON(inputColor) !== before) errors.push(`${where}: formatAll mutated its input color`);
+        } catch (error) { errors.push(`${where}: input color became invalid: ${error?.message ?? error}`); }
+      }
+      validateFormatRows(rows, where, errors);
+      refs.parsed.push(parsed);
+      if (Array.isArray(rows)) {
+        refs.rows.push(rows);
+        for (const row of rows) if (row && typeof row === "object") refs.colors.push(row);
+      }
+    } else if (parsed && parsed.error && typeof parsed.error === "object") {
+      refs.parsed.push(parsed);
+    }
+    records.push({ kind: "parse", text, parsed, rows });
+  }
+  for (let index = 0; index < corpus.rgba8.length; index += 1) {
+    const args = corpus.rgba8[index];
+    const where = `rgba8[${index}]`;
+    let colorResult;
+    try { colorResult = rejectAsync(impl.fromRgba8(...args), "fromRgba8"); } catch (error) {
+      errors.push(`${where}: fromRgba8 threw: ${error?.message ?? error}`);
+      records.push({ kind: "rgba8", args: canonicalArgs(args), color: null, rows: null });
+      continue;
+    }
+    const wrapped = { ok: true, color: colorResult, notation: "rgba8" };
+    validateParseResult(wrapped, where, errors);
+    let rows = null;
+    const inputColor = cloneColor(colorResult);
+    let before = null;
+    try { before = canonicalJSON(inputColor); } catch (error) { errors.push(`${where}: color is invalid: ${error?.message ?? error}`); }
+    try { rows = rejectAsync(impl.formatAll(inputColor), "formatAll"); } catch (error) {
+      errors.push(`${where}: formatAll threw: ${error?.message ?? error}`);
+      records.push({ kind: "rgba8", args: canonicalArgs(args), color: colorResult, rows: null });
+      continue;
+    }
+    if (before !== null) {
+      try {
+        if (canonicalJSON(inputColor) !== before) errors.push(`${where}: formatAll mutated its input color`);
+      } catch (error) { errors.push(`${where}: input color became invalid: ${error?.message ?? error}`); }
+    }
+    validateFormatRows(rows, where, errors);
+    refs.parsed.push(wrapped);
+    if (Array.isArray(rows)) {
+      refs.rows.push(rows);
+      for (const row of rows) if (row && typeof row === "object") refs.colors.push(row);
+    }
+    records.push({ kind: "rgba8", args: canonicalArgs(args), color: colorResult, rows });
+  }
+  return { records, errors, refs };
+}
+
+export function mutateGuardRefs(refs) {
+  for (const row of refs.colors) {
+    if ("text" in row) row.text = "TAMPERED";
+  }
+  for (const rows of refs.rows) {
+    if (rows[0] && typeof rows[0] === "object") rows[0].text = "TAMPERED";
+    try { rows.push({ id: "extra" }); } catch {}
+  }
+  for (const parsed of refs.parsed) {
+    if (parsed && parsed.ok === true && parsed.color) {
+      if (Array.isArray(parsed.color.coordinates)) {
+        parsed.color.coordinates[0] = isFiniteNumber(parsed.color.coordinates[0]) ? parsed.color.coordinates[0] + 0.5 : 0.5;
+      }
+      parsed.notation = "TAMPERED";
+    } else if (parsed && parsed.ok === false && parsed.error) {
+      parsed.error.message = "TAMPERED";
+    }
+  }
+}
+
+export function digestColorRecords(records) {
+  return sha256Hex(canonicalJSON(records));
+}
+
+export function colorValueKey(color) {
+  if (!isPlainObject(color) || !Array.isArray(color.coordinates)) return null;
+  const coords = color.coordinates;
+  if (coords.length !== 3 && coords.length !== 4) return null;
+  const part = (value) => {
+    if (value === null) return "n";
+    if (typeof value === "number") {
+      if (Object.is(value, -0)) return "-0";
+      if (Number.isNaN(value)) return "NaN";
+      if (value === Infinity) return "Inf";
+      if (value === -Infinity) return "-Inf";
+      return String(value);
+    }
+    return `${typeof value}:${String(value)}`;
+  };
+  return `${color.space}|${coords.map(part).join("|")}|${part(color.alpha)}`;
+}
+
+function cloneParseResult(result) {
+  if (!isPlainObject(result)) return result;
+  if (result.ok === true && isPlainObject(result.color)) {
+    return {
+      ok: true,
+      color: {
+        space: result.color.space,
+        coordinates: Array.isArray(result.color.coordinates) ? result.color.coordinates.slice() : result.color.coordinates,
+        alpha: result.color.alpha,
+      },
+      notation: result.notation,
+    };
+  }
+  if (result.ok === false && isPlainObject(result.error)) {
+    return { ok: false, error: { kind: result.error.kind, message: result.error.message } };
+  }
+  return result;
+}
+
+function cloneRows(rows) {
+  if (!Array.isArray(rows)) return rows;
+  const out = new Array(rows.length);
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    out[i] = r && typeof r === "object"
+      ? { id: r.id, label: r.label, family: r.family, familyId: r.familyId, text: r.text, inGamut: r.inGamut, mapped: r.mapped }
+      : r;
+  }
+  return out;
+}
+
+export function createColorMemo(base, limit = 256) {
+  requireColorApi(base, "base color");
+  const parseCache = new Map();
+  const formatCache = new Map();
+  function setBounded(map, key, value) {
+    map.set(key, value);
+    if (map.size > limit) map.delete(map.keys().next().value);
+  }
+  return {
+    parseColor(text) {
+      if (typeof text !== "string") return base.parseColor(text);
+      if (parseCache.has(text)) return cloneParseResult(parseCache.get(text));
+      const result = base.parseColor(text);
+      setBounded(parseCache, text, cloneParseResult(result));
+      return result;
+    },
+    formatAll(color) {
+      const key = colorValueKey(color);
+      if (key === null) return base.formatAll(color);
+      if (formatCache.has(key)) return cloneRows(formatCache.get(key));
+      const rows = base.formatAll(color);
+      setBounded(formatCache, key, cloneRows(rows));
+      return rows;
+    },
+    fromRgba8(...args) {
+      return base.fromRgba8(...args);
+    },
+  };
+}
+
+// ---------------------------------------------------------------- timed block fingerprints
+
+function fnvPair(text, state) {
+  const value = String(text);
+  const framed = `${value.length}:${value}`;
+  for (let i = 0; i < framed.length; i += 1) {
+    const code = framed.charCodeAt(i);
+    state.h1 = Math.imul(state.h1 ^ code, 0x01000193) >>> 0;
+    state.h2 = (Math.imul(state.h2 ^ code, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
+  }
+}
+
+function fingerprintHex(state) {
+  return state.h1.toString(16).padStart(8, "0") + state.h2.toString(16).padStart(8, "0");
+}
+
+function coordToken(value) {
+  if (value === null) return "n";
+  if (typeof value === "number") {
+    if (Object.is(value, -0)) return "-0";
+    if (Number.isNaN(value)) return "NaN";
+    if (value === Infinity) return "Inf";
+    if (value === -Infinity) return "-Inf";
+    return String(value);
+  }
+  return `${typeof value}:${String(value)}`;
+}
+
+function foldColorParse(state, parsed, rows) {
+  if (parsed && parsed.ok === true) {
+    fnvPair("ok1", state);
+    fnvPair(parsed.notation, state);
+    fnvPair(parsed.color.space, state);
+    for (const value of parsed.color.coordinates) fnvPair(coordToken(value), state);
+    fnvPair(coordToken(parsed.color.alpha), state);
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        fnvPair(row.id, state);
+        fnvPair(row.label, state);
+        fnvPair(row.family, state);
+        fnvPair(row.familyId, state);
+        fnvPair(row.text, state);
+        fnvPair(row.inGamut ? "1" : "0", state);
+        fnvPair(row.mapped ? "1" : "0", state);
+      }
+    }
+  } else {
+    fnvPair("ok0", state);
+    fnvPair(parsed?.error?.kind ?? "missing", state);
+    fnvPair(parsed?.error?.message ?? "missing", state);
+  }
+}
+
+export function runColorBlock(impl, items, operations) {
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  for (let i = 0; i < operations; i += 1) {
+    const text = items[i % items.length];
+    const parsed = rejectAsync(impl.parseColor(text), "parseColor");
+    let rows = null;
+    if (parsed && parsed.ok === true) rows = rejectAsync(impl.formatAll(parsed.color), "formatAll");
+    foldColorParse(state, parsed, rows);
+  }
+  return fingerprintHex(state);
+}
+
+// ---------------------------------------------------------------- pixel helpers
+
+const B64_LOOKUP = (() => {
+  const table = new Int16Array(128).fill(-1);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let i = 0; i < alphabet.length; i += 1) table[alphabet.charCodeAt(i)] = i;
+  return table;
+})();
+
+export function decodeBase64Strict(text) {
+  if (typeof text !== "string") throw new Error("encoded pixel buffer must be a base64 string");
+  if (text.length === 0) return new Uint8Array(0);
+  if (text.length % 4 !== 0) throw new Error("base64 pixel buffer has invalid length");
+  const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+  const byteLength = (text.length / 4) * 3 - padding;
+  if (byteLength > PIXEL_MAX_PIXELS * 4) throw new Error("pixel buffer exceeds the size cap");
+  const out = new Uint8Array(byteLength);
+  let written = 0;
+  for (let i = 0; i < text.length; i += 4) {
+    const c0 = text.charCodeAt(i), c1 = text.charCodeAt(i + 1);
+    const c2 = text.charCodeAt(i + 2), c3 = text.charCodeAt(i + 3);
+    const last = i + 4 === text.length;
+    if (c0 >= 128 || c1 >= 128 || c2 >= 128 || c3 >= 128) throw new Error("base64 pixel buffer has invalid characters");
+    const v0 = B64_LOOKUP[c0], v1 = B64_LOOKUP[c1];
+    if (v0 < 0 || v1 < 0) throw new Error("base64 pixel buffer has invalid characters");
+    let v2, v3;
+    if (c2 === 61) {
+      if (!last || c3 !== 61 || padding !== 2) throw new Error("base64 pixel buffer has misplaced padding");
+      v2 = 0; v3 = 0;
+    } else if (c3 === 61) {
+      if (!last || padding !== 1) throw new Error("base64 pixel buffer has misplaced padding");
+      v2 = B64_LOOKUP[c2];
+      if (v2 < 0) throw new Error("base64 pixel buffer has invalid characters");
+      v3 = 0;
+    } else {
+      if (padding !== 0 && last) throw new Error("base64 pixel buffer has misplaced padding");
+      v2 = B64_LOOKUP[c2]; v3 = B64_LOOKUP[c3];
+      if (v2 < 0 || v3 < 0) throw new Error("base64 pixel buffer has invalid characters");
+    }
+    const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    out[written++] = (triple >>> 16) & 0xff;
+    if (written < byteLength) out[written++] = (triple >>> 8) & 0xff;
+    if (written < byteLength) out[written++] = triple & 0xff;
+  }
+  if (written !== byteLength) throw new Error("base64 pixel buffer decoded to the wrong size");
+  return out;
+}
+
+export function samplePixel(bytes, width, height, x, y) {
+  if (typeof x !== "number" || typeof y !== "number" || !Number.isInteger(x) || !Number.isInteger(y) || Object.is(x, -0) || Object.is(y, -0)) {
+    return { ok: false, error: { kind: "invalid_coordinate", message: "Pixel coordinates must be whole numbers." } };
+  }
+  if (x < 0 || y < 0 || x >= width || y >= height) {
+    return { ok: false, error: { kind: "out_of_bounds", message: `Pixel (${x}, ${y}) is outside the ${width}×${height} image.` } };
+  }
+  const offset = (y * width + x) * 4;
+  return { ok: true, x, y, rgba: [bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]] };
+}
+
+export function createBaselinePixelSampler(fixture) {
+  return {
+    sample(x, y) {
+      const bytes = decodeBase64Strict(fixture.encodedRgba);
+      if (bytes.length !== fixture.width * fixture.height * 4) throw new Error("pixel buffer length does not match dimensions");
+      return samplePixel(bytes, fixture.width, fixture.height, x, y);
+    },
+  };
+}
+
+export function createCachedPixelSampler(fixture) {
+  let cached = null;
+  return {
+    sample(x, y) {
+      if (cached === null) {
+        cached = decodeBase64Strict(fixture.encodedRgba);
+        if (cached.length !== fixture.width * fixture.height * 4) throw new Error("pixel buffer length does not match dimensions");
+      }
+      return samplePixel(cached, fixture.width, fixture.height, x, y);
+    },
+  };
+}
+
+function foldPixelResult(state, result) {
+  if (result.ok === true) {
+    fnvPair("p1", state);
+    fnvPair(coordToken(result.x), state);
+    fnvPair(coordToken(result.y), state);
+    fnvPair(`${result.rgba[0]},${result.rgba[1]},${result.rgba[2]},${result.rgba[3]}`, state);
+  } else {
+    fnvPair("p0", state);
+    fnvPair(result.error.kind, state);
+    fnvPair(result.error.message, state);
+  }
+}
+
+export function runPixelBlock(sampler, points, operations) {
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  for (let i = 0; i < operations; i += 1) {
+    const point = points[i % points.length];
+    const result = sampler.sample(point.x, point.y);
+    foldPixelResult(state, result);
+  }
+  return fingerprintHex(state);
+}
