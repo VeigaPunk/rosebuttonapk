@@ -707,10 +707,13 @@ Topology from `CONTRACT.md` §4 (`CONTRACT.md:490-501`) and `AndypipBridge.md`:
   [SOURCE: `CONTRACT.md:492-495`; `AndypipVanilla.md` §3.4-5].
 - Host bridge server: `serve [--port 5189] [--host 127.0.0.1] ...`, loopback only
   [SOURCE: `CONTRACT.md:311, 315`].
-- APK native HTTP server: `127.0.0.1:5190`, started on Activity/Application start, no token
-  required on loopback [SOURCE: `CONTRACT.md:403-408`].
-- APK JS interface: `syncHost("http://10.0.2.2:5189")` performs `GET <url>/state` and stores the
-  host state as `host_state` [SOURCE: `CONTRACT.md:402`, §2].
+- APK native HTTP server: `127.0.0.1:5190`, started in `BridgeRuntime.init` on
+  Application start, no token required on loopback; 10 GET + 5 POST routes (listed below)
+  [SOURCE: `BridgeHttpServer.kt`, `CONTRACT.md` §2 Android APK].
+- APK JS interface: `syncHost(url?)` GETs `<url>/state` (blank/`null` uses configured
+  `hostRelay.url`) and stores the result as `host_state`; a stored `hostRelay.token` is sent as
+  `Authorization: Bearer` only when the request base is same-origin with the configured relay
+  [SOURCE: `BridgeRuntime.syncHostJson`, `CONTRACT.md` §2 Android APK].
 
 Three supported transport paths:
 
@@ -718,10 +721,12 @@ Three supported transport paths:
    `adb forward tcp:5190 tcp:5190`, then `POST http://127.0.0.1:5190/frame`, `/command`,
    `/calibration`, `/correlation` [SOURCE: `CONTRACT.md:495-497`, `AndypipBridge.md` §5.1].
 2. **APK pulls host state** via emulator alias `10.0.2.2` = host `127.0.0.1`:
-   `RosebuttonNative.syncHost("http://10.0.2.2:5189")` → host `GET /state`
-   [SOURCE: `CONTRACT.md:496-497`, `AndypipBridge.md` §5.2]; requires cleartext HTTP allowance
-   (targetSdk 36 `INTERNET`, `usesCleartextTraffic` or equivalent) [SOURCE: `AndypipBridge.md`
-   §5.2].
+   `RosebuttonNative.syncHost("http://10.0.2.2:5189")` (or blank URL to use configured
+   `hostRelay.url`) → host `GET /state`; the stored `hostRelay.token` is sent as
+   `Authorization: Bearer` only to the configured relay origin
+   [SOURCE: `BridgeRuntime.syncHostJson`, `AndypipBridge.md` §5.2]; requires cleartext HTTP
+   allowance (targetSdk 36 `INTERNET`, `usesCleartextTraffic` or equivalent)
+   [SOURCE: `AndypipBridge.md` §5.2].
 3. **Optional `adb reverse`**: guest→host tunnel (e.g.
    `adb reverse tcp:5181 tcp:5189` or `localabstract:`), recommended in AndypipBridge/PLAN for
    security (tcp reverse ports are visible to all guest apps; `localabstract:` + bearer token
@@ -740,13 +745,18 @@ Private adb server discipline (`AndypipBridge.md` §0/§2/§4):
 
 State shape (host `GET /state` and APK `state()`): schema `rosebutton.bridge.v1` with fields
 `updated_ms`, `input`, `physics`, `force`, `touchpad`, `components`, `profile`, `correlation`,
-`host_state` [SOURCE: `CONTRACT.md:284-300`]. Host state includes `input`/`physics`/`force`/
-`touchpad`/`correlation`/`host_state` [SOURCE: `CONTRACT.md:284-300`].
+`host_state`; APK `state()` additionally includes `spatial` (default 200 ms snapshot or null)
+[SOURCE: `CONTRACT.md` §2 "Bridge state", `BridgeRuntime.stateMap`]. Host state includes
+`input`/`physics`/`force`/`touchpad`/`correlation`/`host_state`.
 
-APK native HTTP endpoints [SOURCE: `CONTRACT.md:403-408`]:
-`GET /health`, `GET /state`, `GET /components`, `GET /profile`, `GET /correlation`,
-`POST /command`, `POST /frame`, `POST /calibration`, `POST /correlation`, `POST /press`.
-Host bridge endpoints [SOURCE: `CONTRACT.md:315-324`]:
+APK native HTTP endpoints (`BridgeHttpServer.kt`; 10 GET + 5 POST = 15 routes):
+GET `/health`, `/state`, `/components`, `/profile`, `/correlation`, `/spatial`
+(optional `?window_ms=N`, alias `?windowMs=N`; invalid → 400 `E_ARGUMENT`), `/settings`,
+`/services`, `/openDesign/catalog`, `/self-improve`; POST `/command`, `/frame`,
+`/calibration`, `/correlation`, `/press` (resolves and executes the action). POST to the five
+GET-only round-2 paths → 405 `E_METHOD`; unknown paths and POST to the round-1 GET-only paths
+→ 404 `E_NOT_FOUND`; `OPTIONS` → 204.
+Host bridge endpoints [SOURCE: `CONTRACT.md` §2 Host bridge tool]:
 `GET /health`, `GET /state`, `GET /components`, `POST /command`, `POST /frame`,
 `POST /calibration`, `GET /correlation`, `POST /correlation`, optional `GET /stream` SSE.
 Bearer token via `Authorization: Bearer <token>` or `?token=` when `--token-file` is set.

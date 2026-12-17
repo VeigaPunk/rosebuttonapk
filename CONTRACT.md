@@ -4,6 +4,13 @@ Owner: the coordinating parent. Slices implement against this file; they do not 
 Source of truth for byte layouts: `/home/vgpnk/Projects/rosebutton/docs/recon/07-dualsense-reports.md`
 and `/home/vgpnk/Projects/rosebutton/src/capture/hid/dualsense.ts`.
 
+> **Status (round 3/4, verified against base `6011b86`):** this file is the round-1 v1 baseline.
+> Round-2 additions and the round-3/round-4 deltas live in
+> [`docs/CONTRACT-ROUND2.md`](docs/CONTRACT-ROUND2.md) (§0–§7). The Android APK section below is
+> updated to the current merged tree: **4 tabs**, **28 native JSON methods**, and **15 loopback
+> HTTP routes** including `GET /spatial?window_ms=N`. Where the two documents differ, the
+> round-2 contract and its round-3/round-4 deltas take precedence.
+
 ## Product
 
 `rosebuttonapk` is the Android baseline for:
@@ -52,6 +59,9 @@ tools/dualsense-bridge/**   bridge-tool slice (host CLI, HTTP server, AFT, corre
 profiles/**                 profiles slice (android.toml + checker + tests)
 docs/OMEGAG-PROFILE.md,
 docs/MEASUREMENT.md         profiles slice
+docs/CONTRACT-ROUND2.md,
+docs/AXES-ROUND2.md,
+docs/RELEASE.md             parent (round-2 contract, axes and round-3/4 deltas; release slice)
 README.md                   parent (final)
 ```
 
@@ -390,37 +400,135 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
 
 ### Android APK (`dev.rosebutton.apk`, namespace `dev.rosebutton.apk`)
 
+> **Round-2/3 supersession:** the APK now has **4 tabs** and **28 `RosebuttonNative` methods**,
+> with **15 loopback HTTP routes** (`10 GET + 5 POST`). The detailed round-2/3 contract and
+> deltas are in `docs/CONTRACT-ROUND2.md`; the summary below is re-verified against the merged
+> tree at base `6011b86` (`MainActivity.kt`, `RosebuttonNative.kt`, `BridgeHttpServer.kt`,
+> `BridgeRuntime.kt`, `ProfileEngine.kt`, `AndroidBridgeBackends.kt`).
+
 - minSdk 29, targetSdk/compileSdk 36, AGP 9.5.2 built-in Kotlin, framework views (no Compose),
   WebView + one native bridge core. Package `dev.rosebutton.apk`.
 - Assets served at `https://appassets.androidplatform.net/<path>` mapped 1:1 to
-  `app/src/main/assets/<path>` via `shouldInterceptRequest` (correct MIME for html/js/css/png/
-  svg/woff2/json/manifest), supporting ES modules and relative URLs offline.
-- `MainActivity`: top tab strip (`rosebutton`, `rosebuttonxxt`, `bridge`) + full-screen WebView.
-  URLs: `/rosebutton/index.html`, `/rosebuttonxxt/index.html`, `/bridge/index.html`.
-- `window.RosebuttonNative` JS interface (all return JSON strings):
-  - `status()` -> `{ok, name:"rosebutton", version:"0.1.0", bridgePort:5190, profile:{...}, hardware:{...}}`
-  - `state()` -> state JSON (contract §2)
-  - `components()` -> `{ok:true, components:[...]}`
-  - `command(text)` -> command result JSON
-  - `feedFrame(hex)` -> `{ok:true, input, physics}` (accepts 64/78/10-byte wire hex)
-  - `calibration(hex)` -> `{ok:true}`
-  - `correlation()` -> latest report JSON or `null`
-  - `setCorrelation(json)` -> `{ok:true}`
-  - `loadProfile(toml)` -> `{ok:true, profile:{...}}` or error JSON
-  - `profile()` -> `{ok:true, profile:{...}, mappings:[...]}`
-  - `press(control, event, durationMs)` -> resolved profile action JSON (`event` = `press|release`)
-  - `measureDemo()` -> deterministic simulated correlation report JSON
-  - `syncHost(url)` -> GET `<url>/state` and store as `host_state` (optional relay; returns `{ok:true}` or error)
-- Native loopback HTTP server on `127.0.0.1:5190` (started when Activity/Application starts; no
-  token required on loopback; documented endpoints):
-  `GET /health`, `GET /state`, `GET /components`, `GET /profile`, `GET /correlation`,
-  `POST /command` (text/plain or JSON), `POST /frame` (hex or JSON), `POST /calibration` (hex),
-  `POST /correlation` (JSON), `POST /press` (JSON `{control,event,duration_ms}`).
+  `app/src/main/assets/<path>` via `MainActivity.interceptRequest` / `AssetRequestMapping`
+  (explicit MIME table for html/js/mjs/css/json/webmanifest/svg/png/jpg/jpeg/gif/webp/ico/
+  woff2/woff/ttf/otf/wasm/txt/hex/xml, UTF-8 charset for text types; GET/HEAD only; path
+  traversal and non-appassets hosts rejected), supporting ES modules and relative URLs offline.
+  Generated images are served on the same origin at `/opendesign/generated/<id>` by
+  `GeneratedImageRoute` (id `[A-Za-z0-9._-]{1,80}`, GET/HEAD, `Cache-Control: no-store`;
+  missing/invalid -> 404/403).
+- `MainActivity`: top tab strip with **4 tabs** — labels `rosebutton`, `xxt`, `bridge`,
+  `studio` (the `xxt` tab loads `/rosebuttonxxt/index.html`) — + full-screen WebView. URLs:
+  `/rosebutton/index.html`, `/rosebuttonxxt/index.html`, `/bridge/index.html`,
+  `/studio/index.html`. Each tab maps to a real `assets/<dir>/index.html`.
+  `shouldOverrideUrlLoading` blocks non-appassets navigation; predictive back uses
+  `OnBackInvokedCallback` (manifest `enableOnBackInvokedCallback="true"`).
+- `window.RosebuttonNative` JS interface: **28 methods** (registered with
+  `addJavascriptInterface(RosebuttonNative(), "RosebuttonNative")`), every method returns a JSON
+  string and never throws (`safe {}` maps unexpected `Throwable` to `E_INTERNAL`; null/required
+  missing arguments return `E_ARGUMENT`). Never echoes secrets or signed URLs.
+  - Round-1 (13):
+    - `status()` -> `{ok, name:"rosebutton", version:"0.1.0", bridgePort:5190, profile:{...}, hardware:{...}}`
+    - `state()` -> state JSON (contract §2; includes `"spatial": <snapshot|null>` for the default 200 ms window)
+    - `components()` -> `{ok:true, components:[...]}` (six ids unchanged: `motion`, `force`, `audio`, `touchpad`, `commands`, `profile`)
+    - `command(text)` -> command result JSON (executed on the bridge output state)
+    - `feedFrame(hex)` -> `{ok:true, input, physics}` (accepts 64/78/10-byte wire hex; CRC/frame errors typed)
+    - `calibration(hex)` -> `{ok:true}` (feature `0x05`, 41/40 B)
+    - `correlation()` -> latest report JSON or `null`
+    - `setCorrelation(json)` -> `{ok:true}`
+    - `loadProfile(toml)` -> `{ok:true, profile:{...}}` or error JSON
+    - `profile()` -> `{ok:true, profile:{...}, mappings:[...]}`
+    - `press(control, event, durationMs)` -> resolved profile action JSON (`event` =
+      `press|release`) **and executes the resolved action** — see below; this is **not** a dry
+      run.
+    - `measureDemo()` -> deterministic simulated correlation report JSON
+    - `syncHost(url?)` -> optional host-state pull; see below.
+  - Round-2/3 (15): `spatial()`, `spatialWindow(windowMs)`, `settings()`,
+    `saveSettings(json)`, `openDesignCatalog(refresh)`, `openDesignDryRun(requestJson)`,
+    `openDesignSubmit(requestJson)`, `openDesignTaskStatus(taskId)`,
+    `openDesignImageList()`, `openDesignImageMeta(id)`, `openDesignExportImage(id, action)`,
+    `openDesignOpenExternal(id)`, `probeServices()`, `selfImproveHistory()`,
+    `saveSelfImproveHistory(json)`. Shapes and error codes are specified in
+    `docs/CONTRACT-ROUND2.md` §2.
+  - `press(control, event, durationMs)`: resolves the active profile action and **executes it**.
+    Android actions run via `su -c <android_command>` when `su -c id` succeeds
+    (`AndroidActionExecutor`, 3 s per-command timeout; without `su` the command is recorded and
+    logged and still returned), bridge commands are applied through `ForceController` (incl.
+    `mic:toggle`), profile switches change the active profile, and `mic` actions toggle the
+    output mic-mute state. `POST /press` and the bridge UI "Resolve press" call the same
+    `ProfileEngine.press` path. It is not a dry run; loopback remains unauthenticated on
+    `127.0.0.1:5190` by contract.
+  - `syncHost(url?)`: `null`/blank uses the configured `hostRelay.url`; otherwise the trimmed,
+    trailing-slash-stripped URL must start with `http://` or `https://` (else
+    `{ok:false,code:"E_ARGUMENT",...}`). GETs `<base>/state` with 3 s connect/read timeouts and
+    `Accept: application/json`. A stored `hostRelay.token` is sent as
+    `Authorization: Bearer <token>` only when `<base>` is the same origin (scheme, host, effective
+    port) as the configured `hostRelay.url` — never to an arbitrary URL. On 2xx the parsed JSON is
+    stored as state `host_state` and `{ok:true}` is returned; non-2xx or transport failure returns
+    `{ok:false,code:"E_HOST",message}`.
+  - `spatial()` returns `{ok:true,text,spatial}` for the default 200 ms window (or
+    `{ok:false,code:"E_NO_DATA",message}` before usable IMU frames). `spatialWindow(windowMs)`
+    returns the same envelope using the requested window, rounded and clamped to 20..2000 ms
+    (non-finite input defaults to 200 ms). `text` is the bounded one-line `rb_spatial` format
+    (≤600 chars); JSON-only `extensions` stay inside `spatial`.
+  - `settings()` / `saveSettings(json)`: schema `rosebutton.settings.v1`; fields
+    `openDesign.{baseUrl,model,apiKey}`, `hostRelay.{url,token}`, `localModel.url`,
+    `probeTimeoutMs` (default 2000, clamp 500..5000). `openDesign.apiKey` and
+    `hostRelay.token` are **write-only secrets**: stored encrypted with Android KeyStore
+    AES-256-GCM (`AndroidSettingsBackend`), omitted/`null` on save keeps the stored value, `""`
+    clears it, and responses/logs/HTTP never echo them — only `hasApiKey` / `hasToken` booleans
+    and the sanitized non-secret fields are returned.
+  - Self-improvement: `selfImproveHistory()` / `saveSelfImproveHistory(json)` persist bounded
+    (≤64 KiB, `rosebutton.selfimprove` SharedPreferences) non-secret history. The bundled engine
+    (`web/self-improve/engine.mjs`, synced to `assets/self-improve/engine.mjs`) evaluates
+    **three frozen strategies** — `color-memo-v1` (target `color`), `pixel-cache-v1` (target
+    `pixel`) and `pixel-slice-v1` (target `pixel`) — against canonical-JSON/SHA-256 guards,
+    mutation-safety/tamper checks and a 5% noise margin (rounds ≤3). The colour guard corpus is
+    **77 texts** plus 5 `fromRgba8` cases; host golden digest
+    `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`, canonical bytes
+    `506724`.
+- Native loopback HTTP server on `127.0.0.1:5190` (`BridgeHttpServer`, started in
+  `BridgeRuntime.init`; 4 worker threads, 5 s socket timeout, 1 MiB body cap, `OPTIONS` → 204,
+  no loopback auth by contract, `Cache-Control: no-store`, CORS `*`; GET/POST only, other
+  methods → 405 `E_METHOD`). **15 endpoints**:
+  - GET (10): `/health`, `/state`, `/components`, `/profile`, `/correlation`,
+    `/spatial` (optional `?window_ms=N`, alias `?windowMs=N`: positive numeric window rounded and
+    clamped to 20..2000 ms; plain GET uses the 200 ms default; non-numeric/non-finite/non-positive
+    -> 400 `E_ARGUMENT`), `/settings` (sanitized), `/services`, `/openDesign/catalog`
+    (offline bundled catalog), `/self-improve` (history).
+  - POST (5): `/command` (text/plain or JSON `{command}`), `/frame` (hex or JSON
+    `{hex}`/`{reportId,payload}`), `/calibration` (hex or JSON `{hex}`), `/correlation` (JSON),
+    `/press` (JSON `{control,event,duration_ms}` or `durationMs` — resolves **and executes** the
+    action).
+  - POST to the 5 GET-only round-2 paths (`/spatial`, `/settings`, `/services`,
+    `/openDesign/catalog`, `/self-improve`) → 405 `E_METHOD`; unknown paths and POST to the
+    round-1 GET-only paths (`/health`, `/state`, `/components`, `/profile`) → 404 `E_NOT_FOUND`.
+    No HTTP routes for secret writes, paid OpenDesign submit/task/export/external opens,
+    `selfImproveHistory` save, or `spatialWindow` other than the `/spatial` query.
+- Asset whitelist (`tools/sync-assets.mjs`, managed dirs `rosebutton`, `rosebuttonxxt`, `bridge`,
+  `studio`, `profiles`, optional `self-improve`):
+  - `rosebutton`: fresh Vite production build of the sibling repo (`tsc --noEmit && vite build`
+    in scratch), filtered to exclude `*.map` and `.DS_Store`, plus generated `PROVENANCE.md`.
+  - `rosebuttonxxt`: only `icons/icon32.png`, `src/color/`, `src/font/`, `src/ui/render.js`,
+    `src/ui/dom.js`, `src/assets/`, `src/panel.css`, the repository-owned page
+    (`web/xxt-android.html` → `index.html`, `web/xxt-android.js`, `web/xxt-png.mjs`), and
+    `sample.png`; extension-only files, tests, tools and `src/lib/pixel.js` are excluded.
+  - `bridge`: all files under `web/bridge/**` (`index.html` and `bridge.js` required);
+    `studio`: required `web/studio` files (minus `*.map`/`.DS_Store`) plus deterministically
+    generated `models-data.js`; `self-improve`: only `web/self-improve/engine.mjs`;
+    `profiles`: `profiles/android.toml`.
+  - Synced tree at base `6011b86`: **58 files / 2,469,308 bytes**
+    (`node tools/sync-assets.mjs --check` clean, exit 0). `tools/verify/verify-assets.mjs`
+    requires the 4 pages, rejects external URL literals (allowed hosts:
+    `appassets.androidplatform.net`, `127.0.0.1`, `localhost`, `10.0.2.2`, `[::1]`,
+    `www.w3.org`), and checks local references, MIME types and JS syntax.
 - Android USB host support (`UsbManager`) for Sony 054c:0ce6/0df2 HID interface (interrupt IN
   read, control GET_REPORT 0x05, interrupt OUT/control SET_REPORT 0x02) when attached; otherwise
-  inactive with a clear status. `su -c input keyevent ...` execution for resolved Android profile
-  actions when `su` is available; otherwise the resolved command is returned/logged.
-- Manifest permissions: `android.permission.INTERNET`; `<uses-feature android:name="android.hardware.usb.host" android:required="false"/>`.
+  inactive with a clear status.
+- Manifest: minSdk 29, targetSdk/compileSdk 36; only `android.permission.INTERNET`;
+  `<uses-feature android:name="android.hardware.usb.host" android:required="false"/>`;
+  `usesCleartextTraffic=false` with `res/xml/network_security_config.xml` allowing cleartext only
+  to `127.0.0.1`, `localhost`, `10.0.2.2` (`::1` is accepted by Kotlin URL policy but is not in
+  the platform cleartext config); `allowBackup=false` plus data-extraction rules.
 
 ### omegag-referenced Android shortcut profile (`profiles/android.toml`)
 
@@ -495,11 +603,15 @@ no su); `bridge_command` is the bridge command string for bridge/rumble actions;
 - Android: `./gradlew :app:testDebugUnitTest` (pure bridge core parity with fixtures and strict
   command/profile tests), `./gradlew :app:assembleDebug` -> APK at
   `app/build/outputs/apk/debug/app-debug.apk`.
-- Web assets: xxt Android page imports real rosebuttonxxt modules; bridge dashboard calls
-  `RosebuttonNative`; `node tools/sync-assets.mjs --check` clean.
+- Web assets: xxt Android page imports real rosebuttonxxt modules; bridge and studio dashboards
+  call `RosebuttonNative`; `node tools/sync-assets.mjs --check` clean; the 4 required pages
+  (`rosebutton`, `rosebuttonxxt`, `bridge`, `studio`) verify offline with no external URL
+  literals (`node tools/verify/verify-assets.mjs`).
 - Emulator: on andypip vanilla ROM, install APK, launch, verify activity resumed, WebView loads
-  rosebutton/xxt/bridge tabs, loopback API `/health`/`/state`/`/frame`/`/command` respond, profile
-  resolution works, screenshots saved under `/fast/scratch/rosebuttonapk/evidence/`.
+  all 4 tabs (rosebutton/xxt/bridge/studio), loopback API
+  `/health`/`/state`/`/frame`/`/command`/`/spatial`/`/settings`/`/services`/
+  `/openDesign/catalog`/`/self-improve` respond, profile resolution works, screenshots saved
+  under `/fast/scratch/rosebuttonapk/evidence/`.
 
 ## 4. Transport topology (andypip vanilla ROM)
 
@@ -508,8 +620,11 @@ path on the emulator is: host `tools/dualsense-bridge` reads the host DualSense 
 `--fixture` replay) and the APK consumes frames/commands over loopback HTTP — either the host
 pushes into the APK server via `adb forward tcp:5190 tcp:5190` (`POST /frame`, `/command`,
 `/calibration`, `/correlation`), or the APK calls `syncHost("http://10.0.2.2:5189")`
-(`RosebuttonNative.syncHost` / host bridge `GET /state`). The APK also exposes its own
-`UsbManager` path for real Android devices with USB OTG. Emulator hardware (`-no-audio`,
+(`RosebuttonNative.syncHost` / host bridge `GET /state`; `syncHost(url?)` falls back to the
+stored `hostRelay.url` when blank, sends the stored `hostRelay.token` as `Authorization: Bearer`
+only to that configured origin, and stores the response as `host_state`). The APK also exposes
+its own `UsbManager` path for real Android devices with USB OTG. Emulator hardware (`-no-audio`,
 `hw.accelerometer=no`, `hw.gyroscope=no`) is not required: the bridge is the component source.
 The owner app uid has prompt-free `su` on andypip vanilla, so resolved profile actions can run
-`su -c 'input keyevent ...'`; without `su` the resolved command is only returned/logged.
+`su -c 'input keyevent ...'` (`RosebuttonNative.press` and `POST /press` execute the resolved
+action, not a dry run); without `su` the resolved command is only returned/logged.
