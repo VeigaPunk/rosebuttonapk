@@ -689,7 +689,14 @@ try {
     check(hasXxt, 'tab label rosebuttonxxt/xxt not found in dump', f);
     check(hasBridge, 'tab label bridge not found in dump', f);
     let detected = 'base';
-    if (mode === 'round2') {
+    if (mode === 'studio') {
+      if (!hasStudio) f.push('tab label studio not found in dump (round-2 APK requires 4 tabs)');
+      const lowerAll = text.toLowerCase();
+      check(lowerAll.includes('opendesign generate'), 'studio page marker "OpenDesign Generate" not found in dump', f);
+      check(lowerAll.includes('image inspector'), 'studio page marker "Image Inspector" not found in dump', f);
+      check(lowerAll.includes('self-improvement'), 'studio page marker "Self-improvement" not found in dump', f);
+      detected = 'round2-studio';
+    } else if (mode === 'round2') {
       if (!hasStudio) f.push('tab label studio not found in dump (round-2 APK requires 4 tabs)');
       detected = 'round2';
     } else if (hasStudio) {
@@ -1729,28 +1736,15 @@ else
     if [ "$tab" = "studio" ]; then
       cp -f "$tabshot" "$STUDIO_SHOT_FILE" 2>/dev/null || true
       sleep 1
-      timeout 30 env \
-        ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
-        "$ROM_BIN" shell 'rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; test -s /data/local/tmp/ui.xml && cat /data/local/tmp/ui.xml' 2>"$WORK_DIR/studio-ui.err" \
-        | tr -d '\r' > "$STUDIO_UI_FILE" || true
-      if STUDIO_UI_OUT="$(validator ui "$STUDIO_UI_FILE" round2)"; then
-        if [ "$STUDIO_TAB_SHA" = "$BRIDGE_TAB_SHA" ] || [ "$STUDIO_TAB_SHA" = "$ROSE_TAB_SHA" ]; then
-          record FAIL studioPage "studio screenshot identical to another tab (sha256=${STUDIO_TAB_SHA}); page did not render distinctly"
-        else
-          record PASS studioPage "studio tab tapped + screenshot ${STUDIO_SHOT_FILE} sha256=${STUDIO_TAB_SHA}; ${STUDIO_UI_OUT}"
-        fi
-      else
-        record FAIL studioPage "${STUDIO_UI_OUT:-studio ui dump failed} (stderr: $(tail -n 1 "$WORK_DIR/studio-ui.err" 2>/dev/null))"
-      fi
-      # Page interaction: swipe inside the studio WebView and require the screenshot to change
-      # (proves the scrollable studio page responds, not just a static/blank frame).
+      # Page interaction first: swipe inside the studio WebView and require the screenshot to
+      # change (proves the scrollable studio page responds, not just a static/blank frame).
       WM_SIZE="$(rom_timeout 20 shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/ {print $2; exit}' || true)"
       SW=540; SH=960
       case "$WM_SIZE" in
         [0-9]*x[0-9]*) SW="${WM_SIZE%x*}"; SH="${WM_SIZE#*x}" ;;
       esac
       SX=$((SW / 2)); SY1=$((SH * 8 / 10)); SY2=$((SH * 35 / 100))
-      rom_timeout 20 shell input swipe "$SX" "$SY1" "$SX" "$SY2" 300 >/dev/null 2>&1 || true
+      rom_timeout 20 shell input swipe "$SX" "$SY1" "$SX" "$SY2" 400 >/dev/null 2>&1 || true
       sleep 1
       timeout 30 env \
         ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
@@ -1764,6 +1758,29 @@ else
         fi
       else
         record FAIL studioScroll "studio scroll screenshot invalid"
+      fi
+      # uiautomator can return a stale tab-only tree or crash once on Android 16 WebView
+      # accessibility events; retry until the dump contains real studio page markers.
+      STUDIO_UI_OUT=""
+      for uattempt in 1 2 3 4; do
+        timeout 25 env \
+          ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
+          "$ROM_BIN" shell 'rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; test -s /data/local/tmp/ui.xml && cat /data/local/tmp/ui.xml' 2>"$WORK_DIR/studio-ui.err" \
+          | tr -d '\r' > "$STUDIO_UI_FILE" || true
+        if STUDIO_UI_OUT="$(validator ui "$STUDIO_UI_FILE" studio)"; then
+          break
+        fi
+        STUDIO_UI_OUT="attempt ${uattempt}: ${STUDIO_UI_OUT:-studio ui dump failed}"
+        sleep 1
+      done
+      if printf '%s' "$STUDIO_UI_OUT" | grep -q '^ok '; then
+        if [ "$STUDIO_TAB_SHA" = "$BRIDGE_TAB_SHA" ] || [ "$STUDIO_TAB_SHA" = "$ROSE_TAB_SHA" ]; then
+          record FAIL studioPage "studio screenshot identical to another tab (sha256=${STUDIO_TAB_SHA}); page did not render distinctly"
+        else
+          record PASS studioPage "studio tab tapped + screenshot ${STUDIO_SHOT_FILE} sha256=${STUDIO_TAB_SHA}; ${STUDIO_UI_OUT}"
+        fi
+      else
+        record FAIL studioPage "${STUDIO_UI_OUT} (stderr: $(tail -n 1 "$WORK_DIR/studio-ui.err" 2>/dev/null))"
       fi
     fi
   done
@@ -1848,6 +1865,15 @@ elif [ ! -f "$LIVE_SCRIPT" ]; then
 elif [ "$HEALTH_OK" -ne 1 ] || [ "$FORWARD_ADDED" -ne 1 ]; then
   record FAIL liveDualsense "bridge HTTP unreachable; cannot relay live frames"
 else
+  # Re-assert the host forward if the private adb server restarted during the UI checks.
+  if [ "$(port_check "$HOST_BRIDGE_PORT")" != "busy" ]; then
+    for _live_fwd_try in 1 2 3 4 5; do
+      rom_timeout 20 adb wait-for-device >/dev/null 2>&1 || true
+      rom_timeout 20 adb forward "tcp:${HOST_BRIDGE_PORT}" "tcp:5190" >/dev/null 2>&1 || true
+      [ "$(port_check "$HOST_BRIDGE_PORT")" = "busy" ] && break
+      sleep 1
+    done
+  fi
   LIVE_OUT="$("$NODE_BIN" "$LIVE_SCRIPT" --root "$REPO_ROOT" --bridge-port "$HOST_BRIDGE_PORT" --evidence "$LIVE_EVIDENCE_FILE" 2>&1)"
   LIVE_RC=$?
   LIVE_DETAIL="$(printf '%s' "$LIVE_OUT" | tail -n 2 | tr '\n' ' ' | cut -c1-400)"
