@@ -85,11 +85,12 @@ with null metrics.
   compared against the baseline golden.
 - Canonical JSON rejects non-finite numbers, negative zero, `undefined`, functions, symbols,
   accessors/non-enumerable properties, holes, non-plain objects and cycles. JSON digest is SHA-256.
-- Mutation safety: returned rows/parse results/colors are mutated between calls, and input colors
-  are mutated between calls; stale cache hits, shared mutable rows or input mutation fail the
-  guard. Guard input fixtures are also checked for mutation.
-- Timed blocks compute a deterministic fingerprint over every output; every timed block must equal
-  the expected fingerprint or the candidate is rejected/fails closed (stateful fakes).
+- Mutation safety: returned rows, returned parse results and colors are mutated between calls, and
+  input colors are mutated between calls; stale cache hits, shared mutable rows or input mutation
+  fail the guard. Guard input fixtures are also checked for mutation.
+- Timed blocks compute a deterministic length-framed fingerprint over every output field; every
+  timed block must equal the expected fingerprint or the candidate is rejected/fails closed
+  (stateful fakes, boundary-shifted fields or split coordinates cannot collide).
 - Measurement: one warmup block per side, then three interleaved pairs `AB, BA, AB`; baseline and
   candidate metrics are the median of their 3 block durations. A candidate is kept iff all guards
   pass and `candidate_ms < baseline_ms * 0.95` (5% noise margin). Rejected candidates revert to
@@ -141,9 +142,11 @@ runs or clean it up.
    missing or its capability probe fails, a separate child process with a minimal env is used
    unless `--require-isolation` (then exit 3).
 4. Parent generates a 16-byte nonce and owns all goldens and the clock. Worker stdout must be
-   exactly nonce-prefixed JSON frames; stray output, malformed frames, oversized frames, extra
-   frames, nonzero exit or trailing bytes fail closed. Block timing is parent `hrtime` between the
-   worker's `block-start` and `block-done` frames; the worker never reports a metric.
+   exactly nonce-prefixed JSON frames (blank lines included); stray output, malformed frames,
+   oversized frames, extra frames, nonzero exit or trailing bytes fail closed. Block timing is
+   parent `hrtime` from sending the `go` handshake (after `block-start`) to receiving
+   `block-done`; the worker waits for `go` before running, and never reports a metric. Worker
+   snapshots used builtins before candidate import and re-verifies them after every guard/block.
 5. Color strategy: isolated baseline guard + candidate guard (including mutation second-pass
    digest) must both equal the parent golden; warmup and every AB/BA block output fingerprint must
    equal the parent-computed expected fingerprint. Each timed candidate block runs a fresh
@@ -158,21 +161,23 @@ Candidate module contract (`--candidate <file>`): a single regular file ≤64 Ki
 `parseColor`/`formatAll`/`fromRgba8` exports (default export accepted too). Functions must be
 synchronous; Promise results are rejected. Built-ins under `tools/selfimprove/candidates/`:
 `good-memo.mjs` (default), `slow-pass.mjs`, `bad-guard.mjs`, `bad-cache.mjs`, `bad-timed.mjs`,
-`throwing.mjs`, `hang.mjs`, `spoof-stdout.mjs` (test-only).
+`throwing.mjs`, `hang.mjs`, `spoof-stdout.mjs`, `spoof-blank.mjs`, `tamper-primitive.mjs`,
+`tamper-late.mjs` (test-only).
 
 Exit codes: `0` clean (candidate may be kept or rejected for no improvement), `1` guard failure /
 tamper / malformed protocol / corrupt history / baseline golden mismatch, `2` worker timeout, `3`
-required isolation unavailable, `4` usage or fixture I/O error. Any failure still writes
-`summary.json` when possible (`--selftest` writes `selftest.json`).
+required isolation unavailable, `4` usage, fixture I/O or output I/O error. Any failure still
+writes `summary.json` when possible (`--selftest` writes `selftest.json`).
 
 ### Host selftest (`--selftest`)
 
 Runs the engine adversarial suite, engine/host golden parity, clean good-candidate keep, wrong
 guard golden rejection, guard-passing slow candidate reversion, mutation-unsafe cache rejection,
-stateful timed-output rejection, stray stdout spoof rejection, throwing candidate rejection,
-timeout kill, tampered color-core
-golden mismatch, missing required isolation, non-finite/negative-zero metric rejection, pixel
-fixture tamper rejection and corrupt history fail-closed. Exits 0 only when every check passes.
+stateful timed-output rejection, fingerprint boundary-shift sensitivity, fake-frame and blank-line
+stdout spoof rejection, import-time and call-time worker primitive tampering rejection, throwing
+candidate rejection, timeout kill, tampered color-core golden mismatch, missing required
+isolation, non-finite/negative-zero metric rejection, pixel fixture tamper/empty-probe rejection
+and corrupt history fail-closed. Exits 0 only when every check passes.
 
 ## Tests
 

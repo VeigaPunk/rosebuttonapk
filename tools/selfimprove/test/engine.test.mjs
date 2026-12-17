@@ -148,6 +148,10 @@ test("pixel fixture tampering (wrong golden pixel, bad base64) fails closed", as
   const badBase64 = await engine.runSelfImprove({ color, fixtures: { pixel: { ...fixture, encodedRgba: "!!!!" } }, now: stepClock() });
   assert.equal(badBase64.ok, false);
   assert.equal(badBase64.error.code, "E_FIXTURE");
+
+  const emptyInvalid = await engine.runSelfImprove({ color, fixtures: { pixel: { ...fixture, invalid: [] } }, now: stepClock() });
+  assert.equal(emptyInvalid.ok, false);
+  assert.equal(emptyInvalid.error.code, "E_FIXTURE");
 });
 
 test("fake equal clock never keeps and merged history is bounded to 64", async () => {

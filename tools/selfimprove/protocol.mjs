@@ -355,8 +355,10 @@ export function createColorMemo(base, limit = 256) {
 // ---------------------------------------------------------------- timed block fingerprints
 
 function fnvPair(text, state) {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
+  const value = String(text);
+  const framed = `${value.length}:${value}`;
+  for (let i = 0; i < framed.length; i += 1) {
+    const code = framed.charCodeAt(i);
     state.h1 = Math.imul(state.h1 ^ code, 0x01000193) >>> 0;
     state.h2 = (Math.imul(state.h2 ^ code, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
   }

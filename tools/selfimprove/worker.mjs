@@ -24,23 +24,47 @@ const processExit = process.exit.bind(process);
 const MAX_FRAME = 1 << 20;
 
 const saved = {
+  arrayIsArray: Array.isArray,
+  arrayEvery: Array.prototype.every,
   arrayPush: Array.prototype.push,
   arraySlice: Array.prototype.slice,
   arrayMap: Array.prototype.map,
+  arrayJoin: Array.prototype.join,
+  arraySort: Array.prototype.sort,
+  arrayIndexOf: Array.prototype.indexOf,
+  arraySome: Array.prototype.some,
   objectKeys: Object.keys,
   objectGetPrototypeOf: Object.getPrototypeOf,
   objectGetOwnPropertyDescriptor: Object.getOwnPropertyDescriptor,
+  objectGetOwnPropertyNames: Object.getOwnPropertyNames,
+  objectGetOwnPropertySymbols: Object.getOwnPropertySymbols,
   numberIsFinite: Number.isFinite,
   numberIsInteger: Number.isInteger,
+  numberIsNaN: Number.isNaN,
+  numberToString: Number.prototype.toString,
+  mathImul: Math.imul,
+  mathMax: Math.max,
+  mathMin: Math.min,
+  mathFloor: Math.floor,
+  stringCharCodeAt: String.prototype.charCodeAt,
+  stringSlice: String.prototype.slice,
+  stringPadStart: String.prototype.padStart,
+  regexpTest: RegExp.prototype.test,
   mapGet: Map.prototype.get,
   mapSet: Map.prototype.set,
   mapHas: Map.prototype.has,
   setAdd: Set.prototype.add,
   setHas: Set.prototype.has,
   charCodeAt: String.prototype.charCodeAt,
+  bufferFrom: Buffer.from,
+  bufferConcat: Buffer.concat,
+  bufferAllocUnsafe: Buffer.allocUnsafe,
   bufferSlice: Buffer.prototype.subarray,
   bufferToString: Buffer.prototype.toString,
   bufferIndexOf: Buffer.prototype.indexOf,
+  fsReadSync: fs.readSync,
+  fsWriteSync: fs.writeSync,
+  processExit: process.exit,
   jsonStringify: JSON.stringify,
   jsonParse: JSON.parse,
 };
@@ -98,28 +122,49 @@ function instantiateCandidate(mod, base) {
 }
 
 function primitivesIntact() {
-  const checks = [
-    Array.prototype.push === saved.arrayPush,
-    Array.prototype.slice === saved.arraySlice,
-    Array.prototype.map === saved.arrayMap,
-    Object.keys === saved.objectKeys,
-    Object.getPrototypeOf === saved.objectGetPrototypeOf,
-    Object.getOwnPropertyDescriptor === saved.objectGetOwnPropertyDescriptor,
-    Number.isFinite === saved.numberIsFinite,
-    Number.isInteger === saved.numberIsInteger,
-    Map.prototype.get === saved.mapGet,
-    Map.prototype.set === saved.mapSet,
-    Map.prototype.has === saved.mapHas,
-    Set.prototype.add === saved.setAdd,
-    Set.prototype.has === saved.setHas,
-    String.prototype.charCodeAt === saved.charCodeAt,
-    Buffer.prototype.subarray === saved.bufferSlice,
-    Buffer.prototype.toString === saved.bufferToString,
-    Buffer.prototype.indexOf === saved.bufferIndexOf,
-    JSON.stringify === saved.jsonStringify,
-    JSON.parse === saved.jsonParse,
-  ];
-  return checks.every(Boolean);
+  if (Array.isArray !== saved.arrayIsArray) return false;
+  if (Array.prototype.every !== saved.arrayEvery) return false;
+  if (Array.prototype.push !== saved.arrayPush) return false;
+  if (Array.prototype.slice !== saved.arraySlice) return false;
+  if (Array.prototype.map !== saved.arrayMap) return false;
+  if (Array.prototype.join !== saved.arrayJoin) return false;
+  if (Array.prototype.sort !== saved.arraySort) return false;
+  if (Array.prototype.indexOf !== saved.arrayIndexOf) return false;
+  if (Array.prototype.some !== saved.arraySome) return false;
+  if (Object.keys !== saved.objectKeys) return false;
+  if (Object.getPrototypeOf !== saved.objectGetPrototypeOf) return false;
+  if (Object.getOwnPropertyDescriptor !== saved.objectGetOwnPropertyDescriptor) return false;
+  if (Object.getOwnPropertyNames !== saved.objectGetOwnPropertyNames) return false;
+  if (Object.getOwnPropertySymbols !== saved.objectGetOwnPropertySymbols) return false;
+  if (Number.isFinite !== saved.numberIsFinite) return false;
+  if (Number.isInteger !== saved.numberIsInteger) return false;
+  if (Number.isNaN !== saved.numberIsNaN) return false;
+  if (Number.prototype.toString !== saved.numberToString) return false;
+  if (Math.imul !== saved.mathImul) return false;
+  if (Math.max !== saved.mathMax) return false;
+  if (Math.min !== saved.mathMin) return false;
+  if (Math.floor !== saved.mathFloor) return false;
+  if (String.prototype.charCodeAt !== saved.stringCharCodeAt) return false;
+  if (String.prototype.slice !== saved.stringSlice) return false;
+  if (String.prototype.padStart !== saved.stringPadStart) return false;
+  if (RegExp.prototype.test !== saved.regexpTest) return false;
+  if (Map.prototype.get !== saved.mapGet) return false;
+  if (Map.prototype.set !== saved.mapSet) return false;
+  if (Map.prototype.has !== saved.mapHas) return false;
+  if (Set.prototype.add !== saved.setAdd) return false;
+  if (Set.prototype.has !== saved.setHas) return false;
+  if (Buffer.from !== saved.bufferFrom) return false;
+  if (Buffer.concat !== saved.bufferConcat) return false;
+  if (Buffer.allocUnsafe !== saved.bufferAllocUnsafe) return false;
+  if (Buffer.prototype.subarray !== saved.bufferSlice) return false;
+  if (Buffer.prototype.toString !== saved.bufferToString) return false;
+  if (Buffer.prototype.indexOf !== saved.bufferIndexOf) return false;
+  if (fs.readSync !== saved.fsReadSync) return false;
+  if (fs.writeSync !== saved.fsWriteSync) return false;
+  if (process.exit !== saved.processExit) return false;
+  if (JSON.stringify !== saved.jsonStringify) return false;
+  if (JSON.parse !== saved.jsonParse) return false;
+  return true;
 }
 
 async function main() {
@@ -193,6 +238,8 @@ async function main() {
         if (digest1 !== null && digest2 !== null && digest1 !== digest2) {
           errors.push("mutation-safety second-pass output differs from the first pass");
         }
+        const primitivesOkay = primitivesIntact();
+        if (!primitivesOkay) errors.push("candidate tampered with worker primitives");
         writeFrame({
           type: "guard",
           side,
@@ -215,7 +262,16 @@ async function main() {
         continue;
       }
       writeFrame({ type: "block-start", side, id });
+      const goLine = readLine();
+      let go = null;
+      try { go = goLine === null ? null : parseJSON(goLine); } catch {}
+      if (!go || go.cmd !== "go" || go.id !== id || go.side !== side) {
+        writeFrame({ type: "block-done", side, id, ok: false, error: "expected go handshake" });
+        continue;
+      }
+      let primitivesTampered = false;
       try {
+        if (!primitivesIntact()) throw new Error("candidate tampered with worker primitives");
         const items = command.items;
         if (!Array.isArray(items) || items.length === 0 || !Number.isInteger(command.iterations) || command.iterations < 1) {
           throw new Error("malformed block request");
@@ -225,9 +281,14 @@ async function main() {
         else if (command.fresh === true) impl = candidateFactory();
         else impl = impls.candidate;
         const digest = runColorBlock(impl, items, command.iterations);
+        if (!primitivesIntact()) {
+          primitivesTampered = true;
+          throw new Error("candidate tampered with worker primitives");
+        }
         writeFrame({ type: "block-done", side, id, ok: true, digest });
       } catch (error) {
         writeFrame({ type: "block-done", side, id, ok: false, error: bound(error?.message ?? error) });
+        if (primitivesTampered) processExit(1);
       }
       continue;
     }

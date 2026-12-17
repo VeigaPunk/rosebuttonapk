@@ -350,7 +350,6 @@ class WorkerClient {
       if (newline < 0) break;
       const line = this.pending.subarray(0, newline).toString("utf8");
       this.pending = this.pending.subarray(newline + 1);
-      if (line.length === 0) continue;
       const prefix = `${this.nonce}:`;
       if (!line.startsWith(prefix)) {
         this.fail(new DriverError("E_TAMPER", "stray non-protocol output from worker", EXIT_GUARD));
@@ -435,6 +434,7 @@ class WorkerClient {
       throw new DriverError("E_TAMPER", `unexpected block-start frame for ${side}`, EXIT_GUARD);
     }
     const t0 = hrtimeMs();
+    this.send({ cmd: "go", side, id });
     const done = await this.nextFrame(`block done ${side}`);
     const t1 = hrtimeMs();
     if (done.type !== "block-done" || done.side !== side || done.id !== id) {
@@ -507,7 +507,7 @@ export function loadCommittedFixtures() {
       typeof sampleGolden.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sampleGolden.sha256) ||
       !Number.isInteger(sampleGolden.width) || !Number.isInteger(sampleGolden.height) ||
       !Array.isArray(sampleGolden.points) || sampleGolden.points.length === 0 ||
-      !Array.isArray(sampleGolden.invalid)) {
+      !Array.isArray(sampleGolden.invalid) || sampleGolden.invalid.length === 0) {
     throw new DriverError("E_FIXTURE", "sample-golden.json has an unexpected shape", EXIT_USAGE);
   }
   return { corpus, colorGolden, sampleGolden };
@@ -554,6 +554,9 @@ export function computeParentGolden(color, corpus, committedGolden) {
 }
 
 export function buildPixelFixture(pngPath, sampleGolden) {
+  if (!Array.isArray(sampleGolden.invalid) || sampleGolden.invalid.length === 0) {
+    throw new DriverError("E_TAMPER", "committed pixel golden has no invalid-coordinate probes", EXIT_GUARD);
+  }
   let fileBytes;
   try { fileBytes = fs.readFileSync(pngPath); } catch (error) {
     throw new DriverError("E_FIXTURE", `sample PNG unreadable: ${bound(error?.message ?? error)}`, EXIT_USAGE);
@@ -600,6 +603,9 @@ export function buildPixelFixture(pngPath, sampleGolden) {
 
 export function guardPixelFixture(meta) {
   const fixture = meta.fixture;
+  if (!Array.isArray(fixture.invalid) || fixture.invalid.length === 0) {
+    throw new DriverError("E_GUARD", "pixel fixture has no invalid-coordinate probes", EXIT_GUARD);
+  }
   const baseline = createBaselinePixelSampler(fixture);
   const cached = createCachedPixelSampler(fixture);
   const errors = [];
@@ -902,7 +908,9 @@ export async function executeRun(rawOptions = {}) {
     if (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 50) {
       throw new DriverError("E_ARGUMENT", "timeout must be an integer >= 50", EXIT_USAGE);
     }
-    fs.mkdirSync(outDir, { recursive: true });
+    try { fs.mkdirSync(outDir, { recursive: true }); } catch (error) {
+      throw new DriverError("E_IO", `output directory unavailable: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+    }
     try { priorHistory = readPriorHistory(outDir); } catch (error) {
       historyOk = false;
       throw error;
@@ -913,8 +921,13 @@ export async function executeRun(rawOptions = {}) {
     const pixelMeta = options.noPixel ? null : buildPixelFixture(options.pngPath, fixtures.sampleGolden);
     const pixelGuard = pixelMeta ? guardPixelFixture(pixelMeta) : null;
     const isolation = resolveIsolation(options);
-    sandboxDir = fs.mkdtempSync(path.join(outDir, ".work-"));
-    prepareSandbox({ sandboxDir, colorPath: options.colorPath, candidatePath: options.candidate });
+    try {
+      sandboxDir = fs.mkdtempSync(path.join(outDir, ".work-"));
+      prepareSandbox({ sandboxDir, colorPath: options.colorPath, candidatePath: options.candidate });
+    } catch (error) {
+      if (error instanceof DriverError) throw error;
+      throw new DriverError("E_FIXTURE", `sandbox preparation failed: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+    }
     client = new WorkerClient({ isolation, sandboxDir, timeoutMs: options.timeoutMs });
     await client.init();
 
@@ -993,8 +1006,12 @@ export async function executeRun(rawOptions = {}) {
         message: colorResult.guard_errors.slice(0, 3).join("; ") || "candidate failed guard",
       };
     }
-    writeJsonAtomic(path.join(outDir, "summary.json"), summaryObj);
-    if (historyOk) writeJsonAtomic(path.join(outDir, "history.json"), mergedHistory);
+    try {
+      writeJsonAtomic(path.join(outDir, "summary.json"), summaryObj);
+      if (historyOk) writeJsonAtomic(path.join(outDir, "history.json"), mergedHistory);
+    } catch (error) {
+      throw new DriverError("E_IO", `output write failed: ${bound(error?.message ?? error)}`, EXIT_USAGE);
+    }
     return { exitCode: ok ? EXIT_OK : EXIT_GUARD, summary: summaryObj, outDir };
   } catch (error) {
     const driven = error instanceof DriverError
@@ -1181,6 +1198,19 @@ export async function executeSelftest(options = {}) {
       return { ok, detail: ok ? `stateful timed candidate rejected: ${round.guard_errors[0]}` : `exit=${res.exitCode} ${bound(JSON.stringify(s).slice(0, 180))}` };
     });
 
+    await check("fingerprint_boundary_unambiguous", () => {
+      const parsed = { ok: true, color: { space: "rgb", coordinates: [0, 0, 0], alpha: 1 }, notation: "rgb" };
+      const row = (label, family) => ({ id: "x", label, family, familyId: "f", text: "t", inGamut: true, mapped: false });
+      const implFor = (rows) => ({ parseColor: () => parsed, formatAll: () => rows, fromRgba8: () => parsed.color });
+      const fpA = runColorBlock(implFor([row("ab", "c")]), ["#000"], 1);
+      const fpB = runColorBlock(implFor([row("a", "bc")]), ["#000"], 1);
+      const samplerFor = (x, y) => ({ sample: () => ({ ok: true, x, y, rgba: [1, 2, 3, 4] }) });
+      const pxA = runPixelBlock(samplerFor(199, 0), [{ x: 0, y: 0 }], 1);
+      const pxB = runPixelBlock(samplerFor(19, 90), [{ x: 0, y: 0 }], 1);
+      const ok = fpA !== fpB && pxA !== pxB;
+      return { ok, detail: ok ? "length-framed fingerprints distinguish boundary-shifted labels and split coordinates" : "fingerprint ambiguity" };
+    });
+
     await check("spoofed_stdout_fail_closed", async () => {
       const res = await executeRun({
         ...baseOpts,
@@ -1188,9 +1218,37 @@ export async function executeSelftest(options = {}) {
         outDir: path.join(workRoot, "spoof-stdout"),
         iterations: 4,
       });
-      const ok = res.exitCode === EXIT_GUARD && res.summary.ok === false && res.summary.error &&
+      const blank = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "spoof-blank.mjs"),
+        outDir: path.join(workRoot, "spoof-blank"),
+        iterations: 4,
+      });
+      const frameRejected = res.exitCode === EXIT_GUARD && res.summary.ok === false && res.summary.error &&
         res.summary.error.code === "E_TAMPER" && /stray|protocol/i.test(res.summary.error.message);
-      return { ok, detail: ok ? "stray stdout frame rejected before init" : `exit=${res.exitCode} ${bound(JSON.stringify(res.summary.error))}` };
+      const blankRejected = blank.exitCode === EXIT_GUARD && blank.summary.ok === false && blank.summary.error &&
+        blank.summary.error.code === "E_TAMPER" && /stray|protocol/i.test(blank.summary.error.message);
+      return { ok: frameRejected && blankRejected, detail: frameRejected && blankRejected ? "fake frame and blank stdout lines rejected before init" : `frame=${frameRejected} blank=${blankRejected}` };
+    });
+
+    await check("worker_primitive_tamper_rejected", async () => {
+      const top = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "tamper-primitive.mjs"),
+        outDir: path.join(workRoot, "tamper-primitive"),
+        iterations: 4,
+      });
+      const late = await executeRun({
+        ...baseOpts,
+        candidate: path.join(CANDIDATES_DIR, "tamper-late.mjs"),
+        outDir: path.join(workRoot, "tamper-late"),
+        iterations: 4,
+      });
+      const topOk = top.exitCode === EXIT_GUARD && top.summary.ok === false &&
+        top.summary.error && top.summary.error.code === "E_TAMPER" && /primitive/i.test(top.summary.error.message);
+      const lateDetail = late.summary.error?.message ?? late.summary.rounds?.[0]?.guard_errors?.join(" ") ?? "";
+      const lateOk = late.exitCode === EXIT_GUARD && late.summary.ok === false && /primitive|tamper/i.test(lateDetail);
+      return { ok: topOk && lateOk, detail: topOk && lateOk ? "import-time and call-time builtin tampering rejected" : `top=${topOk} late=${lateOk} ${bound(JSON.stringify(late.summary.error))}` };
     });
 
     await check("throwing_candidate_fail_closed", async () => {
@@ -1276,13 +1334,18 @@ export async function executeSelftest(options = {}) {
       try { buildPixelFixture(pngPath, tamperedGolden); } catch (error) {
         pointRejected = error instanceof DriverError && error.code === "E_TAMPER";
       }
+      let emptyProbesRejected = false;
+      try { buildPixelFixture(pngPath, { ...fixtures.sampleGolden, invalid: [] }); } catch (error) {
+        emptyProbesRejected = error instanceof DriverError && error.code === "E_TAMPER";
+      }
       const badPng = path.join(workRoot, "tampered.png");
       fs.writeFileSync(badPng, Buffer.concat([fs.readFileSync(pngPath), Buffer.from([0])]));
       let shaRejected = false;
       try { buildPixelFixture(badPng, fixtures.sampleGolden); } catch (error) {
         shaRejected = error instanceof DriverError && error.code === "E_TAMPER";
       }
-      return { ok: pointRejected && shaRejected, detail: pointRejected && shaRejected ? "wrong golden pixel and modified PNG sha rejected" : `point=${pointRejected} sha=${shaRejected}` };
+      const ok = pointRejected && emptyProbesRejected && shaRejected;
+      return { ok, detail: ok ? "wrong golden pixel, empty invalid probes and modified PNG sha rejected" : `point=${pointRejected} empty=${emptyProbesRejected} sha=${shaRejected}` };
     });
 
     await check("corrupt_history_fail_closed", async () => {

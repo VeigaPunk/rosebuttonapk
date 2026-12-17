@@ -296,8 +296,10 @@ function decodeBase64Strict(text) {
 }
 
 function fnvPair(text, state) {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
+  const value = String(text);
+  const framed = `${value.length}:${value}`;
+  for (let i = 0; i < framed.length; i += 1) {
+    const code = framed.charCodeAt(i);
     state.h1 = Math.imul(state.h1 ^ code, 0x01000193) >>> 0;
     state.h2 = (Math.imul(state.h2 ^ code, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
   }
@@ -583,6 +585,16 @@ function guardedColorCheck(base, candidate, corpus, golden) {
         firstRows[0].text = "TAMPERED";
         try { firstRows.push({ id: "extra" }); } catch {}
       }
+      const returnedParsed = parsedForMutation.parsed;
+      if (returnedParsed && returnedParsed.ok === true && returnedParsed.color) {
+        if (Array.isArray(returnedParsed.color.coordinates)) {
+          const coord = returnedParsed.color.coordinates[0];
+          returnedParsed.color.coordinates[0] = isFiniteNumber(coord) ? coord + 0.25 : 0.25;
+        }
+        returnedParsed.notation = "TAMPERED";
+      } else if (returnedParsed && returnedParsed.ok === false && returnedParsed.error) {
+        returnedParsed.error.message = "TAMPERED";
+      }
       const again = candidate.parseColor(parsedForMutation.text);
       const againCanonical = canonicalJSON(again);
       const expectedParsedCanonical = canonicalJSON(baseParsed);
@@ -806,7 +818,9 @@ function normalizePixelFixture(fixtures) {
       { x: 0, y: 0.5, kind: "invalid_coordinate" },
     ];
   } else {
-    if (!Array.isArray(invalid)) throw new EngineFailure("E_FIXTURE", "fixtures.pixel.invalid must be an array");
+    if (!Array.isArray(invalid) || invalid.length === 0) {
+      throw new EngineFailure("E_FIXTURE", "fixtures.pixel.invalid must be a non-empty array of probes");
+    }
     invalid = invalid.map((entry, index) => {
       if (!isPlainObject(entry)) throw new EngineFailure("E_FIXTURE", `fixtures.pixel.invalid[${index}] must be an object`);
       const kind = entry.kind !== undefined ? entry.kind : entry.expectedKind;
@@ -1628,6 +1642,22 @@ export async function adversarialSelfTest(options = {}) {
       return { ok: result.pass && /^[0-9a-f]{64}$/.test(golden.digest), detail: `digest ${golden.digest.slice(0, 16)}…` };
     });
 
+    await runCheck("fingerprint_boundary_unambiguous", () => {
+      const parsed = { ok: true, color: { space: "rgb", coordinates: [0, 0, 0], alpha: 1 }, notation: "rgb" };
+      const baseRow = { id: "x", label: "ab", family: "c", familyId: "f", text: "t", inGamut: true, mapped: false };
+      const shiftedRow = { ...baseRow, label: "a", family: "bc" };
+      const s1 = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+      foldColorParse(s1, parsed, [baseRow]);
+      const s2 = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+      foldColorParse(s2, parsed, [shiftedRow]);
+      const p1 = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+      foldPixelResult(p1, { ok: true, x: 199, y: 0, rgba: [1, 2, 3, 4] });
+      const p2 = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+      foldPixelResult(p2, { ok: true, x: 19, y: 90, rgba: [1, 2, 3, 4] });
+      const ok = fingerprintHex(s1) !== fingerprintHex(s2) && fingerprintHex(p1) !== fingerprintHex(p2);
+      return { ok, detail: ok ? "length-framed fingerprints distinguish boundary-shifted labels and split coordinates" : "fingerprint ambiguity" };
+    });
+
     const guardReject = (candidate, label) => {
       const result = guardedColorCheck(color, candidate, corpus, golden);
       const round = evaluateColorRound({
@@ -1824,8 +1854,12 @@ export async function adversarialSelfTest(options = {}) {
         color, fixtures: { ...fixtures, pixel: { ...fixtures.pixel, encodedRgba: "AAAA" } }, now: syntheticClock(),
       });
       const badFixtureRejected = malformed.ok === false && (malformed.error.code === "E_FIXTURE" || malformed.error.code === "E_BASELINE_GUARD");
+      const emptyInvalid = await runSelfImprove({
+        color, fixtures: { ...fixtures, pixel: { ...fixtures.pixel, invalid: [] } }, now: syntheticClock(),
+      });
+      const emptyInvalidRejected = emptyInvalid.ok === false && emptyInvalid.error.code === "E_FIXTURE";
       const ok = baselineOk && cachedOk && wrongRejected && round.entry.guard_pass && !round.entry.kept &&
-        round.entry.reason === "no_improvement" && badFixtureRejected;
+        round.entry.reason === "no_improvement" && badFixtureRejected && emptyInvalidRejected;
       return { ok, detail: ok ? "pixel baseline/cache guard, invalid coords, tamper and malformed fixture fail closed" : JSON.stringify({ baselineOk, cachedOk, wrongRejected, reason: round.entry.reason, malformed: malformed.error }) };
     });
 

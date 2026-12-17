@@ -136,6 +136,12 @@ test("CLI usage and fixture errors exit 4", () => {
   const missingCandidate = runCli(["--out", tempOut("missing"), "--candidate", path.join(candidates, "does-not-exist.mjs")]);
   assert.equal(missingCandidate.status, EXIT_USAGE, missingCandidate.stderr);
   assert.equal(JSON.parse(missingCandidate.stdout).error.code, "E_FIXTURE");
+
+  const fileAsOut = path.join(tempOut("out-file-parent"), "not-a-directory");
+  fs.writeFileSync(fileAsOut, "x");
+  const badOut = runCli(["--out", fileAsOut, "--iterations", "4"]);
+  assert.equal(badOut.status, EXIT_USAGE);
+  assert.equal(JSON.parse(badOut.stdout).error.code, "E_IO");
 });
 
 test("CLI corrupt history fails closed without overwriting history.json", () => {
