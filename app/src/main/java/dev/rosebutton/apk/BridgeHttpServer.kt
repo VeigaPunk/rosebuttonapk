@@ -1,17 +1,24 @@
 package dev.rosebutton.apk
 
 import android.util.Log
+import dev.rosebutton.apk.bridge.BridgeEventHub
+import dev.rosebutton.apk.bridge.BridgeProtocol
 import dev.rosebutton.apk.bridge.Hex
 import dev.rosebutton.apk.bridge.Json
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
+import java.net.URLDecoder
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Loopback HTTP server on 127.0.0.1:5190 exposing the same operations as window.RosebuttonNative. */
 class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int = BridgeRuntime.PORT) {
@@ -21,8 +28,12 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
     private val workers = Executors.newFixedThreadPool(4) { r ->
         Thread(r, "rosebutton-http").apply { isDaemon = true }
     }
+    @Volatile private var stopped = false
+    private val sseLock = Any()
+    private val sseClients = CopyOnWriteArrayList<SseClient>()
 
     fun start() {
+        stopped = false
         val socket = ServerSocket()
         socket.reuseAddress = true
         socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 16)
@@ -33,10 +44,13 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
     }
 
     fun stop() {
+        stopped = true
         try {
             serverSocket?.close()
         } catch (_: Throwable) {
         }
+        val clients = synchronized(sseLock) { sseClients.toList().also { sseClients.clear() } }
+        for (client in clients) client.close()
         BridgeRuntime.httpListening = false
         workers.shutdownNow()
     }
@@ -54,73 +68,98 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
     }
 
     private fun handle(socket: Socket) {
-        socket.use { s ->
-            try {
-                s.soTimeout = 5000
-                val input = s.getInputStream()
-                val output = s.getOutputStream()
-                val requestLine = readLine(input, 8192) ?: return
-                val parts = requestLine.split(" ")
-                if (parts.size < 2) {
-                    respondJson(output, 400, "Bad Request", Json.stringify(Json.obj("ok" to false, "code" to "E_REQUEST", "message" to "bad request line")))
+        var keepOpen = false
+        try {
+            socket.soTimeout = 5000
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+            val requestLine = readLine(input, 8192) ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) {
+                respondJson(output, 400, "Bad Request", Json.stringify(Json.obj("ok" to false, "code" to "E_REQUEST", "message" to "bad request line")))
+                return
+            }
+            val method = parts[0].uppercase()
+            val target = parts[1]
+            var contentLength = 0
+            var originHeader: String? = null
+            var headerBytes = requestLine.length
+            while (true) {
+                val line = readLine(input, 8192) ?: return
+                if (line.isEmpty()) break
+                headerBytes += line.length
+                if (headerBytes > 32768) {
+                    respondJson(output, 431, "Request Header Fields Too Large", errorBody("E_REQUEST", "headers too large"))
                     return
                 }
-                val method = parts[0].uppercase()
-                val target = parts[1]
-                var contentLength = 0
-                var headerBytes = requestLine.length
-                while (true) {
-                    val line = readLine(input, 8192) ?: return
-                    if (line.isEmpty()) break
-                    headerBytes += line.length
-                    if (headerBytes > 32768) {
-                        respondJson(output, 431, "Request Header Fields Too Large", errorBody("E_REQUEST", "headers too large"))
-                        return
-                    }
-                    val colon = line.indexOf(':')
-                    if (colon > 0 && line.substring(0, colon).trim().equals("Content-Length", ignoreCase = true)) {
-                        val parsed = line.substring(colon + 1).trim().toIntOrNull()
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val headerName = line.substring(0, colon).trim()
+                    val headerValue = line.substring(colon + 1).trim()
+                    if (headerName.equals("Content-Length", ignoreCase = true)) {
+                        val parsed = headerValue.toIntOrNull()
                         if (parsed == null || parsed < 0) {
                             respondJson(output, 400, "Bad Request", errorBody("E_REQUEST", "invalid Content-Length"))
                             return
                         }
                         contentLength = parsed
+                    } else if (headerName.equals("Origin", ignoreCase = true)) {
+                        originHeader = headerValue
                     }
                 }
-                if (contentLength > 1_048_576) {
-                    respondJson(output, 413, "Payload Too Large", errorBody("E_REQUEST", "body too large"))
-                    return
-                }
-                val body = ByteArray(contentLength)
-                var read = 0
-                while (read < contentLength) {
-                    val n = input.read(body, read, contentLength - read)
-                    if (n < 0) break
-                    read += n
-                }
-                val bodyText = String(body, 0, read, Charsets.UTF_8)
-                val path = target.substringBefore('?')
-                val query = target.substringAfter('?', "")
-                if (method == "OPTIONS") {
-                    respond(output, 204, "No Content", "", "application/json; charset=utf-8")
-                    return
-                }
-                route(output, method, path, query, bodyText)
+            }
+            if (contentLength > 1_048_576) {
+                respondJson(output, 413, "Payload Too Large", errorBody("E_REQUEST", "body too large"))
+                return
+            }
+            val body = ByteArray(contentLength)
+            var read = 0
+            while (read < contentLength) {
+                val n = input.read(body, read, contentLength - read)
+                if (n < 0) break
+                read += n
+            }
+            val bodyText = String(body, 0, read, Charsets.UTF_8)
+            val path = target.substringBefore('?')
+            val query = target.substringAfter('?', "")
+            if (isProtocolPath(path)) {
+                keepOpen = handleProtocolRoute(socket, output, method, path, query, originHeader)
+                return
+            }
+            if (method == "OPTIONS") {
+                respond(output, 204, "No Content", "", "application/json; charset=utf-8")
+                return
+            }
+            route(output, method, path, query, bodyText)
+        } catch (_: Throwable) {
+            try {
+                respondJson(socket.getOutputStream(), 500, "Internal Server Error", errorBody("E_INTERNAL", "internal error"))
+            } catch (_: Throwable) {
+            }
+        } finally {
+            if (!keepOpen) {
+                try {
+                    socket.close()
                 } catch (_: Throwable) {
-                    try {
-                        respondJson(s.getOutputStream(), 500, "Internal Server Error", errorBody("E_INTERNAL", "internal error"))
-                    } catch (_: Throwable) {
-                    }
                 }
+            }
         }
     }
 
     private fun queryParameter(query: String, name: String): String? {
         if (query.isEmpty()) return null
         for (part in query.split('&')) {
-            if (part.substringBefore('=') == name) return part.substringAfter('=', "")
+            val key = decodeQueryPart(part.substringBefore('='))
+            if (key == name) return decodeQueryPart(part.substringAfter('=', ""))
         }
         return null
+    }
+
+    private fun decodeQueryPart(value: String): String = try {
+        // String-overload (not decode(String, Charset), API 33+) keeps minSdk 29 working.
+        URLDecoder.decode(value, "UTF-8")
+    } catch (_: Throwable) {
+        value
     }
 
     private fun route(output: OutputStream, method: String, path: String, query: String, body: String) {
@@ -306,5 +345,255 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
         output.write(headers.toByteArray(Charsets.US_ASCII))
         if (bytes.isNotEmpty()) output.write(bytes)
         output.flush()
+    }
+
+    private fun isProtocolPath(path: String): Boolean =
+        path == "/clock" || path == "/events" || path == "/tmux/dictionary"
+
+    /**
+     * Host rosebutton bridge protocol subset on the loopback server: /clock, /events SSE and
+     * /tmux/dictionary. Unlike the legacy unauthenticated routes (wildcard CORS unchanged), these
+     * browser-facing routes echo only the WebView asset origin or a loopback http origin and never
+     * advertise Private-Network access to other origins.
+     */
+    private fun handleProtocolRoute(
+        socket: Socket,
+        output: OutputStream,
+        method: String,
+        path: String,
+        query: String,
+        origin: String?,
+    ): Boolean {
+        if (!protocolOriginAllowed(origin)) {
+            respondPlainJson(output, 403, "Forbidden", Json.stringify(Json.obj("error" to "origin not allowed")))
+            return false
+        }
+        if (method == "OPTIONS") {
+            respondProtocolOptions(output, origin)
+            return false
+        }
+        if (method == "GET") {
+            when (path) {
+                "/clock" -> respondProtocolJson(
+                    output,
+                    200,
+                    "OK",
+                    Json.stringify(BridgeProtocol.clockMap(System.nanoTime() / 1000, System.currentTimeMillis() * 1000)),
+                    origin,
+                )
+                "/tmux/dictionary" -> respondProtocolJson(
+                    output,
+                    200,
+                    "OK",
+                    Json.stringify(BridgeProtocol.tmuxDictionaryMap()),
+                    origin,
+                )
+                "/events" -> return serveEvents(socket, output, query, origin)
+            }
+            return false
+        }
+        respondProtocolJson(
+            output,
+            405,
+            "Method Not Allowed",
+            Json.stringify(Json.obj("error" to "method $method not allowed")),
+            origin,
+        )
+        return false
+    }
+
+    private fun protocolOriginAllowed(origin: String?): Boolean {
+        if (origin == null) return true
+        if (origin == "https://${AssetRequestMapping.HOST}") return true
+        val uri = try {
+            URI(origin)
+        } catch (_: Throwable) {
+            return false
+        }
+        if (!"http".equals(uri.scheme, ignoreCase = true)) return false
+        if (!uri.rawPath.isNullOrEmpty() || uri.rawQuery != null || uri.rawFragment != null || uri.rawUserInfo != null) return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host != "127.0.0.1" && host != "localhost") return false
+        return uri.port == -1 || uri.port in 1..65535
+    }
+
+    private fun appendProtocolCors(headers: StringBuilder, origin: String?) {
+        headers.append("Vary: Origin\r\n")
+        if (origin != null) headers.append("Access-Control-Allow-Origin: $origin\r\n")
+        headers.append("Access-Control-Allow-Methods: GET, OPTIONS\r\n")
+        headers.append("Access-Control-Allow-Headers: Authorization, Content-Type\r\n")
+        headers.append("Access-Control-Allow-Private-Network: true\r\n")
+        headers.append("Access-Control-Max-Age: 600\r\n")
+    }
+
+    private fun respondProtocolJson(output: OutputStream, status: Int, reason: String, json: String, origin: String?) {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 $status $reason\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("Connection: close\r\n")
+            append("Cache-Control: no-store\r\n")
+            appendProtocolCors(this, origin)
+            append("\r\n")
+        }
+        output.write(headers.toByteArray(Charsets.US_ASCII))
+        if (bytes.isNotEmpty()) output.write(bytes)
+        output.flush()
+    }
+
+    private fun respondProtocolOptions(output: OutputStream, origin: String?) {
+        val headers = buildString {
+            append("HTTP/1.1 204 No Content\r\n")
+            append("Content-Length: 0\r\n")
+            append("Connection: close\r\n")
+            append("Cache-Control: no-store\r\n")
+            appendProtocolCors(this, origin)
+            append("\r\n")
+        }
+        output.write(headers.toByteArray(Charsets.US_ASCII))
+        output.flush()
+    }
+
+    private fun respondPlainJson(output: OutputStream, status: Int, reason: String, json: String) {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 $status $reason\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("Connection: close\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("\r\n")
+        }
+        output.write(headers.toByteArray(Charsets.US_ASCII))
+        if (bytes.isNotEmpty()) output.write(bytes)
+        output.flush()
+    }
+
+    /**
+     * `/events` SSE stream for rosebutton's capture/bridge/client.ts. The writer runs on its own
+     * daemon thread so a long-lived stream never occupies the 4-thread request pool; the socket is
+     * handed off from [handle] (keepOpen=true) and closed by [SseClient.close].
+     */
+    private fun serveEvents(socket: Socket, output: OutputStream, query: String, origin: String?): Boolean {
+        val session = BridgeProtocol.validSession(queryParameter(query, "session"))
+        if (session == null) {
+            respondProtocolJson(
+                output,
+                400,
+                "Bad Request",
+                Json.stringify(Json.obj("error" to "session must be 1..128 safe characters")),
+                origin,
+            )
+            return false
+        }
+        val client = SseClient(socket, output, session)
+        return try {
+            val accepted = synchronized(sseLock) {
+                if (stopped) {
+                    false
+                } else {
+                    sseClients.add(client)
+                    true
+                }
+            }
+            if (!accepted) {
+                client.close()
+                return false
+            }
+            // Register the subscriber before the response becomes visible to the client, so an
+            // immediate POST /frame after EventSource "open" cannot race past a live listener.
+            runtime.addEventListener(client.listener)
+            if (client.isClosed) {
+                client.close()
+                return false
+            }
+            val headers = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: text/event-stream; charset=utf-8\r\n")
+                append("Cache-Control: no-cache, no-transform\r\n")
+                append("Connection: keep-alive\r\n")
+                append("X-Accel-Buffering: no\r\n")
+                appendProtocolCors(this, origin)
+                append("\r\n")
+            }
+            output.write(headers.toByteArray(Charsets.US_ASCII))
+            output.write(": rosebutton bridge\nretry: 2000\n\n".toByteArray(Charsets.UTF_8))
+            output.flush()
+            client.start()
+            true
+        } catch (_: Throwable) {
+            client.close()
+            false
+        }
+    }
+
+    private inner class SseClient(
+        private val socket: Socket,
+        private val output: OutputStream,
+        private val session: String,
+    ) {
+        private val queue = LinkedBlockingQueue<LinkedHashMap<String, Any?>>(SSE_QUEUE_CAPACITY)
+        private val closed = AtomicBoolean(false)
+        private var arrivalIndex = 0
+        @Volatile private var thread: Thread? = null
+
+        val listener = BridgeEventHub.Listener { observations ->
+            for (observation in observations) {
+                if (closed.get() || !queue.offer(observation)) {
+                    close()
+                    return@Listener
+                }
+            }
+        }
+
+        fun start() {
+            val worker = Thread({ run() }, "rosebutton-sse").apply { isDaemon = true }
+            thread = worker
+            worker.start()
+            if (closed.get()) worker.interrupt()
+        }
+
+        private fun run() {
+            try {
+                while (!closed.get()) {
+                    val observation = queue.poll(SSE_KEEPALIVE_MS, TimeUnit.MILLISECONDS)
+                    if (closed.get()) break
+                    if (observation == null) {
+                        output.write(": keepalive\n\n".toByteArray(Charsets.US_ASCII))
+                        output.flush()
+                        continue
+                    }
+                    val outgoing = LinkedHashMap<String, Any?>(observation)
+                    outgoing["sessionId"] = session
+                    outgoing["arrivalIndex"] = arrivalIndex++
+                    val frame = "id: ${outgoing["obsId"]}\nevent: observation\ndata: ${Json.stringify(outgoing)}\n\n"
+                    output.write(frame.toByteArray(Charsets.UTF_8))
+                    output.flush()
+                }
+            } catch (_: InterruptedException) {
+            } catch (_: Throwable) {
+            } finally {
+                close()
+            }
+        }
+
+        val isClosed: Boolean get() = closed.get()
+
+        fun close() {
+            runtime.removeEventListener(listener)
+            if (!closed.compareAndSet(false, true)) return
+            sseClients.remove(this)
+            try {
+                socket.close()
+            } catch (_: Throwable) {
+            }
+            if (thread !== Thread.currentThread()) thread?.interrupt()
+        }
+    }
+
+    private companion object {
+        const val SSE_QUEUE_CAPACITY = 256
+        const val SSE_KEEPALIVE_MS = 15_000L
     }
 }
