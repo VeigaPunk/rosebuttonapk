@@ -10,6 +10,7 @@
 //
 // Usage:
 //   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,profiles}[,self-improve]
+//   node tools/sync-assets.mjs --write   explicit write mode (same as no flags)
 //   node tools/sync-assets.mjs --check   build the expected tree and fail if assets differ
 //
 // Node 24 ESM, zero dependencies.
@@ -38,9 +39,10 @@ const OPTIONAL_MANAGED_DIRS = ["self-improve"];
 
 function usage() {
   return [
-    "Usage: node tools/sync-assets.mjs [--check]",
+    "Usage: node tools/sync-assets.mjs [--write | --check]",
     "",
     "  (no flags)  rebuild/sync app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,profiles} (+ self-improve when web/self-improve exists)",
+    "  --write     explicit write mode (same as no flags)",
     "  --check     fail (exit 1) if synced assets differ from sources/pages",
     "",
     "Environment: RB_ROSEBUTTON_DIR, RB_ROSEBUTTONXXT_DIR, RBAPK_TMP",
@@ -322,13 +324,16 @@ function compareTrees(expectedDir, actualDir) {
 function main() {
   const args = process.argv.slice(2);
   let check = false;
+  let write = false;
   for (const arg of args) {
     if (arg === "--check") check = true;
+    else if (arg === "--write") write = true;
     else if (arg === "--help" || arg === "-h") {
       console.log(usage());
       return;
     } else fail(`unknown argument: ${arg}\n${usage()}`, 2);
   }
+  if (check && write) fail("--write and --check are mutually exclusive\n" + usage(), 2);
 
   try {
     mkdirSync(RUN_DIR, { recursive: true });
