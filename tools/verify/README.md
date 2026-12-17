@@ -1,26 +1,31 @@
 # Verification harness (`tools/verify/`)
 
 Zero-dependency verification scripts for the integrated `rosebuttonapk` repository
-(Android APK baseline + host DualSense bridge). All three scripts are read-only with
-respect to repository sources: outputs go under `/fast/scratch/rosebuttonapk/evidence/`
-and scratch files under `/fast/scratch/rosebuttonapk/tmp/verify*/`.
+(Android APK baseline + host DualSense bridge + round-2 surfaces). Scripts are read-only with
+respect to repository sources: outputs go under `/fast/scratch/rosebuttonapk/evidence/` and
+scratch files under `/fast/scratch/rosebuttonapk/tmp/`.
 
-Run them from the repository root after integration:
+Run from the repository root after integration:
 
 ```sh
-node tools/verify/verify-host.mjs        # host gates: bridge tests, profile check, sync-assets, gradle, APK, fixtures
-node tools/verify/verify-assets.mjs      # optional: offline WebView assets + static server check
+node tools/verify/verify-host.mjs        # host gates: bridge tests, self-improve, profile, sync-assets, gradle, APK, fixtures, spatial CLI, image verify, release APK
+node tools/verify/verify-assets.mjs      # offline WebView assets + static server check (WebSurfaces)
 tools/verify/verify-emulator.sh          # isolated andypip vanilla ROM end-to-end verification
+node tools/verify/verify-image.mjs       # offline image/fixture/colour/mock-AMR gate (also run by verify-host)
+node tools/verify/verify-live-dualsense.mjs --bridge-port 5190   # optional read-only live DualSense relay (hardware-gated)
 ```
 
 All scripts exit `0` on PASS (SKIP allowed) and non-zero on any FAIL. Optional slices
-that are not present yet are reported as `SKIP` rather than `FAIL`.
+that are not present yet are reported as `SKIP` rather than `FAIL`; the scripts stay
+safe on the base checkout (base 3-tab debug APK) and enable stricter checks as round-2
+files/endpoints appear.
 
 Prerequisites on this host:
 
-- Node 24 via fnm (`~/.local/share/fnm/aliases/default/bin/node`); both `.mjs` scripts
+- Node 24 via fnm (`~/.local/share/fnm/aliases/default/bin/node`); all `.mjs` scripts
   use only Node built-ins.
-- Android SDK at `/home/vgpnk/Android/Sdk` with `build-tools/*/aapt2` (for badging).
+- Android SDK at `/home/vgpnk/Android/Sdk` with `build-tools/*/{aapt2,apksigner,zipalign}`
+  (prefers 36.0.0).
 - `andypip-rom` at `/home/vgpnk/Projects/andypip/rom/bin/andypip-rom` with the built
   vanilla ROM image (for the emulator script), plus `curl`, `ss`, `timeout`.
 - The emulator script resolves a working Node >= 18 itself, preferring the fnm alias.
@@ -29,6 +34,7 @@ Prerequisites on this host:
 
 ```sh
 node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]
+[REQUIRE_RELEASE=1] [RBAPK_RELEASE_APK=<path>]
 ```
 
 Default root is resolved from the script location (`tools/verify/../..`), default
@@ -39,57 +45,162 @@ Checks (in order):
 | id | what it runs | missing slice |
 |---|---|---|
 | `dualsenseBridgeTests` | `node --test --test-reporter=tap tools/dualsense-bridge/test/*.test.mjs`; requires TAP summary with tests > 0, pass > 0, fail = 0, cancelled = 0 | `SKIP` if `tools/dualsense-bridge` absent; `FAIL` if present without tests |
+| `selfImproveTests` | `node --test --test-reporter=tap tools/selfimprove/test/*.test.mjs`; same TAP requirements | `SKIP` if `tools/selfimprove` is absent; `FAIL` if the slice exists without `test/*.test.mjs` |
+| `selfImproveSelftest` | `node tools/selfimprove/run.mjs --selftest --out <scratch>/selfimprove-out` (cwd scratch, timeout 180 s); requires exit 0, parseable JSON summary with `ok:true`, `schema` starting `rosebutton.selfimprove.`, >= 10 all-pass checks including adversarial ids matching golden/tamper/throw/timeout/nonfinite/metric/adversarial | `SKIP` if `tools/selfimprove/run.mjs` absent |
 | `profileCheck` | `node tools/profile-check.mjs profiles/android.toml --json` (must exit 0 and emit JSON with `ok !== false`) | `SKIP` if checker absent |
 | `syncAssetsCheck` | `node tools/sync-assets.mjs --check` | `SKIP` if script absent |
 | `gradleBuild` | `ANDROID_HOME=/home/vgpnk/Android/Sdk TMPDIR=/fast/scratch/rosebuttonapk/tmp/verify/gradle ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain` (timeout 900 s) | `FAIL` if `gradlew` missing |
-| `androidUnitTests` | parses `app/build/test-results/testDebugUnitTest/TEST-*.xml`; requires executed tests (`tests - skipped`) > 0 and 0 failures/errors | `FAIL` if gradle failed or no results |
+| `androidUnitTests` | parses `app/build/test-results/testDebugUnitTest/TEST-*.xml`; requires executed tests (`tests - skipped`) > 0 and 0 failures/errors; if round-2 production files exist, also requires `SpatialTest` (`Spatial.kt`), `OpenDesign*Test` (`OpenDesignModels.kt`) and `Settings*Test` (`Settings.kt`) suites | `FAIL` if gradle failed, no results, or required suites missing |
 | `apkExists` | `app/build/outputs/apk/debug/app-debug.apk` exists and non-empty | `FAIL` |
 | `apkBadging` | `aapt2 dump badging` requires package `dev.rosebutton.apk`, `minSdkVersion:'29'`, `targetSdkVersion:'36'` | `FAIL` |
 | `apkLaunchableActivity` | badging launchable-activity is `dev.rosebutton.apk.MainActivity` | `FAIL` |
 | `fixturesFormat` | `fixtures/` has >= 40 `.hex` files: 50-line 64-byte USB `0x01` report fixtures + one 41-byte feature `0x05` `calibration.hex` | `FAIL` |
 | `fixtureParityCli` | host bridge CLI `parse-input @fixtures/<name> --calibration @fixtures/calibration.hex --json` (requires `ok:true`, `count:50`, input + full physics) for `rest`, `touch-two`, `cross-pressed`, `left-stick-up`, `r2-half`, `nose-up-60`, `pitch-roll-30-45`; plus single-hex `parse-input <rest line1> --calibration @fixtures/calibration.hex --json` (`ok:true`, `count:1`) | `SKIP` if bridge CLI absent |
+| `spatialFixturesParity` | when `fixtures/spatial/expected.json` exists: runs bridge CLI `spatial --input @fixtures/<name>.hex --calibration @fixtures/calibration.hex --json` for all 39 report fixtures and compares `text` exactly + snapshot fields with tolerance 1e-9 (extra top-level `extensions` allowed; unexpected fields rejected); also asserts 39 fixtures/golden entries match 1:1 | `SKIP` if `fixtures/spatial/expected.json` absent on base; `FAIL` if `tools/dualsense-bridge/src/spatial.mjs` exists without golden, or golden exists but CLI missing |
 | `commandGrammarCli` | bridge CLI `command "rumble 200 120 100" --json` (48 B USB / 78 B BT frames, flags, interpretation, args/duration) and `command "rumble 999 0 100" --json` (exit 1, JSON `{ok:false, code:"E_RANGE", message}`) | `SKIP` if bridge CLI absent |
+| `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls); requires exit 0 and evidence `ok:true` with `counts.fail === 0` | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
+| `releaseApkExists` | `dist/rosebuttonapk-0.2.0-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
+| `releaseApkSignature` | `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`; exit 0, v2 or v3 scheme verified true, signer DN present and not `Android Debug`, records public DN + cert SHA-256 | `SKIP` when no release APK; `FAIL` if release present but tool/signature fails |
+| `releaseApkZipalign` | `zipalign -c -v 4 <apk>` exit 0 | `SKIP` when no release APK |
+| `releaseApkBadging` | `aapt2 dump badging` on release APK: package `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity`, no `application-debuggable`, versionCode 2 / versionName 0.2.0, permissions only `INTERNET` | `SKIP` when no release APK |
 
-Evidence JSON (`rosebutton.verify.host.v1`) contains `ok`, `counts`, every check's
-`status`/`detail` (with command, exit code, duration and clipped output on failure),
-and a human `summary` array. The human summary is also printed to stdout.
+Evidence JSON (`rosebutton.verify.host.v2`, additive over v1) contains `ok`, `counts`,
+every check's `status`/`detail` (with command, exit code, duration and clipped output on
+failure), `artifacts` (`image_verify`, `release_apk`) and a human `summary` array.
+The human summary is also printed to stdout. Release checks never print keystore
+passwords; only the public certificate DN/digest are recorded.
+
+## `verify-image.mjs`
+
+```sh
+node tools/verify/verify-image.mjs [--root <dir>] [--evidence <path>] [--fixtures <dir>]
+                                   [--live-free] [--paid] [--confirm-spend] [--out-dir <dir>]
+```
+
+Default mode is **offline**: zero network (except a loopback `127.0.0.1:0` mock AMR
+server), zero paid calls, zero file writes outside the evidence JSON. Default evidence
+is `/fast/scratch/rosebuttonapk/evidence/image-verify.json`, fixtures are
+`fixtures/image/` (`golden.json`, `catalog-flare.json`, `apple.png`, `small-rgba.png`,
+`small-palette-trns.png`, `small-rgb16.png`, `interlaced.png`; provenance in
+`fixtures/image/README.md`).
+
+Offline checks:
+
+- `fixturesPresent`: fixture sha256/bytes match `fixtures/image/golden.json`;
+- `pngDecodeGolden` / `sampleDecodeGolden`: an independent in-script strict PNG decoder
+  (signature, chunk CRC, IHDR/PLTE/tRNS/IDAT ordering, inflate, filters 0-4, bit depths
+  1-16, 16-bit high byte, unknown ancillary chunks CRC-checked, rejects interlaced)
+  decodes all fixtures and `app/src/main/assets/rosebuttonxxt/sample.png` and matches
+  every golden RGBA point exactly (0 tolerance);
+- `pngNegativeCases`: rejects synthetic bad CRC, truncated IDAT, trailing bytes,
+  missing PLTE, bad filter, zero width, interlaced and oversized PNGs;
+- `colorParity`: imports the bundled
+  `app/src/main/assets/rosebuttonxxt/src/color/index.js`; checks 43 registry ids exact
+  order, `fromRgba8`/`formatAll` selected rows exact text for golden pixels (including
+  alpha `0.502`, alpha 0 palette entry), and `parseColor` cases (hex/named/oklch/empty/
+  invalid);
+- `syntheticGeneratedContract`: decodes an in-memory 1024×1024 synthetic red PNG,
+  checks center exact and the semantic tolerance helper (generated red center delta
+  6 <= 32 passes; `#00ff00` delta 255 fails);
+- `mockAmr`: loads `fixtures/image/catalog-flare.json` (pinned bytes/sha256; single
+  `gpt-image-2.6-flare` entry with 15 aspect/resolution pairs, quality/output_format
+  enums, pricing low `$0.008704`), validates the dry-run request/body contract and
+  illegal pair / size-vs-output / unpublished option rejection with a local validator,
+  serves the catalog via a loopback mock server and asserts GET only, POST count 0,
+  sentinel token never echoed. This is a fixture/contract check of the mock wire; the
+  production Kotlin `OpenDesign*`/`Settings*` wire and transport code is exercised by
+  the required `OpenDesign*Test`/`Settings*Test` JUnit suites in `androidUnitTests`;
+- `secretScan`: evidence must not contain the sentinel token, `Bearer ...`, or
+  `sk-...` keys.
+
+Optional modes (never part of the default gate):
+
+- `--live-free`: SKIP unless both `RBAPK_IMAGE_API_BASE` and `RBAPK_IMAGE_API_KEY` are
+  set; when set, performs only a GET catalog request (no POST, no files), never prints
+  the key.
+- `--paid --confirm-spend`: guarded opt-in, only active when `RBAPK_PAID_IMAGE=1` and
+  credentials are configured. Without `--confirm-spend` the command exits 2; with
+  confirm but without the env flag/credentials it records SKIP and exits 0. When fully
+  enabled it submits exactly one `gpt-image-2.6-flare` low/1:1/1K red prompt POST (no
+  retry), polls the task, downloads the asset without Authorization, verifies it with
+  the independent PNG decoder, checks center within ±32 per channel of `#ff0000`,
+  archives image + sidecar (no signed URL query strings/secrets) under a fresh
+  `--out-dir`, and records `submit_count`, `post_count` and pricing in evidence.
+
+## `verify-live-dualsense.mjs` (optional)
+
+```sh
+node tools/verify/verify-live-dualsense.mjs [--root <dir>] [--bridge-port 5190]
+     [--hidraw <path>] [--capture-ms 1000] [--calibration <file>] [--evidence <path>]
+     [--replay-hex <file>]
+```
+
+Read-only live DualSense relay into an already-run isolated APK emulator bridge
+(usually invoked by `verify-emulator.sh` only when `RBAPK_LIVE_DUAL=1`):
+
+- opens hidraw with `O_RDONLY | O_NONBLOCK` and only reads 64-byte USB `0x01` reports;
+  **never writes hidraw, never calls `/command`, never reads feature reports**;
+- discovers a Sony/DualSense device via `/sys/class/hidraw/hidraw*/device/uevent`
+  (`054c:0ce6` / DualSense), or uses `--hidraw`/`RBAPK_HIDRAW`; SKIPs cleanly (exit 0)
+  when no device is present, FAILs if a device exists but is unreadable;
+- posts `fixtures/calibration.hex` (or `--calibration`) to `/calibration`, forwards
+  captured lines to `/frame`, then GETs `/state` and `/spatial`; validates `/spatial`
+  shape/text format, computes an independent reference spatial snapshot from
+  `/state.input` (normalized sticks, deadzone 0.2, 8-way sectors, dpad/nav priority,
+  touch norm/cell/zone) and compares within 1e-9 (pose vs `/state.physics` within 2°),
+  checks physics count >= 2 and rate 200-300 Hz; evidence never records serial/MAC.
 
 ## `verify-emulator.sh`
 
 ```sh
-tools/verify/verify-emulator.sh [--apk <path>] [--help]
+tools/verify/verify-emulator.sh [--apk <path>] [--port <n>] [--adb-port <n>]
+     [--bridge-port <n>] [--relay-port <n>] [--state-dir <dir>] [--instance <name>]
+     [--evidence-dir <dir>] [--label <name>] [--no-live] [--debug] [--help]
 ```
 
-Default APK is `app/build/outputs/apk/debug/app-debug.apk`. All `andypip-rom`
-invocations run with an isolated environment (never the default instance or the
-shared adb server on 5037):
+Environment overrides: `ANDYPIP_STATE`, `ANDYPIP_INSTANCE`, `ANDYPIP_PORT`,
+`ANDYPIP_ADB_PORT`, `APK_PATH`, `EVIDENCE_DIR`, `VERIFY_BRIDGE_PORT`,
+`VERIFY_RELAY_PORT`, `REQUIRE_RELEASE=1`, `RBAPK_LIVE_DUAL=1`.
 
-```sh
-ANDYPIP_STATE=/fast/scratch/rosebuttonapk/tmp/verify-andypip-state
-ANDYPIP_INSTANCE=rosebuttonapk-verify
-ANDYPIP_PORT=5730
-ANDYPIP_ADB_PORT=15730
-```
+Isolation defaults: emulator `5730/5731`, private adb server `15730`, host forward
+`5190` -> guest `5190`, reserved relay port `5189` (validated for distinctness and
+forbidden-set membership, not bound by this script), state
+`/fast/scratch/rosebuttonapk/tmp/verify-andypip-state`, instance
+`rosebuttonapk-verify`. Forbidden ports (live demo `5590/5037`, parent instance
+`5582/5583/15042`, AVD `5554/5555`, plus `5037`) are rejected before boot; emulator
+port must be even; all host ports must be distinct and free (fail-closed `ss`
+preflight). The script never touches the shared adb server on `5037` or stops any
+instance other than its own.
 
-The script clears stale evidence outputs at startup (leaving a failure placeholder
-until the run completes), preflights host ports `5730`, `5731` (guest adb), `15730`
-(private adb server) and `5190` (APK bridge forward) via `ss` (fail-closed if the
-probe fails), and fails before booting if any is listening. It then:
+Default APK selection: `--apk`/`APK_PATH` if given, else
+`app/build/outputs/apk/release/app-release.apk` when present, else
+`app/build/outputs/apk/debug/app-debug.apk` (`--debug` forces the debug path).
+`--label <name>` suffixes evidence filenames; when `--label` is omitted a release APK
+defaults to the `-release` suffix so it never overwrites an unsuffixed debug/round-1
+evidence set. Before installing, any prior `dev.rosebutton.apk` in the isolated
+instance is uninstalled (signature-change safety) and the install is verified via
+`dumpsys package`; uninstall failures are reported as `FAIL`.
+
+The script clears stale evidence outputs at startup (own files only), writes a failure
+placeholder until the run completes, then:
 
 1. boots headless with `andypip-rom run` (420 s timeout), confirms
    `sys.boot_completed=1`, wakes the screen (`input keyevent KEYCODE_WAKEUP`,
    `wm dismiss-keyguard`), verifies `dumpsys power` reports Awake, and clears logcat
    (`logcat -b all -c`, recorded as `logcatClear`);
 2. installs the APK (`andypip-rom install`), starts
-   `am start -W -n dev.rosebutton.apk/.MainActivity`, and waits up to 30 s for the
-   activity to appear as resumed in `dumpsys activity activities`;
+   `am start -W -n dev.rosebutton.apk/.MainActivity`, waits up to 30 s for the
+   activity to appear resumed in `dumpsys activity activities`, and checks installed
+   package metadata via `dumpsys package` (`apkMetadata`: version name/code,
+   debuggable flag; release 0.2.0/non-debuggable required when the APK path is a release
+   build or `REQUIRE_RELEASE=1`);
 3. forwards `tcp:5190` via the private adb (`andypip-rom adb forward tcp:5190 tcp:5190`)
    and waits for `GET /health` on `127.0.0.1:5190`;
 4. probes `GET /health` (accepts the APK shape `{ok, bridge:"rosebutton", version,
    port, profile, hardware:{usb,loopback}}` as well as the host-bridge shape),
-   `/components` (all six components), `/state` (schema, touchpad, profile,
-   components), `/profile` (profile `android`, buttons 21, 21 mappings, cross mapped
-   with non-empty `action_raw`);
+   `/components` (all six components; contract keeps exactly the existing 6 ids),
+   `/state` (schema, touchpad, profile, components), `/profile` (profile `android`,
+   buttons 21, 21 mappings, cross mapped with non-empty `action_raw`);
 5. POSTs line 1 of `fixtures/rest.hex` to `/frame`, then the remaining 49 reports so
    the physics window is populated, and POSTs `rumble 200 120 100` to `/command`;
 6. immediately GETs `/state` and validates schema, input, physics (count >= 2,
@@ -101,37 +212,82 @@ probe fails), and fails before booting if any is listening. It then:
    `cross` press (`duration_ms:0`, arms the `_long` timer; `action` may be null)
    followed by release (`duration_ms:50`), requiring a non-null resolved action
    (`action.raw/type/kind`, `android_command` for `android:key` mappings);
-8. captures `adb exec-out screencap -p` to
-   `/fast/scratch/rosebuttonapk/evidence/emulator-bridge.png` and validates it with
+8. **Round-2 surface detection is base-safe**: after `/health`, the script probes the
+   five round-2 GET routes (`/spatial`, `/settings`, `/services`,
+   `/openDesign/catalog`, `/self-improve`). If all return 404/501 the APK is
+   classified as base 3-tab and all round-2 checks are reported `SKIP`; any non-404
+   among them marks `round2` (mixed/partial surfaces are classified round-2 and the
+   missing/invalid routes then `FAIL` instead of being skipped), where the following
+   must be present and valid:
+   - `httpSpatial`: `GET /spatial` -> `{ok:true,text,spatial}` with 200 ms window,
+     `flat face up` pose after the rest window, stick/nav/dpad/touch fields, and text
+     line `space <Hz>, <N> reports | pose pitch ... roll ... deg | tilt ... | nav ...`
+     matching the snapshot pose; `stateSpatialMatch` GETs `/state` and requires its
+     `spatial` field to match `/spatial.spatial` within 1e-9 (`extensions` optional);
+   - `httpSettings`: `GET /settings` -> `rosebutton.settings.v1` sanitized fields
+     (`openDesign.model = gpt-image-2.6-flare`, `hostRelay`, `localModel`,
+     `probeTimeoutMs` in 500..5000, booleans `hasApiKey`/`hasToken`, no raw secret
+     fields/values);
+   - `httpServices`: `GET /services` (25 s timeout) -> `{ok:true,checked_at,services}`
+     with per-service `{configured,ok,...}` and no secrets/Bearer tokens;
+   - `httpOpenDesignCatalog`: `GET /openDesign/catalog` -> bundled catalog with
+     `defaultModel = gpt-image-2.6-flare` and the flare model present;
+   - `httpSelfImprove`: `GET /self-improve` -> `{ok:true,...}` (404 is a `FAIL` in
+     round-2 mode);
+   - `imageRouteGuard` / `imageRouteTraversal`: loopback
+     `GET /opendesign/generated/test-id` and a traversal path must return 403/404
+     and never PNG bytes or `/etc/passwd`;
+9. captures `adb exec-out screencap -p` to `emulator-bridge.png` and validates it with
    a built-in Node PNG decoder (signature, IHDR/IEND, inflate, filters, dimensions,
    mean brightness > 0.001 so a screen-off all-black frame fails);
-9. captures `uiautomator dump` to
-   `/fast/scratch/rosebuttonapk/evidence/emulator-ui.xml` (up to 5 attempts) and
-   requires the hierarchy, package `dev.rosebutton.apk`, and the three tab labels
-   `rosebutton`, `rosebuttonxxt`, `bridge`;
-10. checks the app process, reads `logcat -b crash -d` and app logcat
-    (`--pid=<pid>`, falling back to full `logcat -d`), fails if either buffer is
-    unreadable, and fails on `FATAL EXCEPTION`, `ANR`, or crash-buffer entries for
-    `dev.rosebutton.apk`;
-11. removes the adb forward, stops the instance (`andypip-rom stop`, 150 s timeout)
+10. captures `uiautomator dump` to `emulator-ui.xml` (up to 5 attempts) and validates
+    the hierarchy, package `dev.rosebutton.apk`, and tab labels: 3 tabs
+    (`rosebutton`, `rosebuttonxxt` or short `xxt`, `bridge`) on base; 4 tabs adding
+    `studio` on round-2 (labels may shorten `xxt`, not drop a tab). Surface
+    classification is reconciled with the UI: a 4-tab/studio UI with all round-2
+    probes 404 fails as inconsistent, and a 3-tab UI with any non-404 probe fails the
+    round-2 studio requirement;
+11. on round-2: taps each tab from its UI bounds (`uiTab_rosebutton`, `uiTab_xxt`,
+    `uiTab_bridge`, `uiTab_studio`), captures `emulator-tab-<tab>.png`, validates each
+    screenshot, then checks `studioPage` (studio UI dump `emulator-ui-studio.xml` and
+    `emulator-studio.png` must differ from the bridge/rosebutton screenshots, proving
+    the studio page actually switched and rendered) and `studioScroll` (swipes inside
+    the studio WebView and requires `emulator-studio-scroll.png` to differ from the
+    pre-scroll studio screenshot, proving the scrollable studio page responds);
+12. checks the app process, reads `logcat -b crash -d` and app logcat (`--pid=<pid>`,
+    falling back to full `logcat -d`), fails if either buffer is unreadable, and fails
+    on `FATAL EXCEPTION`, `ANR`, or crash-buffer entries for `dev.rosebutton.apk`;
+    on round-2 also runs `noSecretLeak` scanning HTTP response JSON, logcat, UI XMLs
+    for `sk-...` keys, `Bearer ...` tokens, secret-valued JSON fields, and signed URL
+    query parameters;
+13. optional `liveDualsense` (SKIP by default; enabled only with `RBAPK_LIVE_DUAL=1`
+    and not `--no-live`): runs `verify-live-dualsense.mjs` against the forwarded
+    bridge; read-only hidraw capture; SKIPs cleanly if no device; evidence in
+    `emulator-live-dualsense.json`;
+14. removes the adb forward, stops the instance (`andypip-rom stop`, 150 s timeout)
     in a trap, reaps a leftover isolated private adb server/forward if the emulator
-    died early (only `ANDYPIP_ADB_PORT=15730`, never 5037), and verifies the ports
+    died early (only the configured `ADB_PORT`, never 5037), and verifies the ports
     are released, `andypip-rom status` reports `state stopped`, and no emulator/qemu
     process remains for the instance directory.
 
-Outputs under `/fast/scratch/rosebuttonapk/evidence/`:
+Outputs under `/fast/scratch/rosebuttonapk/evidence/` (suffixed with `-<label>` when
+`--label` is used):
 
-- `emulator-verify.json` (`rosebutton.verify.emulator.v1`: `ok`, `counts`, `checks`,
-  ports, artifacts, cleanup flags `cleanup.forward_removed` (`true`/`false`/
-  `not-added`) and `cleanup.instance_stopped`)
+- `emulator-verify.json` (`rosebutton.verify.emulator.v2`: `ok`, `counts`, `checks`,
+  `ports` incl. `relay`, `apk_sha256`/`apk_bytes`/`apk_kind`, `round2_mode`,
+  `artifacts`, cleanup flags `cleanup.forward_removed` (`true`/`false`/`not-added`)
+  and `cleanup.instance_stopped`)
 - `emulator-verify.log` (full stdout/stderr transcript)
 - `emulator-bridge.png` (guest screenshot)
 - `emulator-ui.xml` (uiautomator hierarchy)
 - `emulator-logcat.txt` (crash buffer + app logcat)
+- round-2 extras when present: `emulator-studio.png`, `emulator-studio-scroll.png`,
+  `emulator-ui-studio.xml`, `emulator-tab-{rosebutton,xxt,bridge,studio}.png`,
+  optional `emulator-live-dualsense.json`
 
-The trap removes the forward and stops the instance on any early exit, writes
-evidence JSON/log (or a minimal failure JSON if the helper cannot write), and cleans
-up its temporary directory.
+`--evidence-dir` redirects all outputs; evidence JSON/log or a minimal failure JSON is
+written by the trap on any early exit, and temporary files under
+`.../tmp/verify/emulator-run.*` are removed.
 
 ## `verify-assets.mjs`
 
@@ -139,12 +295,14 @@ up its temporary directory.
 node tools/verify/verify-assets.mjs [--root <dir>] [--assets-dir <dir>] [--evidence <json-path>]
 ```
 
-Default assets directory is `<root>/app/src/main/assets`; default evidence is
+Owned by WebSurfaces (not modified here). Default assets directory is
+`<root>/app/src/main/assets`; default evidence is
 `/fast/scratch/rosebuttonapk/evidence/assets-verify.json`. If the assets directory
 does not exist the script records `SKIP` and exits `0`. When it exists it checks:
 
 - required pages `rosebutton/index.html`, `rosebuttonxxt/index.html`,
-  `bridge/index.html` exist and are non-empty;
+  `bridge/index.html` (plus round-2 studio/self-improve pages as added by
+  WebSurfaces) exist and are non-empty;
 - referenced local scripts/imports/stylesheets/images/icons/manifests/fonts resolve
   (HTML `src`/`href`/`srcset`, CSS `url()`/`@import`, JS static/dynamic imports);
 - the xxt page imports at least one non-empty `rosebuttonxxt/src/**` JS module;
@@ -162,14 +320,33 @@ does not exist the script records `SKIP` and exits `0`. When it exists it checks
   and all referenced local assets with HTTP 200 and the expected MIME type, and
   blocks path-traversal probes.
 
-Evidence JSON uses schema `rosebutton.verify.assets.v1`.
+Evidence JSON schema is versioned by that script.
 
 ## Notes
 
 - No npm dependencies are used; `node:test`, `node:http`, `node:zlib`,
-  `node:child_process` and global `fetch` are built in.
+  `node:child_process`, `node:crypto` and global `fetch` are built in.
 - The scripts never edit source files. Gradle writes its normal `app/build` and
   `.gradle` outputs; everything else is written only to the evidence/scratch paths
   above.
+- `verify-live-dualsense.mjs` also supports `--replay-hex <file>` for
+  hardware-free testing of the relay/reference comparison against a fixture file; it
+  also validates `/state.spatial` against `/spatial.spatial` within 1e-9.
+- `fixtures/image/**` is verification-only (not packaged into the APK), copied with
+  provenance from read-only sibling fixtures; `catalog-flare.json` is a single-model
+  extract of the public OpenDesign catalog fixture with no credentials.
+- Generated-image serving (`https://appassets.androidplatform.net/opendesign/generated/<id>`)
+  is a WebView `interceptRequest` route, not a loopback HTTP route; emulator
+  `imageRouteGuard` checks that the loopback bridge never exposes generated bytes or
+  traversal paths, while the WebView route allowlist is covered by Android unit tests
+  (`AssetMappingTest`/`BridgeHttpTest`). Optional live/paid/mock-AMR image checks stay
+  opt-in (`verify-image.mjs --live-free` or `--paid --confirm-spend` +
+  `RBAPK_PAID_IMAGE=1`); default gates perform zero external network and zero paid
+  calls.
+- Paid image generation and live DualSense access are strictly opt-in
+  (`--paid --confirm-spend` + `RBAPK_PAID_IMAGE=1` + credentials; `RBAPK_LIVE_DUAL=1`
+  + attached device) and never run in default host/emulator gates. Live DualSense
+  verification is read-only: it never writes hidraw output or sends `/command` to a
+  live controller.
 - `verify-emulator.sh` writes a small temporary validation helper under
   `/fast/scratch/rosebuttonapk/tmp/verify/emulator-run.*/` and removes it on exit.

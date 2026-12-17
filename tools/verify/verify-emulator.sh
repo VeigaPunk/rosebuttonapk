@@ -11,22 +11,32 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 ROM_BIN="${ANDYPIP_ROM_BIN:-/home/vgpnk/Projects/andypip/rom/bin/andypip-rom}"
 
-EVIDENCE_DIR="/fast/scratch/rosebuttonapk/evidence"
-LOG_FILE="$EVIDENCE_DIR/emulator-verify.log"
-JSON_FILE="$EVIDENCE_DIR/emulator-verify.json"
-SHOT_FILE="$EVIDENCE_DIR/emulator-bridge.png"
-UI_FILE="$EVIDENCE_DIR/emulator-ui.xml"
-LOGCAT_FILE="$EVIDENCE_DIR/emulator-logcat.txt"
-SCRATCH_DIR="/fast/scratch/rosebuttonapk/tmp/verify"
+EVIDENCE_DIR="${EVIDENCE_DIR:-/fast/scratch/rosebuttonapk/evidence}"
+SCRATCH_DIR="${SCRATCH_DIR:-/fast/scratch/rosebuttonapk/tmp/verify}"
+LOG_FILE=""
+JSON_FILE=""
+SHOT_FILE=""
+UI_FILE=""
+LOGCAT_FILE=""
+STUDIO_SHOT_FILE=""
+STUDIO_SCROLL_FILE=""
+STUDIO_UI_FILE=""
+LIVE_EVIDENCE_FILE=""
+LABEL=""
 
-STATE_DIR="/fast/scratch/rosebuttonapk/tmp/verify-andypip-state"
-INSTANCE="rosebuttonapk-verify"
-PORT=5730
-ADB_PORT=15730
-HOST_BRIDGE_PORT=5190
+STATE_DIR="${ANDYPIP_STATE:-/fast/scratch/rosebuttonapk/tmp/verify-andypip-state}"
+INSTANCE="${ANDYPIP_INSTANCE:-rosebuttonapk-verify}"
+PORT="${ANDYPIP_PORT:-5730}"
+ADB_PORT="${ANDYPIP_ADB_PORT:-15730}"
+HOST_BRIDGE_PORT="${VERIFY_BRIDGE_PORT:-5190}"
+RELAY_PORT="${VERIFY_RELAY_PORT:-5189}"
 PACKAGE="dev.rosebutton.apk"
 ACTIVITY="dev.rosebutton.apk/.MainActivity"
-APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
+APK_PATH="${APK_PATH:-}"
+FORCE_DEBUG_APK=0
+NO_LIVE=0
+REQUIRE_RELEASE="${REQUIRE_RELEASE:-0}"
+ROUND2_MODE="unknown"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -45,16 +55,35 @@ META_KV=()
 
 usage() {
   cat <<'EOF'
-usage: tools/verify/verify-emulator.sh [--apk <path>] [--help]
+usage: tools/verify/verify-emulator.sh [options]
 
 Isolated andypip vanilla ROM verification of the rosebuttonapk APK.
-Environment (fixed to avoid other instances and the shared adb server 5037):
-  ANDYPIP_STATE=/fast/scratch/rosebuttonapk/tmp/verify-andypip-state
-  ANDYPIP_INSTANCE=rosebuttonapk-verify
-  ANDYPIP_PORT=5730
-  ANDYPIP_ADB_PORT=15730
-Outputs: /fast/scratch/rosebuttonapk/evidence/emulator-verify.{log,json},
-         emulator-bridge.png, emulator-ui.xml, emulator-logcat.txt
+Never touches the shared adb server on 5037 or other andypip instances
+(live demo 5590/5037, parent 5582/15042 are forbidden ports).
+
+Options:
+  --apk <path>              APK to install (default: release APK if built, else debug APK)
+  --port <n>                emulator port (even; guest adb uses n+1; default 5730)
+  --adb-port <n>            private adb server port (default 15730)
+  --bridge-port <n>         host-side forward port for APK loopback bridge (default 5190)
+  --relay-port <n>          reserved relay/host bridge port (default 5189)
+  --state-dir <dir>         isolated andypip state dir
+  --instance <name>         isolated andypip instance name
+  --evidence-dir <dir>      evidence output dir (default /fast/scratch/rosebuttonapk/evidence)
+  --label <name>            suffix for evidence filenames (emulator-verify-<name>.json, ...)
+  --no-live                 skip live DualSense relay even if RBAPK_LIVE_DUAL=1
+  --debug                   prefer the debug APK default path over release
+  --help, -h                show this help
+
+Environment overrides: ANDYPIP_STATE, ANDYPIP_INSTANCE, ANDYPIP_PORT,
+ANDYPIP_ADB_PORT, APK_PATH, EVIDENCE_DIR, VERIFY_BRIDGE_PORT, VERIFY_RELAY_PORT,
+REQUIRE_RELEASE=1 (require non-debuggable 0.2.0 release APK),
+RBAPK_LIVE_DUAL=1 (enable read-only live DualSense relay check via
+tools/verify/verify-live-dualsense.mjs).
+
+Outputs (default): $EVIDENCE_DIR/emulator-verify.{log,json},
+  emulator-bridge.png, emulator-ui.xml, emulator-logcat.txt (+ round-2
+  emulator-studio.png / emulator-ui-studio.xml / emulator-tab-*.png).
 EOF
 }
 
@@ -65,6 +94,34 @@ while [ $# -gt 0 ]; do
       APK_PATH="$2"
       shift 2
       ;;
+    --port)
+      [ $# -ge 2 ] || { echo "verify-emulator: --port requires a number" >&2; exit 2; }
+      PORT="$2"; shift 2 ;;
+    --adb-port)
+      [ $# -ge 2 ] || { echo "verify-emulator: --adb-port requires a number" >&2; exit 2; }
+      ADB_PORT="$2"; shift 2 ;;
+    --bridge-port)
+      [ $# -ge 2 ] || { echo "verify-emulator: --bridge-port requires a number" >&2; exit 2; }
+      HOST_BRIDGE_PORT="$2"; shift 2 ;;
+    --relay-port)
+      [ $# -ge 2 ] || { echo "verify-emulator: --relay-port requires a number" >&2; exit 2; }
+      RELAY_PORT="$2"; shift 2 ;;
+    --state-dir)
+      [ $# -ge 2 ] || { echo "verify-emulator: --state-dir requires a path" >&2; exit 2; }
+      STATE_DIR="$2"; shift 2 ;;
+    --instance)
+      [ $# -ge 2 ] || { echo "verify-emulator: --instance requires a name" >&2; exit 2; }
+      INSTANCE="$2"; shift 2 ;;
+    --evidence-dir)
+      [ $# -ge 2 ] || { echo "verify-emulator: --evidence-dir requires a path" >&2; exit 2; }
+      EVIDENCE_DIR="$2"; shift 2 ;;
+    --label)
+      [ $# -ge 2 ] || { echo "verify-emulator: --label requires a name" >&2; exit 2; }
+      LABEL="$2"; shift 2 ;;
+    --no-live)
+      NO_LIVE=1; shift ;;
+    --debug)
+      FORCE_DEBUG_APK=1; shift ;;
     --help|-h)
       usage
       exit 0
@@ -77,6 +134,50 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -z "$APK_PATH" ]; then
+  if [ "$FORCE_DEBUG_APK" -eq 1 ]; then
+    APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
+  elif [ -s "$REPO_ROOT/app/build/outputs/apk/release/app-release.apk" ]; then
+    APK_PATH="$REPO_ROOT/app/build/outputs/apk/release/app-release.apk"
+  else
+    APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
+  fi
+fi
+
+# Release runs default to a -release evidence suffix so they never overwrite an
+# unsuffixed debug/round-1 evidence set unless the caller passes an explicit --label.
+if [ -z "$LABEL" ]; then
+  case "$(basename "$APK_PATH")" in
+    *release*) LABEL="release" ;;
+  esac
+fi
+if [ -n "$LABEL" ] && ! printf '%s\n' "$LABEL" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+  echo "verify-emulator: --label must match [A-Za-z0-9._-]+" >&2
+  exit 2
+fi
+SUFFIX=""
+[ -n "$LABEL" ] && SUFFIX="-$LABEL"
+LOG_FILE="$EVIDENCE_DIR/emulator-verify${SUFFIX}.log"
+JSON_FILE="$EVIDENCE_DIR/emulator-verify${SUFFIX}.json"
+SHOT_FILE="$EVIDENCE_DIR/emulator-bridge${SUFFIX}.png"
+UI_FILE="$EVIDENCE_DIR/emulator-ui${SUFFIX}.xml"
+LOGCAT_FILE="$EVIDENCE_DIR/emulator-logcat${SUFFIX}.txt"
+STUDIO_SHOT_FILE="$EVIDENCE_DIR/emulator-studio${SUFFIX}.png"
+STUDIO_SCROLL_FILE="$EVIDENCE_DIR/emulator-studio-scroll${SUFFIX}.png"
+STUDIO_UI_FILE="$EVIDENCE_DIR/emulator-ui-studio${SUFFIX}.xml"
+LIVE_EVIDENCE_FILE="$EVIDENCE_DIR/emulator-live-dualsense${SUFFIX}.json"
+
+for _p in "$PORT" "$ADB_PORT" "$HOST_BRIDGE_PORT" "$RELAY_PORT"; do
+  if ! printf '%s' "$_p" | grep -Eq '^[0-9]+$' || [ "$_p" -lt 1024 ] || [ "$_p" -gt 65535 ]; then
+    echo "verify-emulator: invalid port: $_p" >&2
+    exit 2
+  fi
+done
+if [ $((PORT % 2)) -ne 0 ]; then
+  echo "verify-emulator: --port/ANDYPIP_PORT must be even (got $PORT)" >&2
+  exit 2
+fi
+
 # Resolve a working Node >= 18, preferring fnm's default alias over PATH.
 NODE_BIN=""
 for cand in "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node 2>/dev/null || true)"; do
@@ -88,15 +189,17 @@ for cand in "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node
 done
 
 mkdir -p "$EVIDENCE_DIR" "$SCRATCH_DIR" "$STATE_DIR" 2>/dev/null || true
-rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" 2>/dev/null || true
+rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_SCROLL_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" 2>/dev/null || true
+rm -f "$EVIDENCE_DIR"/emulator-tab-*"${SUFFIX}".png 2>/dev/null || true
 : > "$LOG_FILE" 2>/dev/null || true
 exec > >(tee "$LOG_FILE") 2>&1
 
 echo "rosebuttonapk emulator verification (root: $REPO_ROOT)"
-echo "rom: $ROM_BIN | instance: $INSTANCE | ports: $PORT/$((PORT + 1)), adb $ADB_PORT, bridge $HOST_BRIDGE_PORT"
+echo "rom: $ROM_BIN | instance: $INSTANCE | ports: $PORT/$((PORT + 1)), adb $ADB_PORT, bridge $HOST_BRIDGE_PORT relay $RELAY_PORT${LABEL:+ | label $LABEL}"
+echo "apk: $APK_PATH"
 
 write_minimal_failure_json() { # id detail
-  printf '{"schema":"rosebutton.verify.emulator.v1","ok":false,"counts":{"pass":0,"fail":1,"skip":0},"checks":[{"id":"%s","status":"FAIL","detail":"%s"}]}\n' "$1" "$2" > "$JSON_FILE" 2>/dev/null || true
+  printf '{"schema":"rosebutton.verify.emulator.v2","ok":false,"counts":{"pass":0,"fail":1,"skip":0},"checks":[{"id":"%s","status":"FAIL","detail":"%s"}]}\n' "$1" "$2" > "$JSON_FILE" 2>/dev/null || true
 }
 write_minimal_failure_json runStarted "verification did not complete"
 
@@ -207,6 +310,7 @@ try {
     for (const id of ['motion', 'force', 'audio', 'touchpad', 'commands', 'profile']) {
       check(ids.includes(id), `missing component ${id}`, f);
     }
+    check(ids.length === 6, `components length=${ids.length} (contract keeps exactly the 6 existing ids)`, f);
     for (const c of comps ?? []) {
       check(typeof c?.id === 'string' && c.id.length > 0, 'component id missing', f);
       check(Array.isArray(c?.provides) && c.provides.length > 0, `${c?.id}: provides missing`, f);
@@ -562,15 +666,279 @@ try {
     finish(f, 'ok png');
   } else if (cmd === 'ui') {
     const text = readFileSync(args[0], 'utf8');
+    const mode = args[1] ?? 'base';
     const f = [];
     check(text.includes('<hierarchy'), 'missing <hierarchy> root', f);
     const nodeCount = (text.match(/<node\b/g) ?? []).length;
     check(nodeCount > 0, 'no <node> elements', f);
     const hasPackage = text.includes('dev.rosebutton.apk');
     check(hasPackage, 'package dev.rosebutton.apk not present in dump', f);
-    const tabs = ['rosebutton', 'rosebuttonxxt', 'bridge'];
-    for (const tab of tabs) check(text.includes(`text="${tab}"`), `tab label text="${tab}" not found in dump`, f);
-    finish(f, `ok nodes=${nodeCount} package_present=${hasPackage} tabs=${tabs.join(',')} bytes=${text.length}`);
+    const labels = [...text.matchAll(/text="([^"]*)"/g)]
+      .map((m) => m[1].trim().toLowerCase())
+      .filter((l) => l.length > 0 && l.length <= 24 && !l.includes('\n'));
+    const hasRosebutton = labels.some((l) => (l === 'rosebutton' || l === 'rose' || l.startsWith('rosebutton')) && !l.includes('xxt'));
+    const hasXxt = labels.some((l) => l.includes('xxt'));
+    const hasBridge = labels.some((l) => l === 'bridge' || l.startsWith('bridge'));
+    const hasStudio = labels.some((l) => l.includes('studio'));
+    const tabs = [];
+    if (hasRosebutton) tabs.push('rosebutton');
+    if (hasXxt) tabs.push('rosebuttonxxt');
+    if (hasBridge) tabs.push('bridge');
+    if (hasStudio) tabs.push('studio');
+    check(hasRosebutton, 'tab label rosebutton not found in dump', f);
+    check(hasXxt, 'tab label rosebuttonxxt/xxt not found in dump', f);
+    check(hasBridge, 'tab label bridge not found in dump', f);
+    let detected = 'base';
+    if (mode === 'round2') {
+      if (!hasStudio) f.push('tab label studio not found in dump (round-2 APK requires 4 tabs)');
+      detected = 'round2';
+    } else if (hasStudio) {
+      f.push('studio tab present but all round-2 HTTP probes returned 404/501 (inconsistent base/round-2 surfaces)');
+      detected = 'inconsistent';
+    }
+    finish(f, `ok nodes=${nodeCount} package_present=${hasPackage} mode=${detected} tabs=${tabs.join(',')} bytes=${text.length}`);
+  } else if (cmd === 'tabcenter') {
+    const text = readFileSync(args[0], 'utf8');
+    const want = String(args[1] ?? '').toLowerCase();
+    const nodes = text.split(/<node\b/).slice(1);
+    const candidates = [];
+    for (const node of nodes) {
+      const textMatch = /text="([^"]*)"/.exec(node);
+      if (!textMatch) continue;
+      const label = textMatch[1].trim().toLowerCase();
+      if (!label || label.length > 24 || label.includes('\n')) continue;
+      const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
+      if (!b) continue;
+      const x1 = Number(b[1]), y1 = Number(b[2]), x2 = Number(b[3]), y2 = Number(b[4]);
+      if (x2 <= x1 || y2 <= y1) continue;
+      candidates.push({ label, cx: Math.round((x1 + x2) / 2), cy: Math.round((y1 + y2) / 2) });
+    }
+    let matchers;
+    if (want === 'xxt') matchers = [(l) => l.includes('xxt')];
+    else if (want === 'rosebutton') matchers = [(l) => l === 'rosebutton', (l) => l === 'rose', (l) => l.startsWith('rosebutton') && !l.includes('xxt')];
+    else if (want === 'bridge') matchers = [(l) => l === 'bridge', (l) => l.startsWith('bridge')];
+    else if (want === 'studio') matchers = [(l) => l === 'studio', (l) => l.includes('studio')];
+    else matchers = [(l) => l === want];
+    let found = null;
+    for (const matcher of matchers) {
+      found = candidates.find((c) => matcher(c.label)) ?? null;
+      if (found) break;
+    }
+    if (!found) fail(`tab ${args[1]} not found with valid bounds`);
+    pass(`${found.cx} ${found.cy}`);
+  } else if (cmd === 'pkgmeta') {
+    const text = readFileSync(args[0], 'utf8');
+    const expectRelease = args[1] === 'release';
+    const f = [];
+    const versionName = /versionName=([^\s]+)/.exec(text)?.[1] ?? null;
+    const versionCode = /versionCode=(\d+)/.exec(text)?.[1] ?? null;
+    const minSdk = /minSdk=(\d+)/.exec(text)?.[1] ?? null;
+    const targetSdk = /targetSdk=(\d+)/.exec(text)?.[1] ?? null;
+    const flagMatches = [...text.matchAll(/(?:pkgFlags|flags)=\[([^\]]*)\]/g)].map((m) => m[1]);
+    const flags = flagMatches.join(' ').trim();
+    const debuggable = /\bDEBUGGABLE\b/.test(flags) || /\bdebuggable=(true|1)\b/i.test(text);
+    check(text.includes('dev.rosebutton.apk'), 'package dev.rosebutton.apk not in dumpsys output', f);
+    check(typeof versionName === 'string' && versionName.length > 0, 'versionName missing', f);
+    check(typeof versionCode === 'string' && /^\d+$/.test(versionCode), 'versionCode missing', f);
+    if (expectRelease) {
+      check(versionName === '0.2.0', `versionName=${versionName} (expected 0.2.0)`, f);
+      check(versionCode === '2', `versionCode=${versionCode} (expected 2)`, f);
+      check(!debuggable, 'release APK is debuggable (flag DEBUGGABLE present)', f);
+      if (minSdk !== null) check(minSdk === '29', `minSdk=${minSdk} (expected 29)`, f);
+      if (targetSdk !== null) check(targetSdk === '36', `targetSdk=${targetSdk} (expected 36)`, f);
+    }
+    finish(f, `ok versionName=${versionName} versionCode=${versionCode} debuggable=${debuggable} minSdk=${minSdk} targetSdk=${targetSdk} flags=${JSON.stringify(flags.slice(0, 120))}`);
+  } else if (cmd === 'spatial') {
+    const j = readJson(args[0]);
+    const f = [];
+    check(j && typeof j === 'object', 'response not object', f);
+    check(j?.ok === true, `ok=${j?.ok}`, f);
+    const s = j?.spatial ?? j?.details ?? null;
+    check(s && typeof s === 'object', 'spatial snapshot missing', f);
+    if (s && typeof s === 'object') {
+      check(isNum(s.window_ms) && s.window_ms >= 20 && s.window_ms <= 2000, `window_ms=${s.window_ms}`, f);
+      check(typeof s.transport === 'string' && s.transport.length > 0, 'transport missing', f);
+      check(isNum(s.rate_hz) && s.rate_hz > 0, `rate_hz=${s.rate_hz}`, f);
+      check(isNum(s.reports) && s.reports >= 1, `reports=${s.reports}`, f);
+      const pose = s.pose;
+      check(pose && typeof pose === 'object' && isNum(pose.pitch_deg) && isNum(pose.roll_deg), 'pose pitch/roll invalid', f);
+      check(typeof pose?.tilt === 'string' && pose.tilt.length > 0, 'pose.tilt missing', f);
+      if (typeof pose?.tilt === 'string') check(pose.tilt.startsWith('flat face up'), `pose.tilt=${pose.tilt}`, f);
+      check(typeof s.nav === 'string', `nav=${s.nav}`, f);
+      for (const side of ['left', 'right']) {
+        const st = s.sticks?.[side];
+        check(st && typeof st === 'object' && typeof st.dir === 'string' && isNum(st.magnitude) && isNum(st.x) && isNum(st.y), `sticks.${side} invalid`, f);
+      }
+      check(typeof s.dpad === 'string', `dpad=${s.dpad}`, f);
+      check(Array.isArray(s.touches), 'touches not array', f);
+      for (const t of s.touches ?? []) {
+        check(t && isNum(t.slot) && isNum(t.id) && isNum(t.raw_x) && isNum(t.raw_y) && isNum(t.norm_x) && isNum(t.norm_y) && isNum(t.cell_x) && isNum(t.cell_y) && typeof t.zone === 'string', 'touch entry invalid', f);
+      }
+    }
+    const text = j?.text;
+    check(typeof text === 'string' && text.length > 0 && text.length <= 600, 'text missing/too long', f);
+    if (typeof text === 'string') {
+      check(/^space \d+ Hz, \d+ reports \| pose pitch -?\d+\.\d{2} roll -?\d+\.\d{2} deg \| tilt .+ \| nav .+ \| sticks L .+ R .+ \| dpad .+ \| touch .+$/.test(text), `text format invalid: ${text.slice(0, 160)}`, f);
+      if (s && isNum(s.pose?.pitch_deg) && isNum(s.pose?.roll_deg)) {
+        const fmt = (v) => {
+          const out = v.toFixed(2);
+          return out === '-0.00' ? '0.00' : out;
+        };
+        check(text.includes(`pose pitch ${fmt(s.pose.pitch_deg)} roll ${fmt(s.pose.roll_deg)} deg`), 'text pose does not match snapshot', f);
+      }
+    }
+    finish(f, `ok reports=${s?.reports} rate=${s?.rate_hz} pose=${s?.pose?.pitch_deg}/${s?.pose?.roll_deg} tilt=${s?.pose?.tilt} nav=${s?.nav}`);
+  } else if (cmd === 'settings') {
+    const j = readJson(args[0]);
+    const f = [];
+    check(j && typeof j === 'object', 'response not object', f);
+    check(j?.ok === true, `ok=${j?.ok}`, f);
+    check(j?.schema === 'rosebutton.settings.v1', `schema=${j?.schema}`, f);
+    const od = j?.openDesign;
+    check(od && typeof od === 'object', 'openDesign missing', f);
+    if (od && typeof od === 'object') {
+      check(typeof od.baseUrl === 'string' && (/^https:\/\//.test(od.baseUrl) || /^http:\/\/(127\.0\.0\.1|localhost|10\.0\.2\.2)(:|\/|$)/.test(od.baseUrl)), `openDesign.baseUrl=${od.baseUrl}`, f);
+      check(od.model === 'gpt-image-2.6-flare', `openDesign.model=${od.model}`, f);
+      check(typeof od.hasApiKey === 'boolean', 'openDesign.hasApiKey not boolean', f);
+      for (const key of ['apiKey', 'key', 'token', 'secret']) check(!(key in od), `openDesign leaks ${key} field`, f);
+    }
+    const hr = j?.hostRelay;
+    check(hr && typeof hr === 'object', 'hostRelay missing', f);
+    if (hr && typeof hr === 'object') {
+      check(typeof hr.url === 'string', `hostRelay.url=${hr.url}`, f);
+      check(typeof hr.hasToken === 'boolean', 'hostRelay.hasToken not boolean', f);
+      for (const key of ['token', 'apiKey', 'secret']) check(!(key in hr), `hostRelay leaks ${key} field`, f);
+    }
+    const lm = j?.localModel;
+    check(lm && typeof lm === 'object' && typeof lm.url === 'string', 'localModel.url missing', f);
+    check(isNum(j?.probeTimeoutMs) && j.probeTimeoutMs >= 500 && j.probeTimeoutMs <= 5000, `probeTimeoutMs=${j?.probeTimeoutMs}`, f);
+    check(!/"(?:apiKey|token|secret|password)"\s*:\s*"[^"]+"/.test(JSON.stringify(j)), 'raw secret value echoed in settings JSON', f);
+    finish(f, `ok schema=${j?.schema} model=${od?.model} hasApiKey=${od?.hasApiKey} hasToken=${hr?.hasToken} localModelUrl=${JSON.stringify(lm?.url)} probeTimeoutMs=${j?.probeTimeoutMs}`);
+  } else if (cmd === 'services') {
+    const j = readJson(args[0]);
+    const f = [];
+    check(j && typeof j === 'object', 'response not object', f);
+    check(j?.ok === true, `ok=${j?.ok}`, f);
+    check(typeof j?.checked_at === 'string' && j.checked_at.length > 0, 'checked_at missing', f);
+    const svc = j?.services;
+    check(svc && typeof svc === 'object' && !Array.isArray(svc), 'services missing/not object', f);
+    const names = [];
+    if (svc && typeof svc === 'object') {
+      for (const [name, value] of Object.entries(svc)) {
+        names.push(name);
+        check(value && typeof value === 'object', `services.${name} not object`, f);
+        if (!value || typeof value !== 'object') continue;
+        check(typeof value.configured === 'boolean', `services.${name}.configured not boolean`, f);
+        check(typeof value.ok === 'boolean', `services.${name}.ok not boolean`, f);
+        if ('status' in value) check(isNum(value.status) || typeof value.status === 'string', `services.${name}.status invalid`, f);
+        if ('latency_ms' in value) check(isNum(value.latency_ms) && value.latency_ms >= 0, `services.${name}.latency_ms invalid`, f);
+        if ('error' in value && value.error !== null) check(typeof value.error === 'string', `services.${name}.error not string`, f);
+      }
+      check(names.length >= 1, 'services empty', f);
+    }
+    const raw = JSON.stringify(j);
+    check(!/"(?:apiKey|token|secret|password)"\s*:\s*"[^"]+"/.test(raw), 'secret value in services JSON', f);
+    check(!/Bearer\s+\S+/i.test(raw), 'Bearer token leaked in services JSON', f);
+    finish(f, `ok services=${names.join(',')} checked_at=${j?.checked_at}`);
+  } else if (cmd === 'catalog') {
+    const j = readJson(args[0]);
+    const f = [];
+    check(j && typeof j === 'object', 'response not object', f);
+    check(j?.ok === true, `ok=${j?.ok}`, f);
+    check(j?.source === 'bundled', `source=${j?.source} (expected bundled offline catalog)`, f);
+    check(typeof j?.catalog_version === 'string' && j.catalog_version.length > 0, 'catalog_version missing', f);
+    check(typeof j?.generated_at === 'string' && j.generated_at.length > 0, 'generated_at missing', f);
+    check(j?.defaultModel === 'gpt-image-2.6-flare', `defaultModel=${j?.defaultModel}`, f);
+    const models = Array.isArray(j?.models) ? j.models : null;
+    check(models !== null && models.length > 0, 'models missing/empty', f);
+    let flare = null;
+    for (const m of models ?? []) {
+      const id = m?.model ?? m?.id ?? m?.name;
+      if (id === 'gpt-image-2.6-flare') { flare = m; break; }
+    }
+    check(flare !== null, 'gpt-image-2.6-flare not in bundled catalog models', f);
+    finish(f, `ok source=${j?.source} version=${j?.catalog_version} models=${models?.length ?? 0} flare=${flare ? 'present' : 'missing'}`);
+  } else if (cmd === 'improve') {
+    const j = readJson(args[0]);
+    const f = [];
+    check(j && typeof j === 'object', 'response not object', f);
+    check(j?.ok === true, `ok=${j?.ok}`, f);
+    check(j && 'history' in j, 'history field missing', f);
+    finish(f, `ok keys=${Object.keys(j ?? {}).join(',')}`);
+  } else if (cmd === 'statespatial') {
+    const state = readJson(args[0]);
+    const sp = readJson(args[1]);
+    const f = [];
+    check(state && typeof state === 'object', 'state not object', f);
+    check('spatial' in (state ?? {}), '/state missing spatial field (contract rosebutton.bridge.v1)', f);
+    const st = state?.spatial;
+    const snap = sp?.spatial ?? null;
+    check(st && typeof st === 'object' && !Array.isArray(st), '/state.spatial not object/null', f);
+    check(sp?.ok === true && snap && typeof snap === 'object', '/spatial snapshot missing', f);
+    if (st && typeof st === 'object' && snap && typeof snap === 'object') {
+      const diffs = [];
+      const walk = (expected, actual, p) => {
+        if (diffs.length >= 6) return;
+        if (expected === null || typeof expected !== 'object') {
+          if (typeof expected === 'number' && typeof actual === 'number') {
+            if (!Number.isFinite(actual) || Math.abs(expected - actual) > 1e-9) diffs.push(`${p}: ${expected} vs ${actual}`);
+          } else if (expected !== actual) diffs.push(`${p}: ${JSON.stringify(expected)} vs ${JSON.stringify(actual)}`);
+          return;
+        }
+        if (actual === null || typeof actual !== 'object') { diffs.push(`${p}: expected object/array`); return; }
+        if (Array.isArray(expected)) {
+          if (!Array.isArray(actual) || actual.length !== expected.length) { diffs.push(`${p}: array length mismatch`); return; }
+          for (let i = 0; i < expected.length; i++) walk(expected[i], actual[i], `${p}[${i}]`);
+          return;
+        }
+        for (const key of Object.keys(expected)) {
+          if (key === 'extensions' && !(key in actual)) continue;
+          if (!(key in actual)) { diffs.push(`${p}.${key}: missing in /state.spatial`); continue; }
+          walk(expected[key], actual[key], `${p}.${key}`);
+        }
+        for (const key of Object.keys(actual)) {
+          if (!(key in expected) && key !== 'extensions') diffs.push(`${p}.${key}: unexpected`);
+        }
+      };
+      walk(snap, st, 'spatial');
+      for (const d of diffs) f.push(d);
+    }
+    finish(f, `ok /state.spatial matches /spatial snapshot (tol 1e-9)`);
+  } else if (cmd === 'routeguard') {
+    const code = String(args[0] ?? '');
+    const bodyFile = args[1];
+    const f = [];
+    check(code === '404' || code === '403' || code === '400', `loopback /opendesign/generated returned HTTP ${code} (expected 403/404)`, f);
+    if (bodyFile && bodyFile !== '-') {
+      try {
+        const buf = readFileSync(bodyFile);
+        const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        check(!(buf.length >= 8 && buf.subarray(0, 8).equals(pngSig)), 'loopback returned PNG bytes for generated route', f);
+        check(!buf.toString('utf8').includes('root:x:0:0'), 'path traversal leaked /etc/passwd', f);
+      } catch {
+        // empty body is fine for 404
+      }
+    }
+    finish(f, `ok generated route guarded (HTTP ${code})`);
+  } else if (cmd === 'secretScan') {
+    const patterns = [
+      { name: 'openai-key', re: /sk-[A-Za-z0-9_-]{16,}/ },
+      { name: 'bearer', re: /Bearer\s+[A-Za-z0-9._\-]{8,}/ },
+      { name: 'secret-field', re: /"(?:apiKey|token|secret|password)"\s*:\s*"[^"]+"/ },
+      { name: 'signed-url', re: /https?:\/\/[^\s"?]+\?[^\s"]*(?:signature=|token=|sig=|X-Amz-Signature=)/i },
+    ];
+    const f = [];
+    let scanned = 0;
+    for (const file of args) {
+      let text;
+      try { text = readFileSync(file, 'utf8'); } catch { continue; }
+      scanned++;
+      for (const p of patterns) {
+        if (p.re.test(text)) f.push(`${path.basename(file)}: ${p.name}`);
+      }
+    }
+    check(scanned > 0, 'no files scanned', f);
+    finish(f, `ok scanned=${scanned} files no secrets/signed-url values`);
   } else if (cmd === 'meta') {
     const out = args[0];
     const meta = {};
@@ -600,7 +968,7 @@ try {
       skip: checks.filter((c) => c.status === 'SKIP').length,
     };
     const payload = {
-      schema: 'rosebutton.verify.emulator.v1',
+      schema: 'rosebutton.verify.emulator.v2',
       generated_at: new Date().toISOString(),
       ok: counts.fail === 0,
       counts,
@@ -621,17 +989,23 @@ NODE
 META_KV+=(
   "repo_root=$REPO_ROOT"
   "apk=$APK_PATH"
+  "label=$LABEL"
   "instance=$INSTANCE"
   "state_dir=$STATE_DIR"
   "ports.emulator=$PORT"
   "ports.emulator_adb=$((PORT + 1))"
   "ports.adb_server=$ADB_PORT"
   "ports.host_bridge=$HOST_BRIDGE_PORT"
+  "ports.relay=$RELAY_PORT"
   "artifacts.screenshot=$SHOT_FILE"
   "artifacts.ui_dump=$UI_FILE"
   "artifacts.logcat=$LOGCAT_FILE"
   "artifacts.log=$LOG_FILE"
   "artifacts.evidence_json=$JSON_FILE"
+  "artifacts.studio_screenshot=$STUDIO_SHOT_FILE"
+  "artifacts.studio_scroll_screenshot=$STUDIO_SCROLL_FILE"
+  "artifacts.studio_ui_dump=$STUDIO_UI_FILE"
+  "artifacts.live_dualsense=$LIVE_EVIDENCE_FILE"
 )
 
 rom_timeout() {
@@ -680,6 +1054,13 @@ http_post() {
   local url_path="$1" body="$2" out="$3" ctype="${4:-text/plain}" code
   code="$(curl --silent --show-error --connect-timeout 2 --max-time 5 -X POST -H "Content-Type: ${ctype}" \
     --data-binary "@${body}" --output "$out" --write-out '%{http_code}' \
+    "http://127.0.0.1:${HOST_BRIDGE_PORT}${url_path}" 2>"$WORK_DIR/curl.err")" || true
+  HTTP_CODE="${code:-000}"
+}
+
+http_get_long() {
+  local url_path="$1" out="$2" code
+  code="$(curl --silent --show-error --connect-timeout 2 --max-time 25 --output "$out" --write-out '%{http_code}' \
     "http://127.0.0.1:${HOST_BRIDGE_PORT}${url_path}" 2>"$WORK_DIR/curl.err")" || true
   HTTP_CODE="${code:-000}"
 }
@@ -852,11 +1233,33 @@ if [ ! -s "$APK_PATH" ]; then
   fatal preflight "APK missing or empty: $APK_PATH"
 fi
 APK_BYTES="$(stat -c %s "$APK_PATH" 2>/dev/null || echo 0)"
-record PASS preflightApk "APK present: $APK_PATH (${APK_BYTES} bytes)"
+APK_SHA256="$(sha256sum "$APK_PATH" 2>/dev/null | awk '{print $1}' || true)"
+APK_KIND="other"
+case "$(basename "$APK_PATH")" in
+  *release*) APK_KIND="release" ;;
+  *debug*) APK_KIND="debug" ;;
+esac
+record PASS preflightApk "APK present: $APK_PATH (${APK_BYTES} bytes sha256=${APK_SHA256})"
+META_KV+=("apk_sha256=$APK_SHA256" "apk_bytes=$APK_BYTES" "apk_kind=$APK_KIND")
+
+FORBIDDEN_PORTS=" 5037 5580 5582 5583 5590 5591 15042 5554 5555 "
+for p in "$PORT" $((PORT + 1)) "$ADB_PORT" "$HOST_BRIDGE_PORT" "$RELAY_PORT"; do
+  case "$FORBIDDEN_PORTS" in
+    *" $p "*) fatal preflightIsolation "forbidden port $p (live demo 5590/5037 or parent 5582/15042 must never be used)" ;;
+  esac
+done
+if [ "$PORT" = "$ADB_PORT" ] || [ "$PORT" = "$HOST_BRIDGE_PORT" ] || [ "$PORT" = "$RELAY_PORT" ] \
+  || [ "$ADB_PORT" = "$HOST_BRIDGE_PORT" ] || [ "$ADB_PORT" = "$RELAY_PORT" ] \
+  || [ "$HOST_BRIDGE_PORT" = "$RELAY_PORT" ] || [ $((PORT + 1)) = "$ADB_PORT" ] \
+  || [ $((PORT + 1)) = "$HOST_BRIDGE_PORT" ] || [ $((PORT + 1)) = "$RELAY_PORT" ]; then
+  fatal preflightIsolation "ports not distinct: emulator=${PORT}/$((PORT + 1)) adb=${ADB_PORT} bridge=${HOST_BRIDGE_PORT} relay=${RELAY_PORT}"
+fi
+record PASS preflightIsolation "isolated ports emulator=${PORT},$((PORT + 1)) adb=${ADB_PORT} bridge=${HOST_BRIDGE_PORT} relay=${RELAY_PORT} avoid 5037/5582/5590/15042"
 
 busy_ports=""
 probe_errors=""
-for p in "$PORT" $((PORT + 1)) "$ADB_PORT" "$HOST_BRIDGE_PORT"; do
+PREFLIGHT_PORT_LIST="$PORT $((PORT + 1)) $ADB_PORT $HOST_BRIDGE_PORT"
+for p in $PREFLIGHT_PORT_LIST; do
   state="$(port_check "$p")"
   case "$state" in
     busy) busy_ports="$busy_ports $p" ;;
@@ -926,13 +1329,32 @@ else
   record FAIL logcatClear "adb logcat -b all -c failed: $(tail -n 1 "$WORK_DIR/logcat-clear.err" 2>/dev/null)"
 fi
 
+META_APK_REQ="debug"
+if [ "$REQUIRE_RELEASE" = "1" ] || [ "$APK_KIND" = "release" ]; then META_APK_REQ="release"; fi
+# Remove any prior install BEFORE installing: reused isolated state dirs may hold a
+# differently-signed build, and install -r would fail or leave the old package behind.
+PRE_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
+if printf '%s' "$PRE_PKG" | grep -q "Package \[$PACKAGE\]"; then
+  UNINSTALL_OUT="$(rom_timeout 40 shell pm uninstall "$PACKAGE" 2>&1 || true)"
+  if printf '%s' "$UNINSTALL_OUT" | grep -q 'Success'; then
+    record PASS apkUninstallPrior "removed prior $PACKAGE before install"
+  else
+    fatal apkUninstallPrior "failed to remove prior $PACKAGE: $(printf '%s' "$UNINSTALL_OUT" | tr '\n' ' ' | cut -c1-160)"
+  fi
+else
+  record PASS apkUninstallPrior "no prior $PACKAGE installed"
+fi
 INSTALL_OUT="$(rom_timeout 120 install "$APK_PATH" 2>&1)"
 INSTALL_RC=$?
 printf '%s\n' "$INSTALL_OUT"
 if [ "$INSTALL_RC" -ne 0 ] || ! printf '%s\n' "$INSTALL_OUT" | grep -q 'Success'; then
   fatal apkInstall "andypip-rom install exit ${INSTALL_RC}: $(printf '%s' "$INSTALL_OUT" | tail -n 2 | tr '\n' ' ')"
 fi
-record PASS apkInstall "installed $APK_PATH"
+POST_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
+if ! printf '%s' "$POST_PKG" | grep -q "Package \[$PACKAGE\]"; then
+  fatal apkInstall "install reported Success but Package [$PACKAGE] is not present in dumpsys"
+fi
+record PASS apkInstall "installed $APK_PATH and verified package present"
 
 START_OUT="$(rom_timeout 60 shell am start -W -n "$ACTIVITY" 2>&1)"
 START_RC=$?
@@ -960,12 +1382,18 @@ else
   printf '%s\n' "$DUMPSYS_OUT" | tail -n 20
 fi
 
+# Installed package metadata (version/debuggable) from dumpsys; require release 0.2.0
+# when the APK is a release build or REQUIRE_RELEASE=1.
+DUMPSYS_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
+printf '%s' "$DUMPSYS_PKG" > "$WORK_DIR/dumpsys-package.txt"
+check_validator apkMetadata pkgmeta "$WORK_DIR/dumpsys-package.txt" "$META_APK_REQ"
+
 # ---------------------------------------------------------------- HTTP bridge over private adb forward
-FORWARD_OUT="$(rom_timeout 20 adb forward "tcp:${HOST_BRIDGE_PORT}" "tcp:${HOST_BRIDGE_PORT}" 2>&1)"
+FORWARD_OUT="$(rom_timeout 20 adb forward "tcp:${HOST_BRIDGE_PORT}" "tcp:5190" 2>&1)"
 FORWARD_RC=$?
 if [ "$FORWARD_RC" -eq 0 ]; then
   FORWARD_ADDED=1
-  record PASS adbForward "adb forward tcp:${HOST_BRIDGE_PORT} tcp:${HOST_BRIDGE_PORT}"
+  record PASS adbForward "adb forward tcp:${HOST_BRIDGE_PORT} tcp:5190 (guest APK bridge port 5190)"
 else
   record FAIL adbForward "adb forward exit ${FORWARD_RC}: $(printf '%s' "$FORWARD_OUT" | tr '\n' ' ')"
 fi
@@ -980,11 +1408,36 @@ if [ "$FORWARD_ADDED" -eq 1 ]; then
     sleep 1
   done
 fi
-if [ "$HEALTH_OK" -eq 1 ]; then
-  check_validator httpHealth health "$WORK_DIR/health.json"
-else
-  record FAIL httpHealth "GET /health not HTTP 200 after 30s (last HTTP ${LAST_CODE}; $(cat "$WORK_DIR/curl.err" 2>/dev/null | tail -n 1))"
-fi
+    if [ "$HEALTH_OK" -eq 1 ]; then
+      check_validator httpHealth health "$WORK_DIR/health.json"
+      # Multi-endpoint surface detection: base APK only has the 6 legacy routes (404 for all
+      # round-2 routes); any non-404 among the five probes marks round-2 (mixed/partial then
+      # fails in the round-2 validator block below instead of being silently skipped).
+      ROUND2_PROBES="spatial settings services openDesign/catalog self-improve"
+      ROUND2_SIGNALS=""
+      for _probe in $ROUND2_PROBES; do
+        _pname="$(printf '%s' "$_probe" | tr '/' '_')"
+        if [ "$_probe" = "services" ]; then
+          http_get_long "/${_probe}" "$WORK_DIR/probe-${_pname}.json"
+        else
+          http_get "/${_probe}" "$WORK_DIR/probe-${_pname}.json"
+        fi
+        case "$HTTP_CODE" in
+          404|501) ;;
+          *) ROUND2_SIGNALS="$ROUND2_SIGNALS ${_probe}=${HTTP_CODE}" ;;
+        esac
+      done
+      if [ -z "$ROUND2_SIGNALS" ]; then
+        ROUND2_MODE="base"
+      else
+        ROUND2_MODE="round2"
+      fi
+      META_KV+=("round2_mode=$ROUND2_MODE")
+      echo "detected APK surface: $ROUND2_MODE (probe signals:${ROUND2_SIGNALS:- none-404-all})"
+    else
+      record FAIL httpHealth "GET /health not HTTP 200 after 30s (last HTTP ${LAST_CODE}; $(cat "$WORK_DIR/curl.err" 2>/dev/null | tail -n 1))"
+      META_KV+=("round2_mode=$ROUND2_MODE")
+    fi
 
 if [ "$HEALTH_OK" -eq 1 ]; then
   http_get /components "$WORK_DIR/components.json"
@@ -1134,6 +1587,66 @@ else
   record SKIP postPress "bridge HTTP unreachable (/health failed)"
 fi
 
+# ---------------------------------------------------------------- round-2 HTTP surfaces (base-safe SKIPs)
+if [ "$HEALTH_OK" -ne 1 ]; then
+  record SKIP httpSpatial "bridge HTTP unreachable (/health failed)"
+  record SKIP stateSpatialMatch "bridge HTTP unreachable (/health failed)"
+  record SKIP httpSettings "bridge HTTP unreachable (/health failed)"
+  record SKIP httpServices "bridge HTTP unreachable (/health failed)"
+  record SKIP httpOpenDesignCatalog "bridge HTTP unreachable (/health failed)"
+  record SKIP httpSelfImprove "bridge HTTP unreachable (/health failed)"
+  record SKIP imageRouteGuard "bridge HTTP unreachable (/health failed)"
+elif [ "$ROUND2_MODE" != "round2" ]; then
+  record SKIP httpSpatial "base APK: round-2 endpoints absent (all probes 404)"
+  record SKIP stateSpatialMatch "base APK: round-2 endpoints absent (all probes 404)"
+  record SKIP httpSettings "base APK: round-2 endpoints absent (all probes 404)"
+  record SKIP httpServices "base APK: round-2 endpoints absent (all probes 404)"
+  record SKIP httpOpenDesignCatalog "base APK: round-2 endpoints absent (all probes 404)"
+  record SKIP httpSelfImprove "base APK: round-2 endpoints absent (all probes 404)"
+  record SKIP imageRouteGuard "base APK: round-2 endpoints absent (all probes 404)"
+else
+  http_get /spatial "$WORK_DIR/spatial.json"
+  if [ "$HTTP_CODE" = "200" ]; then
+    check_validator httpSpatial spatial "$WORK_DIR/spatial.json"
+  else
+    record FAIL httpSpatial "GET /spatial HTTP ${HTTP_CODE}: $(head -c 240 "$WORK_DIR/spatial.json" 2>/dev/null)"
+  fi
+  http_get /state "$WORK_DIR/state-spatial.json"
+  if [ "$HTTP_CODE" = "200" ]; then
+    check_validator stateSpatialMatch statespatial "$WORK_DIR/state-spatial.json" "$WORK_DIR/spatial.json"
+  else
+    record FAIL stateSpatialMatch "GET /state HTTP ${HTTP_CODE} (needed to verify state.spatial)"
+  fi
+  http_get /settings "$WORK_DIR/settings.json"
+  if [ "$HTTP_CODE" = "200" ]; then
+    check_validator httpSettings settings "$WORK_DIR/settings.json"
+  else
+    record FAIL httpSettings "GET /settings HTTP ${HTTP_CODE}: $(head -c 240 "$WORK_DIR/settings.json" 2>/dev/null)"
+  fi
+  http_get_long /services "$WORK_DIR/services.json"
+  if [ "$HTTP_CODE" = "200" ]; then
+    check_validator httpServices services "$WORK_DIR/services.json"
+  else
+    record FAIL httpServices "GET /services HTTP ${HTTP_CODE}: $(head -c 240 "$WORK_DIR/services.json" 2>/dev/null)"
+  fi
+  http_get /openDesign/catalog "$WORK_DIR/catalog.json"
+  if [ "$HTTP_CODE" = "200" ]; then
+    check_validator httpOpenDesignCatalog catalog "$WORK_DIR/catalog.json"
+  else
+    record FAIL httpOpenDesignCatalog "GET /openDesign/catalog HTTP ${HTTP_CODE}: $(head -c 240 "$WORK_DIR/catalog.json" 2>/dev/null)"
+  fi
+  http_get /self-improve "$WORK_DIR/self-improve.json"
+  if [ "$HTTP_CODE" = "200" ]; then
+    check_validator httpSelfImprove improve "$WORK_DIR/self-improve.json"
+  else
+    record FAIL httpSelfImprove "GET /self-improve HTTP ${HTTP_CODE}: $(head -c 240 "$WORK_DIR/self-improve.json" 2>/dev/null)"
+  fi
+  http_get "/opendesign/generated/test-id" "$WORK_DIR/route-guard.json"
+  check_validator imageRouteGuard routeguard "$HTTP_CODE" "$WORK_DIR/route-guard.json"
+  http_get "/opendesign/generated/..%2f..%2fetc%2fpasswd" "$WORK_DIR/route-guard-traversal.json"
+  check_validator imageRouteTraversal routeguard "$HTTP_CODE" "$WORK_DIR/route-guard-traversal.json"
+fi
+
 # ---------------------------------------------------------------- visual + UI + logcat
 sleep 2
 SCREEN_RC=0
@@ -1158,7 +1671,7 @@ for ((attempt = 1; attempt <= 5; attempt++)); do
     ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
     "$ROM_BIN" shell 'rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; test -s /data/local/tmp/ui.xml && cat /data/local/tmp/ui.xml' 2>"$WORK_DIR/ui.err" \
     | tr -d '\r' > "$UI_FILE" || true
-  if UI_DETAIL="$(validator ui "$UI_FILE")"; then
+  if UI_DETAIL="$(validator ui "$UI_FILE" "$ROUND2_MODE")"; then
     record PASS uiDump "$UI_DETAIL"
     UI_OK=1
     break
@@ -1167,6 +1680,96 @@ for ((attempt = 1; attempt <= 5; attempt++)); do
 done
 if [ "$UI_OK" -eq 0 ]; then
   record FAIL uiDump "${UI_DETAIL:-uiautomator dump failed} (stderr: $(tail -n 1 "$WORK_DIR/ui.err" 2>/dev/null))"
+fi
+
+# Round-2 tabs + studio page interaction (tap each tab, screenshot, studio screenshot/UI dump).
+ROSE_TAB_SHA=""
+BRIDGE_TAB_SHA=""
+STUDIO_TAB_SHA=""
+if [ "$ROUND2_MODE" != "round2" ]; then
+  record SKIP uiTabs "base APK: 3-tab layout (round-2 studio tab absent)"
+  record SKIP studioPage "base APK: studio tab absent"
+  record SKIP studioScroll "base APK: studio tab absent"
+elif [ "$UI_OK" -ne 1 ]; then
+  record FAIL uiTabs "ui dump unavailable; cannot locate tabs"
+  record FAIL studioPage "ui dump unavailable; cannot tap studio tab"
+  record FAIL studioScroll "ui dump unavailable; cannot swipe studio page"
+else
+  TAB_FAIL=0
+  for tab in rosebutton xxt bridge studio; do
+    center="$(validator tabcenter "$UI_FILE" "$tab")"
+    if ! printf '%s' "$center" | grep -Eq '^[0-9]+ [0-9]+$'; then
+      record FAIL "uiTab_${tab}" "tab=${tab} center lookup failed: $(printf '%s' "$center" | head -c 160)"
+      TAB_FAIL=1
+      [ "$tab" = "studio" ] && record FAIL studioPage "studio tab bounds not found in UI dump"
+      continue
+    fi
+    cx="${center%% *}"
+    cy="${center##* }"
+    rom_timeout 20 shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+    sleep 1
+    tabshot="$EVIDENCE_DIR/emulator-tab-${tab}${SUFFIX}.png"
+    timeout 30 env \
+      ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
+      "$ROM_BIN" adb exec-out screencap -p > "$tabshot" 2>>"$WORK_DIR/tabshot.err" || true
+    if [ -s "$tabshot" ] && PNG_TAB="$(validator png "$tabshot")"; then
+      tab_sha="$(sha256sum "$tabshot" 2>/dev/null | awk '{print $1}')"
+      record PASS "uiTab_${tab}" "tapped ($cx,$cy) PNG ${PNG_TAB} sha256=${tab_sha}"
+      case "$tab" in
+        rosebutton) ROSE_TAB_SHA="$tab_sha" ;;
+        bridge) BRIDGE_TAB_SHA="$tab_sha" ;;
+        studio) STUDIO_TAB_SHA="$tab_sha" ;;
+      esac
+    else
+      record FAIL "uiTab_${tab}" "tap ($cx,$cy) screenshot invalid"
+      TAB_FAIL=1
+      [ "$tab" = "studio" ] && record FAIL studioPage "studio screenshot invalid"
+      continue
+    fi
+    if [ "$tab" = "studio" ]; then
+      cp -f "$tabshot" "$STUDIO_SHOT_FILE" 2>/dev/null || true
+      sleep 1
+      timeout 30 env \
+        ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
+        "$ROM_BIN" shell 'rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; test -s /data/local/tmp/ui.xml && cat /data/local/tmp/ui.xml' 2>"$WORK_DIR/studio-ui.err" \
+        | tr -d '\r' > "$STUDIO_UI_FILE" || true
+      if STUDIO_UI_OUT="$(validator ui "$STUDIO_UI_FILE" round2)"; then
+        if [ "$STUDIO_TAB_SHA" = "$BRIDGE_TAB_SHA" ] || [ "$STUDIO_TAB_SHA" = "$ROSE_TAB_SHA" ]; then
+          record FAIL studioPage "studio screenshot identical to another tab (sha256=${STUDIO_TAB_SHA}); page did not render distinctly"
+        else
+          record PASS studioPage "studio tab tapped + screenshot ${STUDIO_SHOT_FILE} sha256=${STUDIO_TAB_SHA}; ${STUDIO_UI_OUT}"
+        fi
+      else
+        record FAIL studioPage "${STUDIO_UI_OUT:-studio ui dump failed} (stderr: $(tail -n 1 "$WORK_DIR/studio-ui.err" 2>/dev/null))"
+      fi
+      # Page interaction: swipe inside the studio WebView and require the screenshot to change
+      # (proves the scrollable studio page responds, not just a static/blank frame).
+      WM_SIZE="$(rom_timeout 20 shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/ {print $2; exit}' || true)"
+      SW=540; SH=960
+      case "$WM_SIZE" in
+        [0-9]*x[0-9]*) SW="${WM_SIZE%x*}"; SH="${WM_SIZE#*x}" ;;
+      esac
+      SX=$((SW / 2)); SY1=$((SH * 8 / 10)); SY2=$((SH * 35 / 100))
+      rom_timeout 20 shell input swipe "$SX" "$SY1" "$SX" "$SY2" 300 >/dev/null 2>&1 || true
+      sleep 1
+      timeout 30 env \
+        ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
+        "$ROM_BIN" adb exec-out screencap -p > "$STUDIO_SCROLL_FILE" 2>>"$WORK_DIR/tabshot.err" || true
+      if [ -s "$STUDIO_SCROLL_FILE" ] && PNG_SCROLL="$(validator png "$STUDIO_SCROLL_FILE")"; then
+        scroll_sha="$(sha256sum "$STUDIO_SCROLL_FILE" 2>/dev/null | awk '{print $1}')"
+        if [ "$scroll_sha" != "$STUDIO_TAB_SHA" ]; then
+          record PASS studioScroll "swipe (${SX},${SY1}->${SY2}) changed studio screenshot sha256=${scroll_sha}; ${PNG_SCROLL}"
+        else
+          record FAIL studioScroll "studio screenshot unchanged after scroll swipe (sha256=${scroll_sha}); page did not scroll"
+        fi
+      else
+        record FAIL studioScroll "studio scroll screenshot invalid"
+      fi
+    fi
+  done
+  if [ "$TAB_FAIL" -eq 0 ]; then
+    record PASS uiTabs "4 tabs tappable with screenshots: rosebutton,xxt,bridge,studio"
+  fi
 fi
 
 PID="$(rom_timeout 20 shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
@@ -1215,6 +1818,47 @@ else
     record PASS logcatCrashes "no FATAL EXCEPTION/ANR/crash entries for $PACKAGE (crash buffer + ${APP_SRC} logcat)"
   else
     record FAIL logcatCrashes "$(printf '%s %s' "$CRASH_HITS" "$CRASH_BUF_PKG" | tr '\n' ' ' | cut -c1-400)"
+  fi
+fi
+
+# ---------------------------------------------------------------- secret scan (round-2 responses/logcat/UI)
+if [ "$ROUND2_MODE" = "round2" ]; then
+  SECRET_FILES=()
+  while IFS= read -r f; do [ -n "$f" ] && SECRET_FILES+=("$f"); done < <(find "$WORK_DIR" -maxdepth 1 -type f \( -name '*.json' -o -name '*.logcat' -o -name '*.xml' -o -name '*.txt' \) 2>/dev/null | sort)
+  for f in "$LOGCAT_FILE" "$UI_FILE" "$STUDIO_UI_FILE"; do
+    [ -f "$f" ] && SECRET_FILES+=("$f")
+  done
+  if [ "${#SECRET_FILES[@]}" -gt 0 ] && SECRET_OUT="$(validator secretScan "${SECRET_FILES[@]}")"; then
+    record PASS noSecretLeak "$SECRET_OUT"
+  else
+    record FAIL noSecretLeak "${SECRET_OUT:-secret scan failed}"
+  fi
+else
+  record SKIP noSecretLeak "base APK: round-2 settings surface absent"
+fi
+
+# ---------------------------------------------------------------- optional live DualSense relay (read-only)
+LIVE_SCRIPT="$SCRIPT_DIR/verify-live-dualsense.mjs"
+if [ "$NO_LIVE" -eq 1 ]; then
+  record SKIP liveDualsense "disabled (--no-live)"
+elif [ "${RBAPK_LIVE_DUAL:-0}" != "1" ]; then
+  record SKIP liveDualsense "disabled (set RBAPK_LIVE_DUAL=1 to enable read-only live capture relay)"
+elif [ ! -f "$LIVE_SCRIPT" ]; then
+  record SKIP liveDualsense "tools/verify/verify-live-dualsense.mjs not present"
+elif [ "$HEALTH_OK" -ne 1 ] || [ "$FORWARD_ADDED" -ne 1 ]; then
+  record FAIL liveDualsense "bridge HTTP unreachable; cannot relay live frames"
+else
+  LIVE_OUT="$("$NODE_BIN" "$LIVE_SCRIPT" --root "$REPO_ROOT" --bridge-port "$HOST_BRIDGE_PORT" --evidence "$LIVE_EVIDENCE_FILE" 2>&1)"
+  LIVE_RC=$?
+  LIVE_DETAIL="$(printf '%s' "$LIVE_OUT" | tail -n 2 | tr '\n' ' ' | cut -c1-400)"
+  if [ "$LIVE_RC" -eq 0 ]; then
+    if [ -f "$LIVE_EVIDENCE_FILE" ] && grep -Eq '"status"[[:space:]]*:[[:space:]]*"SKIP"' "$LIVE_EVIDENCE_FILE"; then
+      record SKIP liveDualsense "$LIVE_DETAIL"
+    else
+      record PASS liveDualsense "$LIVE_DETAIL"
+    fi
+  else
+    record FAIL liveDualsense "exit $LIVE_RC: $LIVE_DETAIL"
   fi
 fi
 
