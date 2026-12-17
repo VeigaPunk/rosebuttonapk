@@ -77,7 +77,7 @@ Options:
 
 Environment overrides: ANDYPIP_STATE, ANDYPIP_INSTANCE, ANDYPIP_PORT,
 ANDYPIP_ADB_PORT, APK_PATH, EVIDENCE_DIR, VERIFY_BRIDGE_PORT, VERIFY_RELAY_PORT,
-REQUIRE_RELEASE=1 (require non-debuggable 0.2.0 release APK),
+REQUIRE_RELEASE=1 (require non-debuggable 0.2.1 release APK),
 RBAPK_LIVE_DUAL=1 (enable read-only live DualSense relay check via
 tools/verify/verify-live-dualsense.mjs).
 
@@ -748,8 +748,8 @@ try {
     check(typeof versionName === 'string' && versionName.length > 0, 'versionName missing', f);
     check(typeof versionCode === 'string' && /^\d+$/.test(versionCode), 'versionCode missing', f);
     if (expectRelease) {
-      check(versionName === '0.2.0', `versionName=${versionName} (expected 0.2.0)`, f);
-      check(versionCode === '2', `versionCode=${versionCode} (expected 2)`, f);
+      check(versionName === '0.2.1', `versionName=${versionName} (expected 0.2.1)`, f);
+      check(versionCode === '3', `versionCode=${versionCode} (expected 3)`, f);
       check(!debuggable, 'release APK is debuggable (flag DEBUGGABLE present)', f);
       if (minSdk !== null) check(minSdk === '29', `minSdk=${minSdk} (expected 29)`, f);
       if (targetSdk !== null) check(targetSdk === '36', `targetSdk=${targetSdk} (expected 36)`, f);
@@ -1389,7 +1389,7 @@ else
   printf '%s\n' "$DUMPSYS_OUT" | tail -n 20
 fi
 
-# Installed package metadata (version/debuggable) from dumpsys; require release 0.2.0
+# Installed package metadata (version/debuggable) from dumpsys; require release 0.2.1
 # when the APK is a release build or REQUIRE_RELEASE=1.
 DUMPSYS_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
 printf '%s' "$DUMPSYS_PKG" > "$WORK_DIR/dumpsys-package.txt"

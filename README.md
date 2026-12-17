@@ -6,7 +6,7 @@ that parse DualSense reports, interpret physics and force-driven outputs, supply
 absent from the **andypip vanilla ROM**, and expose the OpenDesign/AMR image-generation,
 spatial, settings and guarded self-improvement surfaces to the phone.
 
-The signed release APK (`dev.rosebutton.apk` 0.2.0, `minSdk 29`, `targetSdk/compileSdk 36`)
+The signed release APK (`dev.rosebutton.apk` 0.2.1, `minSdk 29`, `targetSdk/compileSdk 36`)
 packages all web implementations offline in one WebView shell and exposes a native bridge to
 them and to other guest tools over a loopback HTTP API.
 
@@ -14,13 +14,13 @@ them and to other guest tools over a loopback HTTP API.
 
 | Artifact | Path / identity |
 |---|---|
-| Signed release APK | `dist/rosebuttonapk-0.2.0-release.apk` - **1,994,747 bytes**, sha256 `2d78ad5adfae4da01ca0cf4a1cab67b118348db562992dec212e355d9ab4ed78` |
-| Package / version | `dev.rosebutton.apk`, versionName `0.2.0`, versionCode `2`, minSdk 29, targetSdk 36, no native libs, `debuggable=false` |
+| Signed release APK | `dist/rosebuttonapk-0.2.1-release.apk` - **829,385 bytes**, sha256 `ad3a285489823a2584e398008a925c8ebfb937e5ac19dd511f4e41cce9a5dc6a` |
+| Package / version | `dev.rosebutton.apk`, versionName `0.2.1`, versionCode `3`, minSdk 29, targetSdk 36, no native libs, `debuggable=false` |
 | Signing | APK Signature Scheme v3, `CN=rosebutton, O=rosebutton, C=US`, cert sha256 `c5be5a1932bd7a2e12b6f0f2a53addb7fda8e99ad826cd20a983435a4903059d`; key lives outside the repo in `~/.config/rosebuttonapk/` |
-| Release metadata | `dist/rosebuttonapk-0.2.0-release.json`, `dist/rosebuttonapk-0.2.0-release.sha256` |
-| Debug APK (dev) | `app/build/outputs/apk/debug/app-debug.apk` - 5,414,282 bytes |
+| Release metadata | `dist/rosebuttonapk-0.2.1-release.json`, `dist/rosebuttonapk-0.2.1-release.sha256` |
+| Debug APK (dev) | `app/build/outputs/apk/debug/app-debug.apk` - 3,810,704 bytes |
 
-Sideload on a phone or emulator: `adb install -r dist/rosebuttonapk-0.2.0-release.apk`. The
+Sideload on a phone or emulator: `adb install -r dist/rosebuttonapk-0.2.1-release.apk`. The
 release artifact is produced and verified by `tools/package-release.mjs`; signing setup and
 rotation are documented in `docs/RELEASE.md`. Keystores and passwords are never committed or
 printed.
@@ -331,7 +331,7 @@ Signed release packaging (`docs/RELEASE.md` has full setup, rotation and failure
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 node tools/package-release.mjs --init-key   # one-time, writes ~/.config/rosebuttonapk/ (0700/0600)
 export ROSEBUTTON_KEYSTORE_PROPERTIES="$HOME/.config/rosebuttonapk/keystore.properties"
-node tools/package-release.mjs              # builds 0.2.0, zipalign/apksigner/aapt2 checks, writes dist/
+node tools/package-release.mjs              # builds 0.2.1, zipalign/apksigner/aapt2 checks, writes dist/
 ```
 
 Install on an andypip vanilla ROM instance without touching the shared adb server (5037):
@@ -341,7 +341,7 @@ cd /home/vgpnk/Projects/andypip/rom
 export ANDYPIP_STATE=/fast/scratch/rosebuttonapk/tmp/state \
        ANDYPIP_INSTANCE=rosebuttonapk ANDYPIP_PORT=5730 ANDYPIP_ADB_PORT=15730
 ./bin/andypip-rom run
-./bin/andypip-rom adb install -r /home/vgpnk/Projects/rosebuttonapk/dist/rosebuttonapk-0.2.0-release.apk
+./bin/andypip-rom adb install -r /home/vgpnk/Projects/rosebuttonapk/dist/rosebuttonapk-0.2.1-release.apk
 ./bin/andypip-rom shell am start -W -n dev.rosebutton.apk/.MainActivity
 ./bin/andypip-rom adb forward tcp:5190 tcp:5190
 curl -s http://127.0.0.1:5190/health
@@ -355,7 +355,7 @@ export PATH="$HOME/.local/share/fnm/aliases/default/bin:$PATH"
 node tools/verify/verify-host.mjs --evidence /fast/scratch/rosebuttonapk/evidence/round2/host-release.json
 node tools/verify/verify-assets.mjs --evidence /fast/scratch/rosebuttonapk/evidence/round2/assets-final.json
 REQUIRE_RELEASE=1 RBAPK_LIVE_DUAL=1 \
-  bash tools/verify/verify-emulator.sh --apk dist/rosebuttonapk-0.2.0-release.apk --label release
+  bash tools/verify/verify-emulator.sh --apk dist/rosebuttonapk-0.2.1-release.apk --label release
 ```
 
 Measured on the merged tree and signed release APK (2026-12-17):

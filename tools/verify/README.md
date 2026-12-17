@@ -59,10 +59,10 @@ Checks (in order):
 | `spatialFixturesParity` | when `fixtures/spatial/expected.json` exists: runs bridge CLI `spatial --input @fixtures/<name>.hex --calibration @fixtures/calibration.hex --json` for all 39 report fixtures and compares `text` exactly + snapshot fields with tolerance 1e-9 (extra top-level `extensions` allowed; unexpected fields rejected); also asserts 39 fixtures/golden entries match 1:1 | `SKIP` if `fixtures/spatial/expected.json` absent on base; `FAIL` if `tools/dualsense-bridge/src/spatial.mjs` exists without golden, or golden exists but CLI missing |
 | `commandGrammarCli` | bridge CLI `command "rumble 200 120 100" --json` (48 B USB / 78 B BT frames, flags, interpretation, args/duration) and `command "rumble 999 0 100" --json` (exit 1, JSON `{ok:false, code:"E_RANGE", message}`) | `SKIP` if bridge CLI absent |
 | `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls); requires exit 0 and evidence `ok:true` with `counts.fail === 0` | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
-| `releaseApkExists` | `dist/rosebuttonapk-0.2.0-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
+| `releaseApkExists` | `dist/rosebuttonapk-0.2.1-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
 | `releaseApkSignature` | `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`; exit 0, v2 or v3 scheme verified true, signer DN present and not `Android Debug`, records public DN + cert SHA-256 | `SKIP` when no release APK; `FAIL` if release present but tool/signature fails |
 | `releaseApkZipalign` | `zipalign -c -v 4 <apk>` exit 0 | `SKIP` when no release APK |
-| `releaseApkBadging` | `aapt2 dump badging` on release APK: package `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity`, no `application-debuggable`, versionCode 2 / versionName 0.2.0, permissions only `INTERNET` | `SKIP` when no release APK |
+| `releaseApkBadging` | `aapt2 dump badging` on release APK: package `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity`, no `application-debuggable`, versionCode 3 / versionName 0.2.1, permissions only `INTERNET` | `SKIP` when no release APK |
 
 Evidence JSON (`rosebutton.verify.host.v2`, additive over v1) contains `ok`, `counts`,
 every check's `status`/`detail` (with command, exit code, duration and clipped output on
@@ -198,7 +198,7 @@ placeholder until the run completes, then:
    `am start -W -n dev.rosebutton.apk/.MainActivity`, waits up to 30 s for the
    activity to appear resumed in `dumpsys activity activities`, and checks installed
    package metadata via `dumpsys package` (`apkMetadata`: version name/code,
-   debuggable flag; release 0.2.0/non-debuggable required when the APK path is a release
+   debuggable flag; release 0.2.1/non-debuggable required when the APK path is a release
    build or `REQUIRE_RELEASE=1`);
 3. forwards `tcp:5190` via the private adb (`andypip-rom adb forward tcp:5190 tcp:5190`)
    and waits for `GET /health` on `127.0.0.1:5190`;

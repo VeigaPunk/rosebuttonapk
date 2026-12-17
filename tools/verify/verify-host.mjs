@@ -18,7 +18,7 @@ const SELFIMPROVE_TMPDIR = '/fast/scratch/rosebuttonapk/tmp/round2/verify/selfim
 const DEFAULT_ANDROID_HOME = '/home/vgpnk/Android/Sdk';
 const GRADLE_TIMEOUT_MS = 900_000;
 const BRIDGE_CLI_REL = 'tools/dualsense-bridge/bin/rosebutton-dualsense-bridge.mjs';
-const RELEASE_APK_REL = 'dist/rosebuttonapk-0.2.0-release.apk';
+const RELEASE_APK_REL = 'dist/rosebuttonapk-0.2.1-release.apk';
 
 const checks = [];
 const summaryLines = [];
@@ -26,7 +26,7 @@ let root = DEFAULT_ROOT;
 let evidencePath = DEFAULT_EVIDENCE;
 
 function usage() {
-  return `usage: node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]\n\nRuns host-side rosebuttonapk verification gates and writes a JSON + human summary.\nOptional slices (bridge tool, profile checker, asset sync, bridge CLI, self-improve, image verify) are reported as SKIP when absent. Release APK checks run when dist/rosebuttonapk-0.2.0-release.apk (or RBAPK_RELEASE_APK) exists, or are required when REQUIRE_RELEASE=1.`;
+  return `usage: node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]\n\nRuns host-side rosebuttonapk verification gates and writes a JSON + human summary.\nOptional slices (bridge tool, profile checker, asset sync, bridge CLI, self-improve, image verify) are reported as SKIP when absent. Release APK checks run when dist/rosebuttonapk-0.2.1-release.apk (or RBAPK_RELEASE_APK) exists, or are required when REQUIRE_RELEASE=1.`;
 }
 
 function parseArgs(argv) {
@@ -1207,8 +1207,8 @@ function checkReleaseApk() {
       if (minSdk !== '29') problems.push(`minSdk=${minSdk}`);
       if (targetSdk !== '36') problems.push(`targetSdk=${targetSdk}`);
       if (!(launchable === 'dev.rosebutton.apk.MainActivity' || launchable === 'dev.rosebutton.apk/.MainActivity')) problems.push(`launchable=${launchable}`);
-      if (versionCode !== '2') problems.push(`versionCode=${versionCode} (expected 2)`);
-      if (versionName !== '0.2.0') problems.push(`versionName=${versionName} (expected 0.2.0)`);
+      if (versionCode !== '3') problems.push(`versionCode=${versionCode} (expected 3)`);
+      if (versionName !== '0.2.1') problems.push(`versionName=${versionName} (expected 0.2.1)`);
       if (debuggable) problems.push('application-debuggable present');
       if (!permissions.includes('android.permission.INTERNET')) problems.push('INTERNET permission missing');
       const extraPermissions = permissions.filter((p) => p !== 'android.permission.INTERNET');

@@ -1,8 +1,8 @@
 # Release packaging and signing
 
-`rosebuttonapk` 0.2.0 is built as a single universal APK (`dev.rosebutton.apk`, `minSdk 29`,
+`rosebuttonapk` 0.2.1 is built as a single universal APK (`dev.rosebutton.apk`, `minSdk 29`,
 `targetSdk 36`, no native libraries) with R8 minification enabled. The APK `versionName` is
-`0.2.0` and `versionCode` is `2`; the bridge runtime schema version remains `0.1.0` on purpose.
+`0.2.1` and `versionCode` is `3`; the bridge runtime schema version remains `0.1.0` on purpose.
 
 Release signing material is kept **outside the repository** and is never printed by the build
 or packaging scripts. Never commit a keystore, a `keystore.properties` file, or a password.
@@ -107,8 +107,8 @@ The script:
 3. verifies `zipalign -c -P 16 -v 4 <apk>`;
 4. verifies `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`, requires a
    verified v2/v3 scheme, and refuses an `Android Debug` signer;
-5. checks `aapt2 dump badging <apk>`: package `dev.rosebutton.apk`, `versionCode 2`,
-   `versionName 0.2.0`, `minSdk 29`, a launchable activity, and **no** `application-debuggable`;
+5. checks `aapt2 dump badging <apk>`: package `dev.rosebutton.apk`, `versionCode 3`,
+   `versionName 0.2.1`, `minSdk 29`, a launchable activity, and **no** `application-debuggable`;
 6. copies the signed APK and writes a checksum and non-secret metadata under `dist/`.
 
 `--keystore-properties <file>` overrides the environment lookup, `--out-dir <dir>` changes the
@@ -121,9 +121,9 @@ matching Gradle's `rootProject.file(...)` behavior when Gradle is invoked direct
 
 For a signed release:
 
-- `dist/rosebuttonapk-0.2.0-release.apk`
-- `dist/rosebuttonapk-0.2.0-release.sha256` — `sha256sum` format (`<hex>  <apk-name>`)
-- `dist/rosebuttonapk-0.2.0-release.json` — non-secret metadata: package/version/minSdk/targetSdk,
+- `dist/rosebuttonapk-0.2.1-release.apk`
+- `dist/rosebuttonapk-0.2.1-release.sha256` — `sha256sum` format (`<hex>  <apk-name>`)
+- `dist/rosebuttonapk-0.2.1-release.json` — non-secret metadata: package/version/minSdk/targetSdk,
   launchable activity, size, SHA-256, signature schemes, signer DN and certificate SHA-256,
   verification flags, build-tools version and generation timestamp. It contains no keystore
   paths, passwords, or environment values.
@@ -131,14 +131,14 @@ For a signed release:
 Verify the checksum from the `dist/` directory:
 
 ```sh
-cd dist && sha256sum -c rosebuttonapk-0.2.0-release.sha256
+cd dist && sha256sum -c rosebuttonapk-0.2.1-release.sha256
 ```
 
 ### Refusing unsigned builds
 
 `tools/package-release.mjs` refuses to package an unsigned release. Passing `--allow-unsigned`
 is an explicit local-debugging escape hatch: if the build is unsigned it produces a clearly
-separate `dist/rosebuttonapk-0.2.0-unsigned.apk` (plus `.sha256`/`.json` marked
+separate `dist/rosebuttonapk-0.2.1-unsigned.apk` (plus `.sha256`/`.json` marked
 `"signed": false`) and skips `apksigner`, because an unsigned APK is **not** a sideload release.
 `zipalign` and badging checks (including no `application-debuggable`) still run. Passing
 `--allow-unsigned` when a valid keystore is configured does not force an unsigned build: the
@@ -148,7 +148,7 @@ artifact.
 ## Installing on a device or emulator
 
 ```sh
-adb -s <serial> install -r dist/rosebuttonapk-0.2.0-release.apk
+adb -s <serial> install -r dist/rosebuttonapk-0.2.1-release.apk
 ```
 
 A device with an older debug build installed will reject the release APK with
@@ -157,7 +157,7 @@ different. Uninstall the debug build first (this clears app data), then install 
 
 ```sh
 adb -s <serial> uninstall dev.rosebutton.apk
-adb -s <serial> install dist/rosebuttonapk-0.2.0-release.apk
+adb -s <serial> install dist/rosebuttonapk-0.2.1-release.apk
 ```
 
 Future releases must keep using the same release keystore and increment `versionCode` (and
