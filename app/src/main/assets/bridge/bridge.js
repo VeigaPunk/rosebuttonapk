@@ -2,6 +2,7 @@
 // All bridge access goes through window.RosebuttonNative (JSON strings; never network).
 
 const NATIVE_UNAVAILABLE_PHRASE = 'native bridge unavailable';
+const SPATIAL_POLL_MS = 100;
 
 const FRAME_PRESETS = {
   'rest': '0180807e7d0000f708000000074e572b0300faff0300dbff3b1f58057871625c05800000008000000000090900000000007d8d625c290800eea89580a0f5d3e5',
@@ -39,7 +40,18 @@ const store = {
   lastProfileError: null,
   lastCorrelationResult: null,
   lastCorrelationError: null,
-  lastStatusError: null
+  lastStatusError: null,
+  spatial: null,
+  spatialError: null,
+  spatialNote: null,
+  spatialLastJson: null,
+  spatialNodes: null,
+  spatialLastPose: null,
+  spatialInFlight: false,
+  spatialTimer: null,
+  spatialLive: true,
+  spatialResizeBound: false,
+  spatialObserver: null
 };
 
 // ---------------------------------------------------------------------------
@@ -802,6 +814,640 @@ function renderTouchpad() {
 }
 
 // ---------------------------------------------------------------------------
+// Spatial (rb_spatial view: pose, nav, sticks, d-pad, 3x3 touch grid)
+// ---------------------------------------------------------------------------
+
+const SPATIAL_TOUCH_COLUMNS = ['slot', 'id', 'raw_x', 'raw_y', 'norm_x', 'norm_y', 'cell_x', 'cell_y', 'zone'];
+const SPATIAL_DPAD_LAYOUT = ['', 'up', '', 'left', '', 'right', '', 'down', ''];
+
+function spatialFiniteVec3(v) {
+  return Array.isArray(v) && v.length >= 3 &&
+    typeof v[0] === 'number' && Number.isFinite(v[0]) &&
+    typeof v[1] === 'number' && Number.isFinite(v[1]) &&
+    typeof v[2] === 'number' && Number.isFinite(v[2]);
+}
+
+function spatialNormalizeVec3(v) {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  if (!Number.isFinite(len) || len <= 1e-9) return null;
+  return [v[0] / len, v[1] / len, v[2] / len];
+}
+
+function spatialGravityLength(v) {
+  if (!spatialFiniteVec3(v)) return 0;
+  return Math.hypot(v[0], v[1], v[2]);
+}
+
+function spatialGravityFromState() {
+  const physics = store.lastState && store.lastState.physics;
+  const accel = physics && typeof physics === 'object' ? physics.accel_g : null;
+  if (spatialGravityLength(accel) > 0.2) return spatialNormalizeVec3(accel);
+  return null;
+}
+
+function resolveSpatialGravity(gravity) {
+  if (spatialGravityLength(gravity) > 0.2) return spatialNormalizeVec3(gravity);
+  return spatialGravityFromState();
+}
+
+function spatialIsSnapshot(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  for (const key of ['pose', 'sticks', 'dpad', 'touches', 'nav', 'rate_hz', 'reports', 'transport', 'window_ms']) {
+    if (Object.prototype.hasOwnProperty.call(v, key)) return true;
+  }
+  return false;
+}
+
+function classifySpatialSnapshot(snapshot, note) {
+  if (snapshot === null || snapshot === undefined) {
+    return { mode: 'empty', snap: null, message: note || 'no spatial data yet' };
+  }
+  if (typeof snapshot === 'string') {
+    const trimmed = snapshot.trim();
+    if (!trimmed) return { mode: 'empty', snap: null, message: note || 'no spatial data yet' };
+    try {
+      return classifySpatialSnapshot(JSON.parse(trimmed), note);
+    } catch (err) {
+      return { mode: 'error', snap: snapshot, message: snapshot };
+    }
+  }
+  if (typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return { mode: 'empty', snap: null, message: note || 'no spatial data yet' };
+  }
+  if (snapshot.ok === false) {
+    const code = snapshot.code ? String(snapshot.code) : '';
+    const msg = snapshot.message || snapshot.error || (code === 'E_NO_DATA' ? 'no spatial data yet' : 'spatial request failed');
+    if (code === 'E_NO_DATA') return { mode: 'empty', snap: snapshot, message: String(msg) };
+    return { mode: 'error', snap: snapshot, message: code ? `${code}: ${msg}` : String(msg) };
+  }
+  if (snapshot.ok === true) {
+    if (snapshot.spatial && typeof snapshot.spatial === 'object' && !Array.isArray(snapshot.spatial)) {
+      return { mode: 'data', snap: snapshot.spatial, message: null };
+    }
+    return { mode: 'empty', snap: snapshot, message: snapshot.message || note || 'no spatial data yet' };
+  }
+  if (spatialIsSnapshot(snapshot)) {
+    return { mode: 'data', snap: snapshot, message: null };
+  }
+  if (snapshot.spatial && typeof snapshot.spatial === 'object' && !Array.isArray(snapshot.spatial)) {
+    return { mode: 'data', snap: snapshot.spatial, message: null };
+  }
+  return { mode: 'empty', snap: snapshot, message: note || 'no spatial data yet' };
+}
+
+function spatialPct(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '50%';
+  return `${Number(n.toFixed(3))}%`;
+}
+
+function updateSpatialStick(parts, stick) {
+  const s = stick && typeof stick === 'object' ? stick : {};
+  const x = typeof s.x === 'number' && Number.isFinite(s.x) ? s.x : 0;
+  const y = typeof s.y === 'number' && Number.isFinite(s.y) ? s.y : 0;
+  const len = Math.hypot(x, y);
+  const scale = len > 1 ? 1 / len : 1;
+  parts.dot.style.left = spatialPct(50 + x * scale * 42);
+  parts.dot.style.top = spatialPct(50 - y * scale * 42);
+  parts.readout.textContent = `dir=${stringifyValue(s.dir)} magnitude=${stringifyValue(s.magnitude)} x=${stringifyValue(s.x)} y=${stringifyValue(s.y)}`;
+}
+
+function ensureSpatialTouchNodes(nodes, count) {
+  while (nodes.touchDots.length < count) {
+    const idx = nodes.touchDots.length;
+    const label = el('span', { class: 'touch-dot-label', text: '—' });
+    const dot = el('div', { class: `touch-contact slot${idx === 1 ? 1 : 0}` }, [label]);
+    nodes.touchSurface.append(dot);
+    nodes.touchDots.push({ el: dot, label });
+  }
+  while (nodes.zoneBadges.length < count) {
+    const badge = el('span', { class: 'badge', text: '—' });
+    nodes.zoneList.append(badge);
+    nodes.zoneBadges.push(badge);
+  }
+  while (nodes.touchRows.length < count) {
+    const cells = SPATIAL_TOUCH_COLUMNS.map(() => el('td', { text: '—' }));
+    const row = el('tr', {}, cells);
+    nodes.touchTbody.append(row);
+    nodes.touchRows.push({ el: row, cells });
+  }
+}
+
+function initSpatial() {
+  const host = $('spatial-output');
+  if (!host) return null;
+  if (store.spatialNodes && store.spatialNodes.host === host && host.contains(store.spatialNodes.dataWrap)) {
+    return store.spatialNodes;
+  }
+  clear(host);
+
+  const empty = el('div', { class: 'msg empty', 'data-testid': 'spatial-empty', text: 'no spatial data yet' });
+  const tiltBadge = el('span', { class: 'badge', 'data-testid': 'spatial-tilt', text: 'tilt: —' });
+  const rateBadge = el('span', { class: 'badge', text: 'rate_hz: —' });
+  const reportsBadge = el('span', { class: 'badge', text: 'reports: —' });
+  const transportBadge = el('span', { class: 'badge', text: 'transport: —' });
+  const windowBadge = el('span', { class: 'badge', text: 'window_ms: —' });
+  const badges = el('div', { class: 'chips' }, [tiltBadge, rateBadge, reportsBadge, transportBadge, windowBadge]);
+
+  const canvas = el('canvas', {
+    class: 'orient-canvas',
+    id: 'spatial-canvas',
+    'data-testid': 'spatial-canvas',
+    attrs: { 'aria-label': 'DualSense orientation wireframe cube' }
+  });
+  const posePitch = el('div', { class: 'v', text: '—' });
+  const poseRoll = el('div', { class: 'v', text: '—' });
+  const poseTilt = el('div', { class: 'v', text: '—' });
+  const poseGrid = el('div', { class: 'kv-grid', 'data-testid': 'spatial-pose' }, [
+    el('div', { class: 'kv' }, [el('div', { class: 'k', text: 'pitch_deg' }), posePitch]),
+    el('div', { class: 'kv' }, [el('div', { class: 'k', text: 'roll_deg' }), poseRoll]),
+    el('div', { class: 'kv' }, [el('div', { class: 'k', text: 'tilt' }), poseTilt])
+  ]);
+  const posePanel = el('div', { class: 'spatial-panel' }, [
+    el('h3', { text: 'Pose' }),
+    canvas,
+    poseGrid,
+    el('div', { class: 'hint-text', text: 'yaw not reported (no magnetometer)' })
+  ]);
+
+  const navBadge = el('span', { class: 'badge', id: 'spatial-nav', 'data-testid': 'spatial-nav', text: 'nav: —' });
+  const dpadText = el('span', { class: 'badge', text: 'dpad: —' });
+  const dpadCells = [];
+  const dpadGrid = el('div', { class: 'dpad-grid', id: 'spatial-dpad', 'data-testid': 'spatial-dpad' });
+  SPATIAL_DPAD_LAYOUT.forEach((dir) => {
+    const cell = el('div', {
+      class: dir ? 'dpad-cell' : 'dpad-cell blank',
+      text: dir,
+      dataset: dir ? { dir } : undefined
+    });
+    if (dir) dpadCells.push({ el: cell, dir });
+    dpadGrid.append(cell);
+  });
+  const navPanel = el('div', { class: 'spatial-panel' }, [
+    el('h3', { text: 'Nav / D-pad' }),
+    el('div', { class: 'spatial-head' }, [navBadge, dpadText]),
+    dpadGrid,
+    el('div', { class: 'hint-text', text: 'priority: dpad > left stick > right stick' })
+  ]);
+
+  function buildStick(label, testid) {
+    const dot = el('div', { class: 'stick-dot' });
+    const pad = el('div', { class: 'stick-pad', 'data-testid': testid }, [
+      el('div', { class: 'stick-deadzone', attrs: { 'aria-hidden': 'true' } }),
+      dot
+    ]);
+    const readout = el('div', { class: 'hint-text', text: `${label}: —` });
+    return {
+      dot,
+      readout,
+      wrap: el('div', { class: 'stick-wrap' }, [
+        el('h4', { text: label }),
+        pad,
+        readout
+      ])
+    };
+  }
+  const leftStick = buildStick('left', 'spatial-stick-left');
+  const rightStick = buildStick('right', 'spatial-stick-right');
+  const sticksPanel = el('div', { class: 'spatial-panel' }, [
+    el('h3', { text: 'Sticks' }),
+    el('div', { class: 'stick-pads' }, [leftStick.wrap, rightStick.wrap])
+  ]);
+
+  const touchSurface = el('div', {
+    class: 'touch-surface spatial-grid-surface',
+    id: 'spatial-touch-surface',
+    'data-testid': 'spatial-touch-surface',
+    attrs: { role: 'img', 'aria-label': 'DualSense touchpad 3x3 spatial grid' }
+  });
+  const touchCells = [];
+  for (let cy = 0; cy < 3; cy++) {
+    for (let cx = 0; cx < 3; cx++) {
+      const cell = el('div', {
+        class: 'touch-cell',
+        dataset: { cx: String(cx), cy: String(cy) },
+        style: {
+          left: `${(cx * 100 / 3).toFixed(4)}%`,
+          top: `${(cy * 100 / 3).toFixed(4)}%`
+        }
+      });
+      touchCells.push({ el: cell, cx, cy });
+      touchSurface.append(cell);
+    }
+  }
+  const zoneList = el('div', { class: 'chips spatial-zones', id: 'spatial-zone-list', 'data-testid': 'spatial-zone-list' });
+  const touchEmpty = el('div', { class: 'msg empty', text: 'touch none' });
+  const tableHead = el('thead', {}, [
+    el('tr', {}, SPATIAL_TOUCH_COLUMNS.map((h) => el('th', { text: h })))
+  ]);
+  const touchTbody = el('tbody');
+  const touchTableWrap = el('div', { class: 'table-wrap' }, [
+    el('table', { 'data-testid': 'spatial-touch-table' }, [tableHead, touchTbody])
+  ]);
+  const touchPanel = el('div', { class: 'spatial-panel wide' }, [
+    el('h3', { text: 'Touch 3x3 grid' }),
+    touchSurface,
+    el('h4', { text: 'Zones' }),
+    zoneList,
+    touchTableWrap,
+    touchEmpty
+  ]);
+
+  const grid = el('div', { class: 'spatial-grid' }, [posePanel, sticksPanel, navPanel, touchPanel]);
+  const rawDetails = jsonDetails('Raw spatial JSON', null);
+  rawDetails.setAttribute('data-testid', 'spatial-raw');
+  const rawPre = rawDetails.querySelector('pre');
+  const dataWrap = el('div', { class: 'spatial-data' }, [badges, grid, rawDetails]);
+  dataWrap.hidden = true;
+
+  host.append(empty, dataWrap);
+
+  const nodes = {
+    host,
+    empty,
+    dataWrap,
+    tiltBadge,
+    rateBadge,
+    reportsBadge,
+    transportBadge,
+    windowBadge,
+    canvas,
+    posePitch,
+    poseRoll,
+    poseTilt,
+    poseGrid,
+    navBadge,
+    dpadText,
+    dpadCells,
+    leftStick,
+    rightStick,
+    touchSurface,
+    touchCells,
+    touchDots: [],
+    zoneBadges: [],
+    touchRows: [],
+    zoneList,
+    touchEmpty,
+    touchTableWrap,
+    touchTbody,
+    rawDetails,
+    rawPre
+  };
+  store.spatialNodes = nodes;
+  store.spatialLastJson = null;
+  store.spatialLastPose = null;
+
+  if (!store.spatialResizeBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', () => { redrawSpatialCube(); });
+    store.spatialResizeBound = true;
+  }
+  if (typeof ResizeObserver === 'function' && !store.spatialObserver) {
+    try {
+      store.spatialObserver = new ResizeObserver(() => { redrawSpatialCube(); });
+      store.spatialObserver.observe(canvas);
+    } catch (err) {
+      store.spatialObserver = null;
+    }
+  }
+  return nodes;
+}
+
+function renderSpatial(snapshot, gravity, note) {
+  const nodes = initSpatial();
+  if (!nodes) return;
+  const parsed = classifySpatialSnapshot(snapshot, note);
+  const resolvedGravity = parsed.mode === 'data' ? resolveSpatialGravity(gravity) : null;
+  const key = parsed.mode === 'data'
+    ? `data:${safeStringify(parsed.snap)}|g:${resolvedGravity ? resolvedGravity.map((v) => v.toFixed(6)).join(',') : 'none'}`
+    : `${parsed.mode}:${parsed.message || ''}`;
+  if (key === store.spatialLastJson) return;
+  store.spatialLastJson = key;
+
+  if (parsed.mode !== 'data') {
+    store.spatial = null;
+    store.spatialError = parsed.snap && typeof parsed.snap === 'object' && parsed.snap.ok === false ? parsed.snap : null;
+    nodes.dataWrap.hidden = true;
+    nodes.empty.hidden = false;
+    nodes.empty.className = parsed.mode === 'error' ? 'msg error' : 'msg empty';
+    nodes.empty.textContent = parsed.message || 'no spatial data yet';
+    nodes.rawPre.textContent = safeStringify(parsed.snap);
+    store.spatialLastPose = null;
+    return;
+  }
+
+  const snap = parsed.snap;
+  store.spatial = snap;
+  store.spatialError = null;
+  nodes.empty.hidden = true;
+  nodes.empty.className = 'msg empty';
+  nodes.empty.textContent = 'no spatial data yet';
+  nodes.dataWrap.hidden = false;
+
+  const pose = snap.pose && typeof snap.pose === 'object' ? snap.pose : {};
+  const pitch = pose.pitch_deg;
+  const roll = pose.roll_deg;
+  const tilt = pose.tilt;
+  nodes.posePitch.textContent = fmtFixed(pitch, 3);
+  nodes.poseRoll.textContent = fmtFixed(roll, 3);
+  nodes.poseTilt.textContent = stringifyValue(tilt);
+  nodes.tiltBadge.textContent = `tilt: ${stringifyValue(tilt)}`;
+
+  const nav = snap.nav;
+  nodes.navBadge.textContent = `nav: ${stringifyValue(nav)}`;
+  nodes.navBadge.className = `badge${nav !== undefined && nav !== null && nav !== 'none' ? ' source' : ''}`;
+
+  const dpadText = typeof snap.dpad === 'string' ? snap.dpad : (snap.dpad === undefined || snap.dpad === null ? 'none' : String(snap.dpad));
+  nodes.dpadText.textContent = `dpad: ${dpadText}`;
+  const dpadDirs = dpadText.split('-');
+  for (const cell of nodes.dpadCells) {
+    cell.el.classList.toggle('active', dpadDirs.includes(cell.dir));
+  }
+
+  const sticks = snap.sticks && typeof snap.sticks === 'object' ? snap.sticks : {};
+  updateSpatialStick(nodes.leftStick, sticks.left);
+  updateSpatialStick(nodes.rightStick, sticks.right);
+
+  nodes.rateBadge.textContent = `rate_hz: ${fmtSmart(snap.rate_hz, 2)}`;
+  nodes.reportsBadge.textContent = `reports: ${numText(snap.reports)}`;
+  nodes.transportBadge.textContent = `transport: ${stringifyValue(snap.transport)}`;
+  nodes.windowBadge.textContent = `window_ms: ${numText(snap.window_ms)}`;
+
+  const touches = Array.isArray(snap.touches) ? snap.touches.filter((t) => t && typeof t === 'object') : [];
+  ensureSpatialTouchNodes(nodes, touches.length);
+  const activeCells = new Set();
+  touches.forEach((t, idx) => {
+    const cxRaw = t.cell_x;
+    const cyRaw = t.cell_y;
+    const cx = typeof cxRaw === 'number' ? cxRaw : (typeof cxRaw === 'string' && cxRaw.trim() !== '' ? Number(cxRaw) : NaN);
+    const cy = typeof cyRaw === 'number' ? cyRaw : (typeof cyRaw === 'string' && cyRaw.trim() !== '' ? Number(cyRaw) : NaN);
+    if (Number.isInteger(cx) && Number.isInteger(cy) && cx >= 0 && cx <= 2 && cy >= 0 && cy <= 2) {
+      activeCells.add(`${cx},${cy}`);
+    }
+    const dot = nodes.touchDots[idx];
+    const slot = t.slot === 0 || t.slot === 1 ? t.slot : idx;
+    const nx = typeof t.norm_x === 'number' && Number.isFinite(t.norm_x) ? clamp01(t.norm_x) : 0;
+    const ny = typeof t.norm_y === 'number' && Number.isFinite(t.norm_y) ? clamp01(t.norm_y) : 0;
+    dot.el.hidden = false;
+    dot.el.className = `touch-contact slot${slot === 1 ? 1 : 0}`;
+    dot.el.style.left = `${(nx * 100).toFixed(3)}%`;
+    dot.el.style.top = `${(ny * 100).toFixed(3)}%`;
+    dot.el.dataset.slot = stringifyValue(t.slot);
+    dot.el.dataset.id = stringifyValue(t.id);
+    dot.label.textContent = `${stringifyValue(t.slot)}:${stringifyValue(t.id)}`;
+    const badge = nodes.zoneBadges[idx];
+    badge.hidden = false;
+    badge.textContent = stringifyValue(t.zone);
+    badge.dataset.slot = stringifyValue(t.slot);
+    const row = nodes.touchRows[idx];
+    row.el.hidden = false;
+    for (let c = 0; c < SPATIAL_TOUCH_COLUMNS.length; c++) {
+      row.cells[c].textContent = stringifyValue(t[SPATIAL_TOUCH_COLUMNS[c]]);
+    }
+  });
+  for (let i = touches.length; i < nodes.touchDots.length; i++) nodes.touchDots[i].el.hidden = true;
+  for (let i = touches.length; i < nodes.zoneBadges.length; i++) nodes.zoneBadges[i].hidden = true;
+  for (let i = touches.length; i < nodes.touchRows.length; i++) nodes.touchRows[i].el.hidden = true;
+  nodes.touchEmpty.hidden = touches.length > 0;
+
+  for (const cell of nodes.touchCells) {
+    cell.el.classList.toggle('active', activeCells.has(`${cell.cx},${cell.cy}`));
+  }
+
+  nodes.rawPre.textContent = safeStringify(snap);
+
+  const pitchNum = typeof pitch === 'number' && Number.isFinite(pitch) ? pitch : Number(pitch);
+  const rollNum = typeof roll === 'number' && Number.isFinite(roll) ? roll : Number(roll);
+  store.spatialLastPose = {
+    pitchDeg: Number.isFinite(pitchNum) ? pitchNum : 0,
+    rollDeg: Number.isFinite(rollNum) ? rollNum : 0,
+    gravity: resolvedGravity,
+    tilt
+  };
+  drawOrientationCube(
+    nodes.canvas,
+    store.spatialLastPose.pitchDeg,
+    store.spatialLastPose.rollDeg,
+    resolvedGravity,
+    tilt
+  );
+}
+
+function renderSpatialDerived() {
+  const gravity = spatialGravityFromState();
+  const stateSpatial = store.lastState && store.lastState.spatial !== undefined && store.lastState.spatial !== null
+    ? store.lastState.spatial
+    : null;
+  if (stateSpatial !== null) {
+    renderSpatial(stateSpatial, gravity);
+  } else if (store.spatial) {
+    renderSpatial(store.spatial, gravity);
+  } else if (store.spatialError) {
+    renderSpatial(store.spatialError, gravity);
+  } else {
+    renderSpatial(null, gravity, store.spatialNote);
+  }
+}
+
+async function refreshSpatial() {
+  if (store.spatialInFlight) return;
+  const native = getNative();
+  const gravity = spatialGravityFromState();
+  if (!native || native.__accessError || typeof native.spatial !== 'function') {
+    store.spatialNote = 'spatial unavailable (native method not present)';
+    const fallback = store.lastState && store.lastState.spatial !== undefined && store.lastState.spatial !== null
+      ? store.lastState.spatial
+      : null;
+    if (fallback !== null) renderSpatial(fallback, gravity);
+    else renderSpatial(null, gravity, store.spatialNote);
+    return;
+  }
+  store.spatialNote = null;
+  store.spatialInFlight = true;
+  try {
+    const res = await callNative('spatial');
+    renderSpatial(res, gravity);
+  } catch (err) {
+    renderSpatial({
+      ok: false,
+      code: 'E_SPATIAL',
+      message: err && err.message ? err.message : String(err)
+    }, gravity);
+  } finally {
+    store.spatialInFlight = false;
+  }
+}
+
+function startSpatialPoll() {
+  if (store.spatialTimer) return store.spatialTimer;
+  store.spatialTimer = setInterval(() => {
+    if (document.hidden) return;
+    if (!store.spatialLive) return;
+    if (store.spatialInFlight) return;
+    refreshSpatial().catch((err) => {
+      console.error('spatial poll', err);
+    });
+  }, SPATIAL_POLL_MS);
+  return store.spatialTimer;
+}
+
+function redrawSpatialCube() {
+  const nodes = store.spatialNodes;
+  const pose = store.spatialLastPose;
+  if (!nodes || !nodes.canvas || !pose) return;
+  drawOrientationCube(nodes.canvas, pose.pitchDeg, pose.rollDeg, pose.gravity, pose.tilt);
+}
+
+function drawOrientationCube(canvas, pitchDeg, rollDeg, gravity, tilt) {
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  const cssW = typeof canvas.clientWidth === 'number' ? canvas.clientWidth : 0;
+  if (cssW === 0) return;
+  const cssH = typeof canvas.clientHeight === 'number' && canvas.clientHeight > 0 ? canvas.clientHeight : cssW;
+  const rawDpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1;
+  const dpr = Math.max(1, Math.min(rawDpr, 2));
+  const backingW = Math.max(1, Math.round(cssW * dpr));
+  const backingH = Math.max(1, Math.round(cssH * dpr));
+  if (canvas.width !== backingW) canvas.width = backingW;
+  if (canvas.height !== backingH) canvas.height = backingH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const pitchRaw = typeof pitchDeg === 'number' && Number.isFinite(pitchDeg) ? pitchDeg : Number(pitchDeg);
+  const rollRaw = typeof rollDeg === 'number' && Number.isFinite(rollDeg) ? rollDeg : Number(rollDeg);
+  const pitch = Number.isFinite(pitchRaw) ? pitchRaw : 0;
+  const roll = Number.isFinite(rollRaw) ? rollRaw : 0;
+  let g = null;
+  if (spatialGravityLength(gravity) > 0.2) g = spatialNormalizeVec3(gravity);
+  if (!g) {
+    if (Math.abs(pitch) < 89.5 && Math.abs(roll) < 89.5) {
+      const tanRoll = Math.tan(roll * Math.PI / 180);
+      const tanPitch = Math.tan(pitch * Math.PI / 180);
+      g = spatialNormalizeVec3([tanRoll, 1, -tanPitch]) || [0, 1, 0];
+    } else {
+      g = [0, 1, 0];
+    }
+  }
+
+  // Minimal rotation mapping body gravity g onto world up (0, 1, 0).
+  const cross = [-g[2], 0, g[0]];
+  const crossLen = Math.hypot(cross[0], cross[1], cross[2]);
+  const dot = Math.max(-1, Math.min(1, g[1]));
+  let axis = [1, 0, 0];
+  let angle = 0;
+  if (crossLen > 1e-9) {
+    axis = [cross[0] / crossLen, cross[1] / crossLen, cross[2] / crossLen];
+    angle = Math.atan2(crossLen, dot);
+  } else if (dot < 0) {
+    axis = [1, 0, 0];
+    angle = Math.PI;
+  }
+  const cosA = Math.cos(angle);
+  const sinA = Math.sin(angle);
+  const omc = 1 - cosA;
+  const kx = axis[0];
+  const ky = axis[1];
+  const kz = axis[2];
+  const m00 = cosA + kx * kx * omc;
+  const m01 = kx * ky * omc - kz * sinA;
+  const m02 = kx * kz * omc + ky * sinA;
+  const m10 = ky * kx * omc + kz * sinA;
+  const m11 = cosA + ky * ky * omc;
+  const m12 = ky * kz * omc - kx * sinA;
+  const m20 = kz * kx * omc - ky * sinA;
+  const m21 = kz * ky * omc + kx * sinA;
+  const m22 = cosA + kz * kz * omc;
+  const rotate = (v) => [
+    m00 * v[0] + m01 * v[1] + m02 * v[2],
+    m10 * v[0] + m11 * v[1] + m12 * v[2],
+    m20 * v[0] + m21 * v[1] + m22 * v[2]
+  ];
+
+  const cubeVerts = [
+    [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+    [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]
+  ];
+  const minDim = Math.min(cssW, cssH);
+  const scaleBase = 0.30 * minDim;
+  const project = (v) => {
+    const persp = 5 / (v[2] + 5);
+    return {
+      x: cssW / 2 + v[0] * scaleBase * persp,
+      y: cssH / 2 - v[1] * scaleBase * persp
+    };
+  };
+  const projected = cubeVerts.map((v) => project(rotate(v)));
+
+  // +Y (button face) fill, then wireframe edges (indices 2,3,7,6 are +Y).
+  ctx.beginPath();
+  ctx.moveTo(projected[2].x, projected[2].y);
+  ctx.lineTo(projected[3].x, projected[3].y);
+  ctx.lineTo(projected[7].x, projected[7].y);
+  ctx.lineTo(projected[6].x, projected[6].y);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255, 179, 71, 0.16)';
+  ctx.fill();
+
+  const edges = [
+    [0, 1], [1, 5], [5, 4], [4, 0],
+    [3, 2], [2, 6], [6, 7], [7, 3],
+    [0, 3], [1, 2], [5, 6], [4, 7]
+  ];
+  ctx.strokeStyle = 'rgba(141, 149, 168, 0.85)';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  for (const [a, b] of edges) {
+    ctx.moveTo(projected[a].x, projected[a].y);
+    ctx.lineTo(projected[b].x, projected[b].y);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ffb347';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(projected[2].x, projected[2].y);
+  ctx.lineTo(projected[3].x, projected[3].y);
+  ctx.lineTo(projected[7].x, projected[7].y);
+  ctx.lineTo(projected[6].x, projected[6].y);
+  ctx.closePath();
+  ctx.stroke();
+
+  const origin = project([0, 0, 0]);
+  const axisLen = 1.2;
+  const axes = [
+    { name: 'X', v: [axisLen, 0, 0], color: '#ff6b6b' },
+    { name: 'Y', v: [0, axisLen, 0], color: '#ffb347' },
+    { name: 'Z', v: [0, 0, axisLen], color: '#4fd6e8' }
+  ];
+  const fontSize = Math.max(9, Math.min(12, Math.round(minDim * 0.055)));
+  ctx.font = `${fontSize}px ui-monospace, monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const ax of axes) {
+    const tip = project(rotate(ax.v));
+    ctx.strokeStyle = ax.color;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(origin.x, origin.y);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.stroke();
+    const dx = tip.x - origin.x;
+    const dy = tip.y - origin.y;
+    const len = Math.hypot(dx, dy) || 1;
+    ctx.fillStyle = ax.color;
+    ctx.fillText(ax.name, tip.x + (dx / len) * 8, tip.y + (dy / len) * 8);
+  }
+
+  if (tilt !== undefined && tilt !== null && tilt !== '') {
+    ctx.fillStyle = 'rgba(194, 199, 211, 0.8)';
+    ctx.font = `${Math.max(9, fontSize - 1)}px ui-monospace, monospace`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(String(tilt), 8, cssH - 6);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Profile + mappings + load/press
 // ---------------------------------------------------------------------------
 
@@ -1415,6 +2061,7 @@ function renderStateDerived() {
   renderPhysics();
   renderForce();
   renderTouchpad();
+  renderSpatialDerived();
   renderHostState();
   renderComponents();
   renderProfileSummary();
@@ -1436,7 +2083,8 @@ async function refreshAll() {
     safeRefresh(refreshState, 'state'),
     safeRefresh(refreshComponents, 'components'),
     safeRefresh(refreshProfile, 'profile'),
-    safeRefresh(refreshCorrelation, 'correlation')
+    safeRefresh(refreshCorrelation, 'correlation'),
+    safeRefresh(refreshSpatial, 'spatial')
   ]);
 }
 
@@ -1476,7 +2124,15 @@ function initControls() {
   const profileText = $('load-profile-text');
   if (profileText && !profileText.value.trim()) profileText.value = DEFAULT_PROFILE_TOML;
 
+  const spatialLive = $('spatial-live');
+  if (spatialLive) {
+    store.spatialLive = Boolean(spatialLive.checked);
+    spatialLive.addEventListener('change', () => {
+      store.spatialLive = Boolean(spatialLive.checked);
+    });
+  }
   bindClick('refresh-all', refreshAll, null, 'refresh');
+  bindClick('spatial-probe', refreshSpatial, 'spatial-output', 'spatial');
   bindClick('command-send', onCommandSend, 'command-output', 'command');
   bindClick('frame-feed', onFrameFeed, 'frame-output', 'frame feed');
   bindClick('calibration-apply', onCalibrationApply, 'calibration-output', 'calibration');
@@ -1503,6 +2159,8 @@ function initControls() {
 
 function init() {
   initControls();
+  initSpatial();
+  startSpatialPoll();
   checkNativeBanner();
   refreshAll();
 }
@@ -1516,6 +2174,10 @@ window.__rosebuttonBridge = {
   refreshComponents,
   refreshProfile,
   refreshCorrelation,
+  renderSpatial,
+  refreshSpatial,
+  drawOrientationCube,
+  startSpatialPoll,
   renderStateDerived,
   renderCorrelation,
   showNativeUnavailable,

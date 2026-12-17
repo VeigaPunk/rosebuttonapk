@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>rosebutton studio</title>
+<link rel="icon" type="image/png" href="../rosebuttonxxt/icons/icon32.png">
+<link rel="stylesheet" href="./studio.css">
+<script type="module" src="./studio.js"></script>
+</head>
+<body data-page="studio">
+<header class="topbar">
+  <div>
+    <h1><span class="brand">rosebutton</span> studio</h1>
+    <p class="sub">OpenDesign generation &middot; image inspector &middot; self-improvement &middot; settings &amp; services</p>
+  </div>
+  <div class="top-actions">
+    <button type="button" id="studio-refresh" data-testid="studio-refresh">Refresh all</button>
+  </div>
+</header>
+<div id="studio-native-banner" class="banner" data-testid="studio-native-banner" role="status" aria-live="polite">checking native bridge&hellip;</div>
+<main class="layout">
+  <section id="section-generate" class="card" data-testid="section-generate" aria-labelledby="heading-generate">
+    <h2 id="heading-generate">OpenDesign Generate</h2>
+    <p class="hint">Native-brokered image generation over OpenDesign/AMR. Dry run is free and local; every paid submit requires the confirmation checkbox below. The page never talks to the network directly (<code>connect-src 'none'</code>).</p>
+    <div class="row-wrap">
+      <div class="meta-row">
+        <span class="badge" id="catalog-source" data-testid="catalog-source">catalog: loading</span>
+        <span class="badge" id="catalog-version" data-testid="catalog-version">version: &mdash;</span>
+        <span class="badge" id="catalog-generated" data-testid="catalog-generated">generated: &mdash;</span>
+      </div>
+      <button type="button" id="catalog-refresh" data-testid="catalog-refresh">Refresh catalog</button>
+    </div>
+    <p class="hint" id="catalog-warning" data-testid="catalog-warning">Public catalog snapshot; it does not prove workspace entitlement.</p>
+    <div class="controls">
+      <div class="field grow">
+        <label for="gen-model">Model</label>
+        <select id="gen-model" data-testid="gen-model"></select>
+      </div>
+    </div>
+    <p class="hint" id="gen-model-meta" data-testid="gen-model-meta"></p>
+    <div class="field">
+      <label for="gen-prompt">Prompt</label>
+      <textarea id="gen-prompt" data-testid="gen-prompt" rows="3" placeholder="Describe the image to generate&hellip;" spellcheck="false" autocomplete="off"></textarea>
+    </div>
+    <div class="controls">
+      <div class="field">
+        <label for="gen-resolution">Resolution</label>
+        <select id="gen-resolution" data-testid="gen-resolution"></select>
+      </div>
+      <div class="field">
+        <label for="gen-aspect">Aspect ratio (paired)</label>
+        <select id="gen-aspect" data-testid="gen-aspect"></select>
+      </div>
+    </div>
+    <div id="gen-options" class="option-grid" data-testid="gen-options"></div>
+    <div class="row-wrap">
+      <button type="button" id="gen-dry-run" data-testid="gen-dry-run">Dry run (free)</button>
+      <label class="check-label" for="gen-confirm">
+        <input type="checkbox" id="gen-confirm" data-testid="gen-confirm">
+        <span>Confirm paid generation (spends workspace credit)</span>
+      </label>
+      <button type="button" class="primary" id="gen-generate" data-testid="gen-generate" disabled>Generate (paid)</button>
+    </div>
+    <div id="gen-dryrun-output" class="output-stack" data-testid="gen-dryrun-output"></div>
+    <div id="gen-task" class="task-panel output-stack" data-testid="gen-task" hidden></div>
+    <div id="gen-results" class="results-stack" data-testid="gen-results"></div>
+    <div id="gen-output" class="output-stack" data-testid="gen-output"></div>
+  </section>
+
+  <section id="section-inspector" class="card" data-testid="section-inspector" aria-labelledby="heading-inspector">
+    <h2 id="heading-inspector">Image Inspector</h2>
+    <p class="hint">Decode PNG, JPEG or WebP once into cached RGBA, then inspect any pixel through all 43 rosebuttonxxt notations, the top palette colours and 3&times;3 region means. Defaults to <code>sample.png</code>.</p>
+    <div class="row-wrap">
+      <div class="pixel-actions">
+        <label class="btn file-btn">Choose PNG/JPEG/WebP&hellip;
+          <input class="sr-only" id="insp-file" data-testid="insp-file" type="file" accept="image/png,image/jpeg,image/webp">
+        </label>
+        <button type="button" id="insp-sample" data-testid="insp-sample">Load sample.png</button>
+      </div>
+      <button type="button" id="insp-generated-refresh" data-testid="insp-generated-refresh">List generated images</button>
+    </div>
+    <p class="hint" id="insp-source" data-testid="insp-source">Source: loading sample.png&hellip;</p>
+    <div id="insp-generated" class="output-stack" data-testid="insp-generated"></div>
+    <div class="pixel-layout">
+      <figure class="pixel-preview" id="insp-preview-wrap" data-testid="insp-preview-wrap">
+        <img id="insp-preview" data-testid="insp-preview" src="../rosebuttonxxt/sample.png" width="200" height="200" alt="Inspector image preview" draggable="false">
+        <span class="pixel-marker" id="insp-marker" data-testid="insp-marker" aria-hidden="true" hidden></span>
+      </figure>
+      <div class="pixel-controls">
+        <div class="coord-form">
+          <div class="coord-field">
+            <label for="insp-x">X (px)</label>
+            <input id="insp-x" data-testid="insp-x" type="number" inputmode="numeric" min="0" step="1" value="100">
+          </div>
+          <div class="coord-field">
+            <label for="insp-y">Y (px)</label>
+            <input id="insp-y" data-testid="insp-y" type="number" inputmode="numeric" min="0" step="1" value="100">
+          </div>
+          <button type="button" class="primary" id="insp-sample-pixel" data-testid="insp-sample-pixel">Sample pixel</button>
+        </div>
+        <p class="hint" id="insp-readout" data-testid="insp-readout">Device pixel (100, 100)</p>
+        <div id="insp-status" class="output-stack" data-testid="insp-status"></div>
+      </div>
+    </div>
+    <h3>Pixel color &mdash; all 43 notations</h3>
+    <div id="insp-pixel" class="output-stack" data-testid="insp-pixel"></div>
+    <h3>Palette (top 8)</h3>
+    <div id="insp-palette" class="palette-grid" data-testid="insp-palette"></div>
+    <h3>3&times;3 region means</h3>
+    <div id="insp-regions" class="region-grid" data-testid="insp-regions"></div>
+  </section>
+
+  <section id="section-self-improve" class="card" data-testid="section-self-improve" aria-labelledby="heading-self-improve">
+    <h2 id="heading-self-improve">Self-improvement</h2>
+    <p class="hint">Guarded, bounded evaluation of frozen parser strategy variants over the bundled rosebuttonxxt color core. Guard failures revert; no network, no arbitrary code loading.</p>
+    <div class="meta-row">
+      <span class="badge" id="si-engine" data-testid="si-engine">engine: loading</span>
+      <span class="badge" id="si-storage" data-testid="si-storage">history storage: &mdash;</span>
+    </div>
+    <div class="controls">
+      <div class="field narrow">
+        <label for="si-rounds">Rounds</label>
+        <input id="si-rounds" data-testid="si-rounds" type="number" inputmode="numeric" min="1" max="3" step="1" value="2">
+      </div>
+      <div class="field narrow">
+        <label for="si-iterations">Iterations</label>
+        <input id="si-iterations" data-testid="si-iterations" type="number" inputmode="numeric" min="1" max="256" step="1" value="32">
+      </div>
+    </div>
+    <div class="row-wrap">
+      <button type="button" id="si-adversarial" data-testid="si-adversarial" disabled>Adversarial self-test</button>
+      <button type="button" class="primary" id="si-run" data-testid="si-run" disabled>Run self-improvement</button>
+    </div>
+    <div id="si-selftest" class="output-stack" data-testid="si-selftest"></div>
+    <div id="si-summary" class="output-stack" data-testid="si-summary"></div>
+    <h3>Rounds</h3>
+    <div id="si-rounds-list" class="output-stack" data-testid="si-rounds-list"></div>
+    <h3>History</h3>
+    <div id="si-history" class="output-stack" data-testid="si-history"></div>
+  </section>
+
+  <section id="section-settings" class="card" data-testid="section-settings" aria-labelledby="heading-settings">
+    <h2 id="heading-settings">Settings &amp; Services</h2>
+    <p class="hint">Non-secret settings are loaded from native storage; secrets are write-only and are never echoed into this page, logs or localStorage. Leave a secret field blank to keep the stored value, or tick clear to remove it.</p>
+    <div class="form-grid">
+      <div class="field">
+        <label for="set-od-base">OpenDesign base URL</label>
+        <input id="set-od-base" data-testid="set-od-base" type="text" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="provider media API base URL">
+      </div>
+      <div class="field">
+        <label for="set-od-model">OpenDesign model</label>
+        <input id="set-od-model" data-testid="set-od-model" type="text" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="gpt-image-2.6-flare">
+      </div>
+      <div class="field">
+        <label for="set-od-key">OpenDesign API key (write-only)</label>
+        <input id="set-od-key" data-testid="set-od-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="not configured">
+      </div>
+      <label class="check-label" for="set-od-key-clear">
+        <input type="checkbox" id="set-od-key-clear" data-testid="set-od-key-clear">
+        <span>Clear stored OpenDesign API key</span>
+      </label>
+      <div class="field">
+        <label for="set-relay-url">Host relay URL</label>
+        <input id="set-relay-url" data-testid="set-relay-url" type="text" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="http://10.0.2.2:5189">
+      </div>
+      <div class="field">
+        <label for="set-relay-token">Host relay token (write-only)</label>
+        <input id="set-relay-token" data-testid="set-relay-token" type="password" autocomplete="new-password" spellcheck="false" placeholder="not configured">
+      </div>
+      <label class="check-label" for="set-relay-token-clear">
+        <input type="checkbox" id="set-relay-token-clear" data-testid="set-relay-token-clear">
+        <span>Clear stored relay token</span>
+      </label>
+      <div class="field">
+        <label for="set-local-url">Local model URL</label>
+        <input id="set-local-url" data-testid="set-local-url" type="text" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="loopback or 10.0.2.2 URL; empty = off">
+      </div>
+      <div class="field narrow">
+        <label for="set-probe-timeout">Probe timeout (ms)</label>
+        <input id="set-probe-timeout" data-testid="set-probe-timeout" type="number" inputmode="numeric" min="500" max="5000" step="100" value="2000">
+      </div>
+    </div>
+    <div class="row-wrap">
+      <button type="button" class="primary" id="set-save" data-testid="set-save">Save settings</button>
+      <button type="button" id="set-reload" data-testid="set-reload">Reload settings</button>
+    </div>
+    <div id="set-status" class="output-stack" data-testid="set-status"></div>
+    <h3>Current sanitized settings</h3>
+    <div id="set-current" class="kv-grid" data-testid="set-current"></div>
+    <h3>Services</h3>
+    <div class="row-wrap">
+      <button type="button" id="probe-services" data-testid="probe-services">Probe services</button>
+    </div>
+    <div id="probe-output" class="output-stack" data-testid="probe-output"></div>
+    <h3>External links (opened by native allowlist id)</h3>
+    <div class="row-wrap">
+      <button type="button" data-external-id="docs" data-testid="external-docs">Open docs</button>
+      <button type="button" data-external-id="catalog" data-testid="external-catalog">Open public catalog</button>
+      <button type="button" data-external-id="studio" data-testid="external-studio">Open Studio</button>
+      <button type="button" data-external-id="daemon" data-testid="external-daemon">Open daemon</button>
+    </div>
+    <div id="external-output" class="output-stack" data-testid="external-output"></div>
+  </section>
+</main>
+<p class="sr-only" id="studio-announce" aria-live="polite" aria-atomic="true"></p>
+</body>
+</html>
