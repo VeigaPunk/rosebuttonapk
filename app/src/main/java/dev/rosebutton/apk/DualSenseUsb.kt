@@ -90,6 +90,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
             runtime.updateUsbStatus(false, "no DualSense USB device (usb.host may be absent on this ROM)")
             return
         }
+        if (connection != null && running && device?.deviceName == dev.deviceName) return
         if (!manager.hasPermission(dev)) {
             runtime.updateUsbStatus(
                 false,
