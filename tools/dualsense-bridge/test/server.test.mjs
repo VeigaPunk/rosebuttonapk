@@ -47,7 +47,8 @@ test("health, state, components endpoints with fixture replay", async () => {
 		assert.deepEqual(state.touchpad.contacts, []);
 		assert.equal(state.force.valid_flags.flag0, 0);
 		assert.equal(state.profile.name, "android");
-		assert.equal(state.profile.profiles, 2);
+		// The merged repo ships profiles/android.toml (3 profiles); the server loads it when present.
+		assert.equal(state.profile.profiles, 3);
 		assert.equal(state.profile.active, 0);
 		assert.equal(state.profile.buttons, 21);
 		assert.equal(state.correlation, null);
