@@ -1249,7 +1249,9 @@ try {
         check(typeof e.candidate === 'string' && e.candidate.length > 0, `history[${i}].candidate missing`, f);
         check(typeof e.guard_pass === 'boolean', `history[${i}].guard_pass not boolean`, f);
         check(typeof e.kept === 'boolean', `history[${i}].kept not boolean`, f);
-        check(typeof e.timestamp === 'string' && e.timestamp.length > 0, `history[${i}].timestamp missing`, f);
+        check((typeof e.timestamp === 'number' && Number.isFinite(e.timestamp) && e.timestamp >= 0)
+          || (typeof e.timestamp === 'string' && e.timestamp.length > 0),
+          `history[${i}].timestamp must be a finite non-negative number (got ${typeof e.timestamp})`, f);
         if (e.kept === true) kept += 1;
       }
       check(kept >= 1, 'no kept history entry', f);
