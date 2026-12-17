@@ -2,37 +2,75 @@
 
 Android baseline for the **rosebutton** and **rosebuttonxxt** implementations, plus the
 **rosebutton dualsense integration bridge**: a host-side Node tool and an in-APK native bridge
-that parse DualSense reports, interpret physics and force-driven outputs, and supply the
-components absent from the **andypip vanilla ROM**: motion axes, rumble/force, stereo audio,
-the touchpad surface, strict command parsing, and an omegag-referenced Android shortcut profile.
+that parse DualSense reports, interpret physics and force-driven outputs, supply the components
+absent from the **andypip vanilla ROM**, and expose the OpenDesign/AMR image-generation,
+spatial, settings and guarded self-improvement surfaces to the phone.
 
-The APK (`dev.rosebutton.apk`, `minSdk 29`, `targetSdk/compileSdk 36`) packages both web
-implementations offline in one WebView shell and exposes a native bridge to them and to other
-guest tools over a loopback HTTP API.
+The signed release APK (`dev.rosebutton.apk` 0.2.0, `minSdk 29`, `targetSdk/compileSdk 36`)
+packages all web implementations offline in one WebView shell and exposes a native bridge to
+them and to other guest tools over a loopback HTTP API.
+
+## Release artifact
+
+| Artifact | Path / identity |
+|---|---|
+| Signed release APK | `dist/rosebuttonapk-0.2.0-release.apk` - **1,996,226 bytes**, sha256 `a752a091494af8e9eb1d95308a4bd9355af17d5596d5815c2d9c88cced2bf111` |
+| Package / version | `dev.rosebutton.apk`, versionName `0.2.0`, versionCode `2`, minSdk 29, targetSdk 36, no native libs, `debuggable=false` |
+| Signing | APK Signature Scheme v3, `CN=rosebutton, O=rosebutton, C=US`, cert sha256 `c5be5a1932bd7a2e12b6f0f2a53addb7fda8e99ad826cd20a983435a4903059d`; key lives outside the repo in `~/.config/rosebuttonapk/` |
+| Release metadata | `dist/rosebuttonapk-0.2.0-release.json`, `dist/rosebuttonapk-0.2.0-release.sha256` |
+| Debug APK (dev) | `app/build/outputs/apk/debug/app-debug.apk` - 5,414,282 bytes |
+
+Sideload on a phone or emulator: `adb install -r dist/rosebuttonapk-0.2.0-release.apk`. The
+release artifact is produced and verified by `tools/package-release.mjs`; signing setup and
+rotation are documented in `docs/RELEASE.md`. Keystores and passwords are never committed or
+printed.
 
 ## What is in the APK
 
 | Tab | Implementation | What it does |
 |---|---|---|
 | `rosebutton` | fresh Vite build of `/home/vgpnk/Projects/rosebutton` (`463eb60`) | universal input inspector (keys, pointer, touch, gamepad, DualSense/raw HID, bridge, interpretations) served from `https://appassets.androidplatform.net/rosebutton/` |
-| `rosebuttonxxt` | real `/home/vgpnk/Projects/rosebuttonxxt` ES modules (`fc23f24`) | color core (43 notations), font core (70 rows), pixel sampler, and panel renderers running without any `chrome.*` API |
-| `bridge` | native Kotlin bridge dashboard | live physics, force output frames, touchpad surface, shortcut profile/dry-run, command console, fixture replay, correlation panel, host sync |
+| `xxt` (`rosebuttonxxt`) | real `/home/vgpnk/Projects/rosebuttonxxt` ES modules (`fc23f24`) | color core (43 notations), font core (70 rows), PNG/JPEG/WebP pixel sampler, and panel renderers without any `chrome.*` API; can receive a generated image via `?handoff=/opendesign/generated/<id>` |
+| `bridge` | native Kotlin bridge dashboard | live physics, force output frames, touchpad surface, spatial pose snapshot, shortcut profile/dry-run, command console, fixture replay, correlation panel, host sync |
+| `studio` | OpenDesign generation, image inspector, self-improvement, settings & services | native-brokered AMR image generation, 43-notation pixel inspector, guarded self-improvement over frozen rosebuttonxxt strategies, write-only encrypted settings, free service probes |
 
 Native pieces:
 
 - **Pure Kotlin bridge core** (`app/src/main/java/dev/rosebutton/apk/bridge/`, no Android imports):
-  DualSense input decoding (USB `0x01` 64 B, BT `0x31` 78 B + CRC, BT simple `0x01` 10 B,
-  feature `0x05` calibration), calibrated physics (`WindowStats`, pitch/roll/tilt, derived
-  axes), force output encoding/interpretation (USB `0x02` 48 B, BT `0x31` 78 B + CRC, valid
-  flags, rumble, adaptive triggers, lightbar, player LEDs, haptic power, audio path/volumes),
-  strict command parser, omegag-referenced profile parser + resolver (21 controls + `_long`,
-  long press, repeat, macros, touchpad/stick/scroll/gyro pointer math), and correlation math.
-- **Android shell**: `MainActivity` (tabs + hardened WebView asset server, file chooser,
-  debugging enabled), `RosebuttonNative` JS interface, `BridgeRuntime`, loopback HTTP server on
-  `127.0.0.1:5190`, optional `UsbManager` DualSense path for real USB-OTG devices, and
-  `su -c 'input …'` execution of resolved Android profile actions.
-- **Bundle assets** (synced, 63 files, 2.34 MB): `assets/rosebutton/**`, `assets/rosebuttonxxt/**`
-  (extension source + Android page + sample PNG), `assets/bridge/**`, and
+  - DualSense input decoding (USB `0x01` 64 B, BT `0x31` 78 B + CRC, BT simple `0x01` 10 B,
+    feature `0x05` calibration), calibrated physics (`WindowStats`, pitch/roll/tilt, derived
+    axes), force output encoding/interpretation (USB `0x02` 48 B, BT `0x31` 78 B + CRC, valid
+    flags, rumble, adaptive triggers, lightbar, player LEDs, haptic power, audio path/volumes),
+    strict command parser, omegag-referenced profile parser + resolver (21 controls + `_long`,
+    long press, repeat, macros, touchpad/stick/scroll/gyro pointer math), correlation math.
+  - **Spatial**: `SpatialComputer` implements the exact `rb_spatial` snapshot/text for all 39
+    committed DualSense fixtures (stale-window/simple-report guards included). Additive
+    `extensions` carry `yaw_delta_deg` and `orientation_quaternion` without changing the text
+    line. Exposed as `/spatial`, `/state.spatial`, `RosebuttonNative.spatial()/spatialWindow(ms)`.
+  - **OpenDesign/AMR**: `OpenDesignModels`, `OpenDesignWire`, `OpenDesignTransport`,
+    `OpenDesignService`, `GeneratedImageStore` implement schema-driven catalog parsing (bundled
+    public snapshot plus live refresh), free dry-run validation, confirmed single-attempt submit
+    with `Idempotency-Key`, bounded polling, HTTPS/loopback download policy with
+    `Authorization` stripped on signed asset URLs, PNG/JPEG/WebP magic + dimension + SHA-256
+    verification, app-private generated image store with sidecar provenance, and same-origin
+    `/opendesign/generated/<id>` serving.
+  - **Settings**: `SettingsStore` validates non-secret settings (base URL, model, host relay,
+    local model URL, probe timeout 500–5000 ms) and encrypts the OpenDesign API key / host relay
+    token with Android Keystore AES-256-GCM; secrets are write-only and never echoed into the
+    page, logs or HTTP responses.
+  - **Self-improvement**: `SelfImproveHistory` persists bounded history; the browser engine
+    (`web/self-improve/engine.mjs`, synced to assets) evaluates two frozen, guard-checked
+    strategies (`color-memo-v1`, `pixel-cache-v1`) with canonical-JSON/sha256/fingerprint guards
+    and reverts anything that fails or does not beat the 5% margin.
+- **Android shell**: `MainActivity` (4 tabs, hardened WebView asset server with MIME table,
+  generated image route, file chooser, predictive-back handling), `RosebuttonNative` JS
+  interface (28 JSON methods), `BridgeRuntime`, loopback HTTP server on `127.0.0.1:5190`,
+  optional `UsbManager` DualSense path for real USB-OTG devices, and `su -c 'input …'` execution
+  of resolved Android profile actions. Cleartext HTTP is restricted by
+  `network_security_config.xml` to loopback and `10.0.2.2`; backups/data extraction are disabled.
+- **Bundle assets** (synced, 58 files / 2,454,955 bytes): `assets/rosebutton/**`,
+  `assets/rosebuttonxxt/**` (pruned Android-relevant source + page + sample PNG),
+  `assets/bridge/**`, `assets/studio/**`, `assets/self-improve/engine.mjs`, and
   `assets/profiles/android.toml`.
 
 ## Host tool: `rosebutton-dualsense-bridge`
@@ -46,10 +84,11 @@ node tools/dualsense-bridge/bin/rosebutton-dualsense-bridge.mjs --help
 | Command | Purpose |
 |---|---|
 | `parse-input <hex\|@file> [--calibration <hex\|@file>] [--json]` | decode USB/BT/simple input wires + physics window |
+| `spatial --input <file\|@hex> [--calibration <file>] [--window-ms N] [--json]` | `rb_spatial` snapshot + extensions (same parity as Kotlin) |
 | `parse-output <hex> [--json]` | decode an output frame (48–63 B USB or 78 B BT) into force interpretations |
 | `command "<line>" [--json] [--send --device PATH]` | strict bridge command → USB/BT frames; optionally write to a Sony hidraw node |
 | `profile check <toml> [--json]` | parse/validate an omegag-style Android profile |
-| `serve [--port 5189] [--host 127.0.0.1] [--device auto\|PATH] [--fixture FILE] [--token-file PATH] [--calibration …]` | loopback HTTP + SSE bridge (`/health`, `/state`, `/components`, `/command`, `/frame`, `/calibration`, `/correlation`, `/stream`) |
+| `serve [--port 5189] [--host 127.0.0.1] [--device auto\|PATH] [--fixture FILE] [--token-file PATH] [--profile <toml>] [--calibration …]` | loopback HTTP + SSE bridge (`/health`, `/state`, `/components`, `/command`, `/frame`, `/calibration`, `/correlation`, `/stream`) |
 | `measure correlate --left N --right N --cycles N --on-ms N --off-ms N [--audio <media>] [--reports <hexfile>] [--simulate] [--device auto\|PATH] [--json]` | rumble schedule vs motion and stereo audio correlation report (`rosebutton.correlation.v1`) |
 | `aft status [--json]` | AFT health/state |
 
@@ -59,6 +98,7 @@ Examples:
 export PATH="$HOME/.local/share/fnm/aliases/default/bin:$PATH"
 BIN=tools/dualsense-bridge/bin/rosebutton-dualsense-bridge.mjs
 node "$BIN" parse-input @fixtures/rest.hex --calibration @fixtures/calibration.hex --json
+node "$BIN" spatial --input @fixtures/rest.hex --json
 node "$BIN" command "rumble 200 120 100" --json
 node "$BIN" measure correlate --simulate --left 200 --right 120 --cycles 2 --on-ms 300 --off-ms 300 --json
 node "$BIN" profile check profiles/android.toml --json
@@ -67,7 +107,9 @@ node "$BIN" serve --port 5189 --fixture fixtures/rest.hex --device off
 
 Fixture goldens: `rest.hex` → pitch `-9.854°`, roll `-0.273°`, rate `249.665 Hz`, `still=true`,
 `flat face up`; `pitch-roll-30-45.hex` → `30.002° / 44.998°` `tilted right 45 deg`;
-`touch-two.hex` → slot 0 id 3 @ `100,200`, slot 1 id 7 @ `1800,1000`.
+`touch-two.hex` → slot 0 id 3 @ `100,200`, slot 1 id 7 @ `1800,1000`. `fixtures/spatial/`
+holds the full 39-fixture golden table and a live 50-report capture
+(`fixtures/spatial/live-50.hex` + `live-50.expected.json`).
 
 ## Components introduced for the andypip vanilla ROM
 
@@ -80,8 +122,8 @@ both reach host loopback.
 
 | Bridge component (`/components`) | Supplies | Fills the ROM gap |
 |---|---|---|
-| `motion` | calibrated accelerometer + gyroscope axes, pitch/roll/tilt/still, derived axes (`vertical_g`, `lateral_g`, `fore_aft_g`, `pitch_rate_dps`, `yaw_rate_dps`, `roll_rate_dps`, `motion_energy_g2`, `angular_energy_dps2`) | `android.hardware.sensor.accelerometer` / `gyroscope` absent; `sensorservice` has no sensors |
-| `force` | rumble motors (classic v1/v2), adaptive trigger effects, haptic power, lightbar, player LEDs, audio path/volumes/preamp, stop-all | No physical vibrator path / DualSense output surface |
+| `motion` | calibrated accelerometer + gyroscope axes, pitch/roll/tilt/still, derived axes (`vertical_g`, `lateral_g`, `fore_aft_g`, `pitch_rate_dps`, `yaw_rate_dps`, `roll_rate_dps`, `motion_energy_g2`, `angular_energy_dps2`), spatial pose + extensions | `android.hardware.sensor.accelerometer` / `gyroscope` absent; `sensorservice` has no sensors |
+| `force` | rumble motors (classic v1/v2), adaptive trigger effects, haptic power, lightbar, player LEDs, audio path/volumes/preamp, mic mute/toggle, stop-all | No physical vibrator path / DualSense output surface |
 | `audio` | stereo channels treated as derived motion axes (`left_rms`, `right_rms`, `mid_rms`, `side_rms`), parsed through AFT (`aft extract` + strict WAV/ffmpeg decode) | `hw.audioOutput=no`, no ALSA soundcards, `-no-audio` |
 | `touchpad` | DualSense touchpad surface: two 1920×1080 contact slots, physical click, omegag pointer motion | No gamepad/touchpad device; guest only has touch + keyboard |
 | `commands` | strict bridge command grammar (`rumble`, `trigger`, `lightbar`, `player-leds`, `haptic-power`, `audio`, `mic toggle` / `mute` / `unmute`, `stop-all`) | Deterministic command parsing for guest tools |
@@ -95,36 +137,97 @@ On a real Android device with USB OTG the APK's `UsbManager` path (`054c:0ce6`/`
 interrupt IN, GET_REPORT `0x05`, and write output report `0x02`. Fixture replay
 (`feedFrame`/`POST /frame`) drives the same parser and UI without hardware.
 
-## Correlation measurement (rumble vs native DualSense measurements)
+## Studio: OpenDesign image generation, parsing, self-improvement and settings
 
-`measure correlate` schedules rumble pulses (strong motor = `left`, weak = `right`, cycles of
-`on-ms`/`off-ms`), aligns a drive envelope against 50 ms windows at 20 ms hop, computes Pearson
-`r` with a ±100 ms lag scan (5 ms step) and pulse/baseline means for motion components (`accel_g`,
-`accel_magnitude_g`, `accel_variance_g2`, `gyro_magnitude_dps`, `pitch_deg`, `roll_deg`), and
-derives stereo audio axes (`left_rms`, `right_rms`, `mid_rms`, `side_rms`) from audio decoded
-through **AFT** (`aft extract <media> <out>` then strict stereo PCM parse or ffmpeg `f32le`
-48 kHz 2ch). `derived_axes` correlates each audio axis against rumble and motion axes. Output
-schema: `rosebutton.correlation.v1` (`docs/MEASUREMENT.md` has every field and command).
+The `studio` tab is native-first: its CSP is `connect-src 'none'`, and every catalog, generation,
+secret, history and probe operation goes through `window.RosebuttonNative`.
 
-Modes:
+### OpenDesign / AMR image generation
 
-- **`--simulate`** — deterministic synthetic motion/audio response; proves the math and schema.
-- **`--reports <hexfile> [--audio <media>]`** — replay a captured report stream (with optional
-  recording from the DualSense audio sink, analyzed via AFT).
-- **`--device auto|PATH`** — live loop: discover a Sony hidraw node, read feature `0x05`, send
-  the rumble schedule frames while sampling input reports, then correlate; optional `--audio`
-  media can be correlated alongside. Without a connected controller it reports cleanly that no
-  device is available.
+- **Catalog**: bundled public AMR catalog snapshot (`catalog_version`
+  `a6e317579fd78c0b3a377218505957baa072b68eb718721e6eca94ecb46e8b1d`, generated
+  `2026-12-14T01:14:17.409Z`, 11 image models with 10 entitled on this workspace), plus live
+  refresh from the configured base URL (`https://amr-link.open-design.ai/api/v1/media` by
+  default). Model ids containing dots (e.g. `gpt-image-2.6-flare`, `seedream-5.0-flash`) are
+  handled as opaque ids.
+- **Free dry-run**: schema/pair validation (`aspect_ratio`/`resolution` exact pairs,
+  `output_format` png/jpeg/webp; gif/svg rejected), estimated price display, no submission or
+  network spend.
+- **Paid submit**: requires the explicit confirmation checkbox; one POST with a fresh
+  `Idempotency-Key`, no automatic replay; poll status with backoff; signed asset download with no
+  `Authorization`; asset verified by magic/dimensions/sha256; stored app-privately with a
+  `rosebutton.generated.image.v1` sidecar; served only at same-origin
+  `/opendesign/generated/<id>`; Save/Share via MediaStore/share intent; "Parse in xxt" hands the
+  generated image to `rosebuttonxxt` for all-43-notation sampling.
+- **Settings (`GET /settings`)**: sanitized non-secret fields (`openDesign.baseUrl`,
+  `openDesign.model`, `openDesign.hasApiKey`, `hostRelay.url`, `hostRelay.hasToken`,
+  `localModel.url`, `probeTimeoutMs`). `saveSettings` accepts write-only secrets encrypted with
+  Android Keystore AES-256-GCM; `E_SECRET_STORE` fails closed if the keystore is unavailable.
+- **Service probes (`GET /services`)**: free bounded checks for OpenDesign catalog, public
+  catalog (anonymous), host relay `/health` (JSON object required), local model `/health`,
+  and the loopback bridge. No paid calls, no redirects into authenticated hosts, sanitized
+  errors, and no secret/signed-URL echo.
+- **Inspect images**: PNG/JPEG/WebP decode into cached RGBA, 43 rosebuttonxxt notation rows,
+  top-8 palette, 3×3 region means, copy/save, and generated-image list handoff.
 
-**Measured host state (2026-12-16)**: the DualSense is Bluetooth-paired
-(`BC:C7:46:34:C5:66`) but `Connected: no`; a bounded connect returns
-`Host is down (112)`; no `054c:0ce6/0df2` hidraw/evdev/USB node exists. Thus live rumble numbers
-cannot be measured on this host; every parser, frame encoder, correlation mode and fixture path
-is tested, and `docs/MEASUREMENT.md` §6 gives the exact hardware procedure. AFT (`0.1.0`)
-behaviors are documented from measured runs: `aft extract` may re-encode to `.opus` even on
-exit 0 (stdout carries the actual path), `aft start --no-move`/`status`/`stop` work headless
-(`AFT_NOTIFY=0`), and `aft_mic` capture has ~0.25–0.3 s start offset and −5.06 dB attenuation
-(use normalized correlation).
+### Guarded recursive self-improvement
+
+`web/self-improve/engine.mjs` is a single zero-import ESM module with no dynamic eval and no
+network. It evaluates frozen parser strategies against the injected rosebuttonxxt color core
+and optional pixel fixtures:
+
+- `color-memo-v1`: value-keyed parse/format memo that clones colors and all 43 rows.
+- `pixel-cache-v1`: decodes the RGBA buffer once and samples bounds-checked pixels.
+
+Guards compare canonical JSON (rejecting NaN/Infinity/-0/undefined/accessors/holes/cycles) and
+SHA-256/fingerprint outputs, test mutation safety and input mutation, run timed interleaved
+blocks, and keep a candidate only if every guard passes and it beats baseline by 5%. Failures
+revert; malformed options/history/clocks fail closed. History is persisted through native
+storage (`saveSelfImproveHistory`/`selfImproveHistory`).
+
+### Spatial from the DualSense
+
+`/spatial` returns the exact `rb_spatial` snapshot for the current window: `window_ms`,
+`transport`, `rate_hz`, `reports`, `pose` (`pitch_deg`, `roll_deg`, `tilt`), `nav`, `sticks`,
+`dpad`, `touches`, plus JSON-only `extensions.yaw_delta_deg` and
+`extensions.orientation_quaternion`. `/spatial.text`/`RosebuttonNative.spatial()` returns the
+bounded one-line text format. Simple BT reports lacking IMU are excluded from windows; a live
+USB capture verified 250 reports at 250.1 Hz against the host reference.
+
+## Android bridge API
+
+`window.RosebuttonNative` (all methods return JSON strings; 28 methods):
+`status`, `state`, `components`, `command`, `feedFrame`, `calibration`, `correlation`,
+`setCorrelation`, `loadProfile`, `profile`, `press`, `measureDemo`, `syncHost`, `spatial`,
+`spatialWindow`, `settings`, `saveSettings`, `openDesignCatalog`, `openDesignDryRun`,
+`openDesignSubmit`, `openDesignTaskStatus`, `openDesignImageList`, `openDesignImageMeta`,
+`openDesignExportImage`, `openDesignOpenExternal`, `probeServices`, `selfImproveHistory`,
+`saveSelfImproveHistory`.
+
+Loopback HTTP on `127.0.0.1:5190` (started with the app; `INTERNET` permission):
+
+| Method/path | Body / result |
+|---|---|
+| `GET /health` | app/bridge status, hardware/usb/calibration/loopback availability |
+| `GET /state` | `rosebutton.bridge.v1` state: input, physics, spatial, force, touchpad, components, profile, correlation, host_state |
+| `GET /components` | six introduced components with `provides`/`replaces`/`available` |
+| `GET /profile` | active profile summary + mappings |
+| `GET /correlation`, `POST /correlation` | latest `rosebutton.correlation.v1` report |
+| `GET /spatial` | current `rb_spatial` snapshot + extensions |
+| `GET /settings` | sanitized settings (never secrets) |
+| `GET /services` | free service probe report |
+| `GET /openDesign/catalog` | bundled public catalog metadata/snapshot |
+| `GET /self-improve` | `{ok, history}` persisted bounded self-improvement history |
+| `POST /command` | text/plain or JSON `{command}` bridge command |
+| `POST /frame` | hex line or JSON `{reportId,payload(hex),vendorId?,productId?}` |
+| `POST /calibration` | feature `0x05` hex (41/40 B) |
+| `POST /press` | JSON `{control,event,duration_ms}` dry-run profile resolution |
+| `POST /spatial`, `/settings`, `/services`, `/openDesign/catalog`, `/self-improve` | `405 E_METHOD` (GET-only routes) |
+
+Generated images are served by the WebView asset server under the same origin at
+`/opendesign/generated/<uuid>` with ID/path validation and traversal guards; the loopback bridge
+does not expose stored images. The WebView origin `https://appassets.androidplatform.net`
+serves all bundled pages with explicit MIME types (including woff2 and webmanifest).
 
 ## omegag-referenced Android shortcut profile
 
@@ -151,50 +254,50 @@ plus 21 `_long` keys, `[launchers.godspeed]`, `[lightbar]`, `[rumble] on_profile
 Validate/edit with `node tools/profile-check.mjs profiles/android.toml --json`; tests in
 `profiles/test/profile-check.test.mjs`.
 
-## Android bridge API
+## Correlation measurement (rumble vs native DualSense measurements)
 
-`window.RosebuttonNative` (all methods return JSON strings): `status`, `state`, `components`,
-`command`, `feedFrame`, `calibration`, `correlation`, `setCorrelation`, `loadProfile`, `profile`,
-`press`, `measureDemo`, `syncHost`.
+`measure correlate` schedules rumble pulses (strong motor = `left`, weak = `right`, cycles of
+`on-ms`/`off-ms`), aligns a drive envelope against 50 ms windows at 20 ms hop, computes Pearson
+`r` with a ±100 ms lag scan (5 ms step) and pulse/baseline means for motion components (`accel_g`,
+`accel_magnitude_g`, `accel_variance_g2`, `gyro_magnitude_dps`, `pitch_deg`, `roll_deg`), and
+derives stereo audio axes (`left_rms`, `right_rms`, `mid_rms`, `side_rms`) from audio decoded
+through **AFT** (`aft extract <media> <out>` then strict stereo PCM parse or ffmpeg `f32le`
+48 kHz 2ch). `derived_axes` correlates each audio axis against rumble and motion axes. Output
+schema: `rosebutton.correlation.v1` (`docs/MEASUREMENT.md` has every field and command).
 
-Loopback HTTP on `127.0.0.1:5190` (started with the app; `INTERNET` permission):
+Modes:
 
-| Method/path | Body / result |
-|---|---|
-| `GET /health` | app/bridge status, hardware/usb/su/loopback availability |
-| `GET /state` | `rosebutton.bridge.v1` state: input, physics, force, touchpad, components, profile, correlation, host_state |
-| `GET /components` | six introduced components with `provides`/`replaces`/`available` |
-| `GET /profile` | active profile summary + mappings |
-| `GET /correlation`, `POST /correlation` | latest `rosebutton.correlation.v1` report |
-| `POST /command` | text/plain or JSON `{command}` bridge command |
-| `POST /frame` | hex line or JSON `{reportId,payload(hex),vendorId?,productId?}` |
-| `POST /calibration` | feature `0x05` hex (41/40 B) |
-| `POST /press` | JSON `{control,event,duration_ms}` dry-run profile resolution |
+- **`--simulate`** — deterministic synthetic motion/audio response; proves the math and schema.
+- **`--reports <hexfile> [--audio <media>]`** — replay a captured report stream (with optional
+  recording from the DualSense audio sink, analyzed via AFT).
+- **`--device auto|PATH`** — live loop: discover a Sony hidraw node, read feature `0x05`, send
+  the rumble schedule frames while sampling input reports, then correlate; optional `--audio`
+  media can be correlated alongside. Without a connected controller it reports cleanly that no
+  device is available.
 
-## APK build and install
+**Measured live (2026-12-16, USB DualSense on `/dev/hidraw12`)**: `measure correlate --device
+auto --left 140 --right 90 --cycles 2 --on-ms 250 --off-ms 350` captured 501 reports / 501 IMU
+samples at 250 Hz. `accel_variance_g2` correlated with rumble at **r=0.8675** (lag 100 ms, pulse
+mean 0.02395 vs baseline 0.01676); `gyro_magnitude_dps` r=0.422 (lag 90 ms); pitch/roll and
+magnitude correlation were weak over this short two-cycle window. `audio.via="none"` in that
+run (no audio capture passed). Earlier BT-only attempts (`BC:C7:46:34:C5:66` not connected,
+`Host is down (112)`) remain hardware-unverified for BT output framing. AFT (`0.1.0`) behaviors
+are documented from measured runs: `aft extract` may re-encode to `.opus` even on exit 0
+(stdout carries the actual path), `aft start --no-move`/`status`/`stop` work headless
+(`AFT_NOTIFY=0`), and `aft_mic` capture has ~0.25–0.3 s start offset and −5.06 dB attenuation
+(use normalized correlation).
+
+## APK build, tests and release packaging
 
 Requirements: JDK 21, Android SDK platform 36 + build-tools 36.0.0 (e.g.
 `/home/vgpnk/Android/Sdk`), Node 24 from fnm for the host tool/tests. The Gradle 9.6.1 wrapper
-and AGP 9.5.2 (built-in Kotlin 2.2.10) are fully cached on this host; offline builds work.
+and AGP 9.5.2 (built-in Kotlin 2.2.10) are cached on this host; offline builds work.
 
 ```sh
+export PATH="$HOME/.local/share/fnm/aliases/default/bin:$PATH"
 export ANDROID_HOME=/home/vgpnk/Android/Sdk
 ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
-# APK: app/build/outputs/apk/debug/app-debug.apk (~4.9 MB)
-```
-
-Install on the andypip vanilla ROM with an isolated instance (never the shared adb 5037):
-
-```sh
-cd /home/vgpnk/Projects/andypip/rom
-export ANDYPIP_STATE=/fast/scratch/rosebuttonapk/tmp/state \
-       ANDYPIP_INSTANCE=rosebuttonapk ANDYPIP_PORT=5730 ANDYPIP_ADB_PORT=15730
-./bin/andypip-rom run
-./bin/andypip-rom install /home/vgpnk/Projects/rosebuttonapk/app/build/outputs/apk/debug/app-debug.apk
-./bin/andypip-rom shell am start -W -n dev.rosebutton.apk/.MainActivity
-./bin/andypip-rom adb forward tcp:5190 tcp:5190
-curl -s http://127.0.0.1:5190/health
-./bin/andypip-rom stop
+# Debug APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Refresh bundled assets from the sibling checkouts (rebuilds rosebutton fresh in scratch, never
@@ -205,54 +308,107 @@ node tools/sync-assets.mjs          # copy/rebuild into app/src/main/assets/
 node tools/sync-assets.mjs --check  # fails on drift/extra files
 ```
 
+Signed release packaging (`docs/RELEASE.md` has full setup, rotation and failure behavior):
+
+```sh
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
+node tools/package-release.mjs --init-key   # one-time, writes ~/.config/rosebuttonapk/ (0700/0600)
+export ROSEBUTTON_KEYSTORE_PROPERTIES="$HOME/.config/rosebuttonapk/keystore.properties"
+node tools/package-release.mjs              # builds 0.2.0, zipalign/apksigner/aapt2 checks, writes dist/
+```
+
+Install on an andypip vanilla ROM instance without touching the shared adb server (5037):
+
+```sh
+cd /home/vgpnk/Projects/andypip/rom
+export ANDYPIP_STATE=/fast/scratch/rosebuttonapk/tmp/state \
+       ANDYPIP_INSTANCE=rosebuttonapk ANDYPIP_PORT=5730 ANDYPIP_ADB_PORT=15730
+./bin/andypip-rom run
+./bin/andypip-rom adb install -r /home/vgpnk/Projects/rosebuttonapk/dist/rosebuttonapk-0.2.0-release.apk
+./bin/andypip-rom shell am start -W -n dev.rosebutton.apk/.MainActivity
+./bin/andypip-rom adb forward tcp:5190 tcp:5190
+curl -s http://127.0.0.1:5190/health
+./bin/andypip-rom stop
+```
+
 ## Verification
 
 ```sh
 export PATH="$HOME/.local/share/fnm/aliases/default/bin:$PATH"
-node tools/verify/verify-host.mjs        # bridge tool tests, profile check, asset sync, gradle tests, APK checks, CLI fixture parity
-node tools/verify/verify-assets.mjs      # asset graph, offline scan, MIME/path checks
-TMPDIR=/fast/scratch/rosebuttonapk/tmp bash tools/verify/verify-emulator.sh   # isolated andypip vanilla ROM gate
+node tools/verify/verify-host.mjs --evidence /fast/scratch/rosebuttonapk/evidence/round2/host-release.json
+node tools/verify/verify-assets.mjs --evidence /fast/scratch/rosebuttonapk/evidence/round2/assets-final.json
+REQUIRE_RELEASE=1 RBAPK_LIVE_DUAL=1 \
+  bash tools/verify/verify-emulator.sh --apk dist/rosebuttonapk-0.2.0-release.apk --label release
 ```
 
-Measured results after integration (2026-12-16):
+Measured on the merged tree and signed release APK (2026-12-17):
 
 | Gate | Result |
 |---|---|
-| `tools/dualsense-bridge` `node --test` | 82 tests, 82 pass |
-| `profiles/test/profile-check.test.mjs` | 20 pass |
-| `tools/profile-check.mjs profiles/android.toml --json` | ok, 3 profiles, 21 buttons each, 0 warnings |
-| `tools/sync-assets.mjs --check` | clean, 63 files / 2,341,833 bytes |
-| `./gradlew :app:testDebugUnitTest` | 44 tests, 0 failures (6 suites) |
-| `./gradlew :app:assembleDebug` | APK `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity` |
-| `verify-host.mjs` | PASS 11/11 |
-| `verify-emulator.sh` | PASS 30/30 (install, launch/resumed, loopback HTTP, 50-frame fixture window physics, `rumble 200 120 100`, profile/press, screenshot, UI dump, no crashes, clean stop) |
-| Manual tab check on the emulator | screenshots of all three tabs: `rosebutton` app, `rosebuttonxxt` page (43 color notations / 70 font rows / pixel sample), `bridge` dashboard connected to native interface (evidence under `/fast/scratch/rosebuttonapk/evidence/`: `ui-tab-*.png`, `ui-tabs-cdp.json`) |
+| `tools/dualsense-bridge` `node --test` | 94 tests, 94 pass |
+| `tools/selfimprove` `node --test` | 32 tests, 32 pass |
+| Self-improve adversarial self-test | 17/17 checks pass (fails closed on tamper/clock/metric/history cases) |
+| Host self-improve driver (`run.mjs --iterations 24 --rounds 2`) | ok, kept=2, guardFailures=0; color 5.792→1.705 ms (3.396×), pixel 5.699→0.243 ms |
+| `profiles/test/profile-check.test.mjs` | 20 pass; profile checker ok, 3 profiles, 21 buttons each, 0 warnings |
+| `tools/sync-assets.mjs --check` | clean, 58 files / 2,454,955 bytes |
+| `./gradlew :app:testDebugUnitTest` | 120 tests, 0 failures (15 suites) |
+| `verify-host.mjs` (debug) | PASS 15/15 + 4 release-SKIP |
+| `verify-host.mjs` (`REQUIRE_RELEASE=1`, signed APK) | PASS **19/19** incl. signature v3, zipalign, badging |
+| `verify-assets.mjs` | PASS **12/12** (offline graph, external URL scan, 29 JS syntax, 45 routes, traversal) |
+| `verify-image.mjs` (offline) | 8/8 pass (mock AMR contract, PNG/JPEG/WebP validation, generated route guards) |
+| `verify-emulator.sh` on release APK (`RBAPK_LIVE_DUAL=1`) | **PASS 50/50** — install, launch, 24 HTTP/command/frame/press/spatial/settings/services/catalog/self-improve checks, 4 tabs + studio DOM markers (316 nodes) + scroll, no crashes, secret scan, live read-only DualSense relay **250 reports @ 250.1 Hz `/spatial` matches reference**, clean stop/ports |
+| Spatial fixture parity | Kotlin 39/39 and host CLI 39/39 match golden text + base snapshot (tol 1e-9); extensions JSON present |
+| Live DualSense rumble↔motion | `source=live`, 501 reports; `accel_variance_g2` r=0.8675 @ 100 ms lag; gyro magnitude r=0.422 @ 90 ms |
+| Live DualSense spatial relay (release APK, TV instance) | 249–250 reports forwarded, 250.1–250.3 Hz, `/spatial` matches reference |
+| APK studio image e2e (debug WebView CDP, loopback mock AMR) | settings saved with encrypted key (`hasApiKey=true`), `probeServices` openDesign ok, catalog refresh (`catalog: public`, 11 models), free dry-run ok ($0.008704 estimate), confirmed submit with `Idempotency-Key` + poll 2 + asset GET **without** Authorization, preview loaded same-origin `/opendesign/generated/<id>` 1024×1024, sidecar sha256 matches real `red-square.png` `af7b3064…`, xxt handoff sampled `#f50203` across 43 notations |
+| APK studio self-improvement e2e (debug WebView CDP) | adversarial self-test passed; UI run kept=2 (color 8.700→2.200 ms 3.955×; pixel 9.200→0.300 ms), guardFailures=0, history persisted in native storage |
+| Real paid AMR image (host `opdomp_image`) | `gpt-image-2.6-flare`, task `mit_yk9cax90thvd4fei58hfsnru`, 828,365 B, 1024×1024, sha256 `af7b30646793e1fd8c3b28a594e2b6480f7a82127dc6793b5f6be1d90e1ba8d1`, sidecar `synthetic=true`; independent PNG decode + xxt sampled `#f60203` center (512,512) / `#f50203` at (256,256) |
 
-`tools/verify/README.md` documents environment variables, outputs, and SKIP/FAIL behavior.
-Evidence is written to `/fast/scratch/rosebuttonapk/evidence/` (host-verify.json,
-emulator-verify.{log,json}, emulator-bridge.png, emulator-ui.xml, ui-tab-*.png).
+Evidence files: `/fast/scratch/rosebuttonapk/evidence/round2/` (`host-release.json`,
+`emulator-verify-release.{json,log}`, `emulator-tab-*-release.png`,
+`emulator-studio-release.png`, `emulator-studio-scroll-release.png`,
+`emulator-ui-studio-release.xml`, `emulator-live-dualsense-release.json`, `apk-image-e2e.json`,
+`apk-self-improve-e2e.json`, `image-verify.json`, `selfimprove-host/`, `dualsense-live/`,
+`image-verify/red-square.png`).
 
 ## Honest limits
 
-- No DualSense hardware is attached on this host (BT paired, `Connected: no`, connect fails
-  `Host is down (112)`); live HID reads/writes and live rumble↔IMU/audio numbers are unverified
-  on hardware. All fixtures, encoders, decoders, command/profile/correlation paths are tested;
-  BT output framing conflict (`seq/tag/0x10` vs DS4Windows `0x02`) and BT feature/extra fields
-  remain hardware-unverified.
-- The andypip vanilla emulator has no USB/Bluetooth passthrough; live host→guest data must use
-  the loopback transport above. The APK's USB host path targets real Android devices.
-- The bridge API is an app-level component source (loopback HTTP + JS interface + WebView UI);
-  registering system-level sensors/audio sinks/vibrator HALs is out of scope for this baseline.
-- Android WebView has no WebHID/extension APIs; rosebutton's WebHID panel reports unavailable
-  and rosebuttonxxt runs its pure core modules in the Android page instead of the browser
-  extension background/picker APIs.
-- rosebutton's committed `dist` was stale; the APK carries a fresh build from source `463eb60`
-  (provenance in `app/src/main/assets/rosebutton/PROVENANCE.md`).
+- **Live hardware**: A USB DualSense is attached on this host (`hidraw12`); live rumble↔motion
+  correlation (r=0.8675 on `accel_variance_g2` over a 2-cycle window) and read-only live spatial
+  relay (250 reports) are measured. Live stereo audio through AFT was not captured from the
+  controller (`audio.via="none"` in the live correlation); BT output framing and BT hidraw
+  writes remain hardware-unverified.
+- **APK image path**: the full Studio UI image-generation e2e (settings → dry-run → submit →
+  poll → download → xxt inspect) ran against a loopback mock AMR server in the debug APK via
+  WebView CDP; the release APK independently passed the 50-check emulator gate (including studio
+  native-bridge DOM, image route guards, settings/services/catalog/self-improve endpoints, live
+  DualSense relay). Real paid AMR generation was verified from the host with `opdomp_image`
+  (`gpt-image-2.6-flare`, artifact `red-square.png`); no API key is embedded in the APK and no
+  paid call was made from inside the release APK. Release UI automation did not itself click
+  through submit; the same Kotlin/JS code paths and R8 keep rules are exercised by the debug e2e
+  and release native-surface checks.
+- **Emulator vs phone**: the APK is a universal no-native-lib release (minSdk 29/targetSdk 36)
+  signed with v3; emulator verification covers API 36 AOSP WebView 133. Real-phone touch
+  keyboard/MediaStore share-intent flows and physical USB-OTG permissions are implemented but
+  not device-tested here.
+- **Self-improvement scope**: the in-APK engine evaluates frozen, prepackaged strategy variants
+  (`color-memo-v1`, `pixel-cache-v1`) with hard guards; it does not synthesize or `eval`
+  arbitrary code. The host driver supports isolated candidate files for bench work.
+- **System integration**: the bridge and Studio are app-level surfaces (WebView UI, loopback
+  HTTP, JS interface, MediaStore/export); injecting system sensor/audio/vibrator HALs is out of
+  scope for this baseline.
+- **WebView**: Android WebView has no WebHID/extension APIs; rosebutton reports WebHID
+  unavailable and rosebuttonxxt runs its pure core modules in the Android page. The rosebutton
+  bundled build is fresh from source `463eb60` (the sibling checkout's `dist` was stale).
 
 ## References
 
-- `CONTRACT.md` — normative byte layouts, command grammar, state/HTTP/JS schemas, profile grammar.
-- `AXES.md` — eurekabutwwkd axes map from the 24-lane recon/probe wave.
+- `CONTRACT.md` — round-1 byte layouts, command grammar, state/HTTP/JS schemas, profile grammar.
+- `docs/CONTRACT-ROUND2.md` — spatial, OpenDesign, self-improvement, settings and release contracts.
+- `docs/AXES-ROUND2.md`, `AXES.md` — eurekabutwwkd axes maps and recon findings.
+- `docs/RELEASE.md` — signing setup, packaging, verification and rotation.
 - `docs/MEASUREMENT.md` — full correlation and AFT procedure, schema, hardware steps.
 - `docs/OMEGAG-PROFILE.md` — omegag correspondence, action grammar, full button tables.
-- `/fast/scratch/rosebuttonapk/recon/` — raw recon notes cited above (not part of the repo).
+- `tools/selfimprove/README.md` — self-improvement engine/driver API, guards and limits.
+- `tools/verify/README.md` — verification harness options, outputs, SKIP/FAIL behavior.
+- `/fast/scratch/rosebuttonapk/recon/`, `recon2/` — raw recon notes cited above (not in repo).

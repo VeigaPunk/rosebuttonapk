@@ -98,3 +98,31 @@ install on a phone.
 - Claiming live DualSense hardware readings when no controller is attached.
 - Committing API keys/tokens or depending on paid generation in deterministic tests. Paid
   verification is limited to explicit authorized checks with small cost and recorded artifacts.
+
+## Final verification (measured 2026-12-17)
+
+- Host: bridge tests 94/94, self-improve tests 32/32, adversarial selftest 17/17, profile tests
+  20/20, Gradle unit tests 120/120 (15 suites), `verify-host` PASS 19/19 with signed release,
+  `verify-assets` PASS 12/12, `verify-image` offline 8/8, sync-assets clean (58 files,
+  2,454,955 bytes).
+- Signed release APK: `dist/rosebuttonapk-0.2.0-release.apk` 1,996,226 bytes, sha256
+  `a752a091494af8e9eb1d95308a4bd9355af17d5596d5815c2d9c88cced2bf111`, package
+  `dev.rosebutton.apk` 0.2.0 (2), minSdk 29 / targetSdk 36, v3 signature + zipalign verified.
+- Release emulator gate (`verify-emulator.sh`, isolated ports 5730/15730, `RBAPK_LIVE_DUAL=1`):
+  PASS 50/50, including studio page markers/scroll, live read-only DualSense relay (250 reports
+  at 250.1 Hz, `/spatial` matches reference), no crashes, secret scan clean, ports released.
+- APK Studio image e2e (debug WebView CDP + loopback mock AMR, `apk-image-e2e.json`): settings
+  encrypted save, service probe, live catalog refresh (11 models), free dry-run, confirmed
+  submit/poll/download without auth on signed asset, same-origin generated preview 1024x1024,
+  sidecar sha256 equal to real generated `red-square.png`, xxt handoff sampled `#f50203`.
+- APK Studio self-improvement e2e (`apk-self-improve-e2e.json`): adversarial selftest passed,
+  run kept 2/2 guarded strategies (color 8.700→2.200 ms 3.955x, pixel 9.200→0.300 ms), native
+  history persistence verified.
+- Host self-improvement driver: kept=2, guardFailures=0; color 5.792→1.705 ms (3.396x), pixel
+  5.699→0.243 ms.
+- Live USB DualSense correlation (`dualsense-live/live-correlate.json`): source=live, 501 IMU
+  samples; `accel_variance_g2` r=0.8675 at 100 ms lag (pulse mean 0.02395 vs baseline 0.01676);
+  gyro magnitude r=0.422 at 90 ms; audio.via=none.
+- TV/demo instance: isolated `rosebuttonapk-tv` (port 5582/adb 15042) remains on tvport
+  workspace `tv`; demo PID 443071/443539 on 5590/5037 untouched; HDMI input left on PC after
+  `tvport key hdmi`.
