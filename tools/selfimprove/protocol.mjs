@@ -594,25 +594,212 @@ export function createSlicePixelSampler(fixture) {
   };
 }
 
-function foldPixelResult(state, result) {
-  if (result.ok === true) {
-    fnvPair("p1", state);
-    fnvPair(coordToken(result.x), state);
-    fnvPair(coordToken(result.y), state);
-    fnvPair(`${result.rgba[0]},${result.rgba[1]},${result.rgba[2]},${result.rgba[3]}`, state);
+/**
+ * Direct-sextet pixel sampler. Validates the fixture length once, decodes only the two base64
+ * quanta covering each requested pixel through the shared 128-entry sextet table, and caches
+ * packed RGBA words in a fixed 1024-slot direct-mapped table (no Map, no per-entry array, no
+ * full-buffer decode). Every sample returns a fresh result object with a fresh rgba array;
+ * coordinate/bounds errors and base64 validation errors match createSlicePixelSampler exactly.
+ */
+export function createSextetPixelSampler(fixture) {
+  if (!fixture || typeof fixture !== "object") throw new Error("pixel fixture must be an object");
+  const width = fixture.width;
+  const height = fixture.height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error("pixel buffer length does not match dimensions");
+  }
+  if (width * height > PIXEL_MAX_PIXELS) throw new Error("pixel buffer exceeds the size cap");
+  const byteLength = width * height * 4;
+  const hasEncoded = typeof fixture.encodedRgba === "string";
+  const hasRaw = fixture.rgba !== undefined && fixture.rgba !== null;
+  let text = null;
+  let raw = null;
+  if (hasEncoded) {
+    text = fixture.encodedRgba;
+    if (text.length !== Math.ceil(byteLength / 3) * 4) {
+      throw new Error("pixel buffer length does not match dimensions");
+    }
+  } else if (hasRaw) {
+    raw = fixture.rgba;
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length !== byteLength) throw new Error("pixel buffer length does not match dimensions");
   } else {
-    fnvPair("p0", state);
-    fnvPair(result.error.kind, state);
-    fnvPair(result.error.message, state);
+    throw new Error("encoded pixel buffer must be a base64 string");
+  }
+  const padding = byteLength % 3 === 1 ? 2 : byteLength % 3 === 2 ? 1 : 0;
+  const lastQuadBase = text === null ? -1 : text.length - 4;
+  function decodeQuad(base) {
+    const c0 = text.charCodeAt(base), c1 = text.charCodeAt(base + 1);
+    const c2 = text.charCodeAt(base + 2), c3 = text.charCodeAt(base + 3);
+    if ((c0 | c1 | c2 | c3) > 127) throw new Error("base64 pixel buffer has invalid characters");
+    const v0 = B64_LOOKUP[c0], v1 = B64_LOOKUP[c1];
+    if (v0 < 0 || v1 < 0) throw new Error("base64 pixel buffer has invalid characters");
+    if (base === lastQuadBase) {
+      if (c2 === 61) {
+        if (padding !== 2 || c3 !== 61) throw new Error("base64 pixel buffer has misplaced padding");
+        return (v0 << 18) | (v1 << 12);
+      }
+      if (c3 === 61) {
+        if (padding !== 1) throw new Error("base64 pixel buffer has misplaced padding");
+        const v2 = B64_LOOKUP[c2];
+        if (v2 < 0) throw new Error("base64 pixel buffer has invalid characters");
+        return (v0 << 18) | (v1 << 12) | (v2 << 6);
+      }
+      if (padding !== 0) throw new Error("base64 pixel buffer has misplaced padding");
+      const v2 = B64_LOOKUP[c2], v3 = B64_LOOKUP[c3];
+      if ((v2 | v3) < 0) throw new Error("base64 pixel buffer has invalid characters");
+      return (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    }
+    if (c2 === 61 || c3 === 61) throw new Error("base64 pixel buffer has misplaced padding");
+    const v2 = B64_LOOKUP[c2], v3 = B64_LOOKUP[c3];
+    if ((v2 | v3) < 0) throw new Error("base64 pixel buffer has invalid characters");
+    return (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+  }
+  const HASH_MASK = 1023;
+  const keys = new Int32Array(1024).fill(-1);
+  const vals = new Uint32Array(1024);
+  return {
+    sample(x, y) {
+      if (
+        (x & 0x1ffffff) === x && x < width && (x !== 0 || 1 / x > 0) &&
+        (y & 0x1ffffff) === y && y < height && (y !== 0 || 1 / y > 0)
+      ) {
+        const key = y * width + x;
+        const slot = ((x * 31) ^ (y * 17)) & HASH_MASK;
+        if (keys[slot] === key) {
+          const packed = vals[slot];
+          return { ok: true, x, y, rgba: [(packed >>> 24) & 255, (packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255] };
+        }
+        const offset = key * 4;
+        let r, g, b, a;
+        if (raw !== null) {
+          r = raw[offset]; g = raw[offset + 1]; b = raw[offset + 2]; a = raw[offset + 3];
+        } else {
+          const quantum = Math.floor(offset / 3);
+          const base = quantum * 4;
+          const t0 = decodeQuad(base);
+          const t1 = decodeQuad(base + 4);
+          const rem = offset - quantum * 3;
+          if (rem === 0) {
+            r = (t0 >>> 16) & 255; g = (t0 >>> 8) & 255; b = t0 & 255; a = (t1 >>> 16) & 255;
+          } else if (rem === 1) {
+            r = (t0 >>> 8) & 255; g = t0 & 255; b = (t1 >>> 16) & 255; a = (t1 >>> 8) & 255;
+          } else {
+            r = t0 & 255; g = (t1 >>> 16) & 255; b = (t1 >>> 8) & 255; a = t1 & 255;
+          }
+        }
+        keys[slot] = key;
+        vals[slot] = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+        return { ok: true, x, y, rgba: [r, g, b, a] };
+      }
+      if (typeof x !== "number" || typeof y !== "number" || !Number.isInteger(x) || !Number.isInteger(y) || Object.is(x, -0) || Object.is(y, -0)) {
+        return { ok: false, error: { kind: "invalid_coordinate", message: "Pixel coordinates must be whole numbers." } };
+      }
+      return { ok: false, error: { kind: "out_of_bounds", message: `Pixel (${x}, ${y}) is outside the ${width}×${height} image.` } };
+    },
+  };
+}
+
+const FP_BUFFER = new ArrayBuffer(8);
+const FP_FLOAT64 = new Float64Array(FP_BUFFER);
+const FP_UINT32 = new Uint32Array(FP_BUFFER);
+
+function fpMix(state, word) {
+  state.h1 = Math.imul(state.h1 ^ word, 0x01000193) >>> 0;
+  state.h2 = (state.h2 ^ (word + 0x9e3779b9 + (state.h2 << 6) + (state.h2 >>> 2))) >>> 0;
+}
+
+function fpFoldString(state, value) {
+  fpMix(state, value.length);
+  for (let i = 0; i < value.length; i += 1) fpMix(state, value.charCodeAt(i));
+}
+
+function fpFoldField(state, value) {
+  const kind = typeof value;
+  if (kind === "number") {
+    if (Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 && !Object.is(value, -0)) {
+      fpMix(state, 0x4e49);
+      fpMix(state, value | 0);
+    } else {
+      fpMix(state, 0x4e46);
+      FP_FLOAT64[0] = value;
+      fpMix(state, FP_UINT32[0]);
+      fpMix(state, FP_UINT32[1]);
+    }
+    return;
+  }
+  if (kind === "string") { fpMix(state, 0x5354); fpFoldString(state, value); return; }
+  if (kind === "boolean") { fpMix(state, 0x424f); fpMix(state, value ? 1 : 0); return; }
+  if (value === null) { fpMix(state, 0x4e55); return; }
+  if (value === undefined) { fpMix(state, 0x554e); return; }
+  fpMix(state, 0x4f54);
+  fpFoldString(state, String(value));
+}
+
+function foldPixelSlow(state, result) {
+  if (result.ok === true) {
+    fpMix(state, 0x5032);
+    fpFoldField(state, result.x);
+    fpFoldField(state, result.y);
+    const rgba = result.rgba;
+    if (rgba !== null && typeof rgba === "object") {
+      fpMix(state, 0x5241);
+      fpFoldField(state, rgba[0]);
+      fpFoldField(state, rgba[1]);
+      fpFoldField(state, rgba[2]);
+      fpFoldField(state, rgba[3]);
+    } else {
+      fpMix(state, 0x524f);
+    }
+  } else {
+    fpMix(state, 0x5030);
+    const error = result.error;
+    if (error !== null && typeof error === "object") {
+      fpFoldField(state, error.kind);
+      fpFoldField(state, error.message);
+    } else {
+      fpMix(state, 0x4552);
+    }
   }
 }
 
 export function runPixelBlock(sampler, points, operations) {
-  const state = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const count = points.length;
   for (let i = 0; i < operations; i += 1) {
-    const point = points[i % points.length];
+    const point = points[i % count];
     const result = sampler.sample(point.x, point.y);
-    foldPixelResult(state, result);
+    if (result.ok === true) {
+      const x = result.x;
+      const y = result.y;
+      const rgba = result.rgba;
+      if (
+        rgba !== null && typeof rgba === "object" &&
+        (x & 0x1ffffff) === x && !(x === 0 && 1 / x < 0) &&
+        (y & 0x1ffffff) === y && !(y === 0 && 1 / y < 0)
+      ) {
+        const r = rgba[0], g = rgba[1], b = rgba[2], a = rgba[3];
+        if ((r & 255) === r && (g & 255) === g && (b & 255) === b && (a & 255) === a) {
+          const packed = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+          h1 = Math.imul(h1 ^ 0x5031, 0x01000193) >>> 0;
+          h2 = (h2 ^ (0x5031 + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2))) >>> 0;
+          const xw = x >>> 0;
+          h1 = Math.imul(h1 ^ xw, 0x01000193) >>> 0;
+          h2 = (h2 ^ (xw + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2))) >>> 0;
+          const yw = y >>> 0;
+          h1 = Math.imul(h1 ^ yw, 0x01000193) >>> 0;
+          h2 = (h2 ^ (yw + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2))) >>> 0;
+          h1 = Math.imul(h1 ^ packed, 0x01000193) >>> 0;
+          h2 = (h2 ^ (packed + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2))) >>> 0;
+          continue;
+        }
+      }
+    }
+    const state = { h1, h2 };
+    foldPixelSlow(state, result);
+    h1 = state.h1;
+    h2 = state.h2;
   }
-  return fingerprintHex(state);
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
 }

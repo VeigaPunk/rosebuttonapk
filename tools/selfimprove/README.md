@@ -23,13 +23,14 @@ import {
 
 ### `listStrategies()`
 
-Returns a fresh array of three frozen descriptors (mutating the result cannot poison later calls):
+Returns a fresh array of four frozen descriptors (mutating the result cannot poison later calls):
 
 | id | target | summary |
 |---|---|---|
 | `color-memo-v1` | `color` | Value-keyed parse/format memo that clones returned colors and all 43 rows before returning them. |
 | `pixel-cache-v1` | `pixel` | Decodes the base64 RGBA buffer once and samples whole-pixel coordinates with bounds checks instead of re-decoding per sample. |
 | `pixel-slice-v1` | `pixel` | Validates the buffer length once and lazily decodes only the base64 quanta covering each requested pixel, caching four RGBA bytes per coordinate. |
+| `pixel-sextet-v1` | `pixel` | Validates the buffer length once, decodes only the two base64 quanta covering each requested pixel through a 128-entry sextet table, and caches packed RGBA words in a fixed 1024-slot direct-mapped table (no Map, no per-entry array, no full-buffer decode). |
 
 ### `runSelfImprove({color, fixtures?, rounds?, iterations?, now?, history?})`
 
@@ -46,9 +47,14 @@ Returns a fresh array of three frozen descriptors (mutating the result cannot po
   `pixel-slice-v1` validates the encoded length (or raw `rgba` length) up front, decodes only the
   base64 quanta touched by requested coordinates, returns fresh `rgba.slice()` arrays (internal
   cache stays private) and mirrors the baseline coordinate/bounds error objects exactly.
-- `rounds` — integer `1..3`; default evaluates every eligible strategy in order: `color-memo-v1`,
-  then `pixel-cache-v1` and `pixel-slice-v1` when `fixtures.pixel` is supplied. `rounds: 2` (with a
-  pixel fixture) evaluates `color-memo-v1` + `pixel-cache-v1`, and `rounds: 1` evaluates the color
+  `pixel-sextet-v1` validates the same way, decodes the two quanta covering each requested pixel
+  with a combined sextet lookup, caches packed RGBA words in a fixed 1024-slot direct-mapped table
+  (collisions simply fall back to re-decoding), and returns fresh `rgba` arrays, mirroring the
+  same coordinate/bounds and base64/padding error messages.
+- `rounds` — integer `1..4`; default evaluates every eligible strategy in order: `color-memo-v1`,
+  then `pixel-cache-v1`, `pixel-slice-v1` and `pixel-sextet-v1` when `fixtures.pixel` is supplied.
+  `rounds: 2` (with a pixel fixture) evaluates `color-memo-v1` + `pixel-cache-v1`, `rounds: 3`
+  adds `pixel-slice-v1`, `rounds: 4` adds `pixel-sextet-v1`, and `rounds: 1` evaluates the color
   strategy only. Each round evaluates the next eligible strategy.
 - `iterations` — integer `1..256`, default `16`; operations per timed block.
 - `now` — monotonic millisecond clock function; defaults to `performance.now()` (or `Date.now()`).
@@ -77,7 +83,7 @@ Return value (all plain JSON-serializable):
 
 `baseline`/`best`/`summary.baseline_ms|best_ms|speedup` describe the primary `color` target;
 per-target metrics are on each round (each pixel strategy has its own round, with `candidate`
-equal to `pixel-cache-v1` or `pixel-slice-v1`). Candidate guard
+equal to `pixel-cache-v1`, `pixel-slice-v1` or `pixel-sextet-v1`). Candidate guard
 failure is a normal rejected round (`ok:true`, `guard_pass:false`, `kept:false`,
 `summary.guardFailures++`, `best` unchanged). Baseline guard failure, tampered/hazardous guard
 outputs, malformed options/fixtures/history and clock/metric fraud return
@@ -95,19 +101,23 @@ with null metrics.
 - Mutation safety: returned rows, returned parse results and colors are mutated between calls, and
   input colors are mutated between calls; stale cache hits, shared mutable rows or input mutation
   fail the guard. Guard input fixtures are also checked for mutation.
-- Timed blocks compute a deterministic length-framed fingerprint over every output field; every
+- Timed blocks compute a deterministic type-tagged fingerprint over every output field; integer
+  coordinates and byte RGBA values are packed into fixed 32-bit words on an inline fast path,
+  other values are IEEE-754 bit-pattern or length-framed string tagged in a slow fallback; every
   timed block must equal the expected fingerprint or the candidate is rejected/fails closed
   (stateful fakes, boundary-shifted fields or split coordinates cannot collide).
 - Measurement: one warmup block per side, then three interleaved pairs `AB, BA, AB`; baseline and
   candidate metrics are the median of their 3 block durations. A candidate is kept iff all guards
   pass and `candidate_ms < baseline_ms * 0.95` (5% noise margin). Rejected candidates revert to
   baseline (`best_ms = baseline_ms`).
-- Timed workload cycles over the first 8 parseable corpus colors; each timed block constructs a
-  fresh candidate instance, so the memo/pixel caches are populated only by repetition within that
-  block (no cross-block prewarm). Guard checks semantics on the entire corpus.
+- Timed workload cycles over the first 8 parseable corpus colors. The color workload constructs a
+  fresh memo instance inside each timed block; pixel blocks construct the fresh candidate sampler
+  just before the timer starts (matching the host driver), so the caches start empty and are
+  populated only by repetition within that block (no cross-block prewarm). Guard checks semantics
+  on the entire corpus.
 - Pixel guards compare every golden point and invalid-coordinate probe against the parent golden
   (equal coordinate error objects included) and check mutation safety by mutating returned
-  `rgba` arrays between samples for both the cached and slice samplers.
+  `rgba` arrays between samples for the cached, slice and sextet samplers.
 
 ### `adversarialSelfTest({color, fixtures?})`
 
@@ -115,9 +125,10 @@ Returns `{ok, checks:[{id, ok, detail}]}` and never throws. Checks cover strateg
 canonical-JSON hazards, SHA-256 vectors, baseline guard, wrong-row/error-message tampering,
 non-finite and negative-zero outputs/metrics, shared-mutable cache, stateful timed output,
 throwing candidate, input mutation, clock fraud (NaN/Infinity/-0/throw/backwards), history bounds
-and validation, option/fixture rejection, pixel guards/invalid coordinates/tamper for cached and
-slice samplers plus 2/3-round selection (when `fixtures.pixel` is given; otherwise reported as
-skipped) and fake-clock no-false-keep.
+and validation, option/fixture rejection, pixel guards/invalid coordinates/tamper for cached,
+slice and sextet samplers, bad pixel candidate rejection (shared-mutable, wrong output,
+lenient invalid and stateful timed output) plus 2/3/4-round selection (when `fixtures.pixel` is
+given; otherwise reported as skipped) and fake-clock no-false-keep.
 
 ## Host driver — `tools/selfimprove/run.mjs`
 
@@ -163,13 +174,18 @@ runs or clean it up.
    equal the parent-computed expected fingerprint. Each timed candidate block runs a fresh
    `wrap(base)` instance (no cross-block cache prewarm). Pixel strategies run parent-side with the
    same per-block fresh sampler, AB/BA median and 5% margin against the baseline per-sample-decoding
-   sampler: `pixel-cache-v1` decodes the buffer once, and `pixel-slice-v1` lazily decodes only the
-   base64 quanta covering each requested pixel. The default host run executes color +
-   `pixel-cache-v1` + `pixel-slice-v1` (`kept: 3` for the built-in candidate); `--rounds 2` keeps
-   the previous color + `pixel-cache-v1` behavior, and `--no-pixel` runs color only.
+   sampler: `pixel-cache-v1` decodes the buffer once, `pixel-slice-v1` lazily decodes only the
+   base64 quanta covering each requested pixel, and `pixel-sextet-v1` decodes the two covering
+   quanta through the direct sextet table and caches packed RGBA words in a fixed 1024-slot
+   direct-mapped table. Pixel rounds run at least 64 operations per timed block (even if
+   `--iterations` is lower) so sampler differences stay above timer noise. The default host run
+   executes color + `pixel-cache-v1` + `pixel-slice-v1` + `pixel-sextet-v1` (`kept: 4` for the
+   built-in candidate); `--rounds 2` keeps color + `pixel-cache-v1`, `--rounds 3` stops at
+   `pixel-slice-v1`, and `--no-pixel` runs color only.
 6. Writes `summary.json` and `history.json` atomically under `--out` (history merged and bounded to
    64). `summary.json` follows the engine shape plus `isolation`, `pixel` (the `pixel-cache-v1`
    metrics), `pixelSlice` (the `pixel-slice-v1` metrics, or `null` when that round did not run),
+   `pixelSextet` (the `pixel-sextet-v1` metrics, or `null` when that round did not run),
    `fixtures`, `candidate` and `strategies`.
 
 Candidate module contract (`--candidate <file>`): a single regular file ≤64 KiB exporting either
@@ -187,8 +203,9 @@ writes `summary.json` when possible (`--selftest` writes `selftest.json`).
 
 ### Host selftest (`--selftest`)
 
-Runs the engine adversarial suite, engine/host golden parity, clean good-candidate keep (all three
-strategies kept, with `pixel-slice-v1` faster than `pixel-cache-v1`), wrong
+Runs the engine adversarial suite, engine/host golden parity, clean good-candidate keep (all four
+strategies kept, with `pixel-slice-v1` faster than `pixel-cache-v1` and `pixel-sextet-v1` kept
+against baseline), wrong
 guard golden rejection, guard-passing slow candidate reversion, mutation-unsafe cache rejection,
 stateful timed-output rejection, fingerprint boundary-shift sensitivity, fake-frame and blank-line
 stdout spoof rejection, import-time and call-time worker primitive tampering rejection, throwing
