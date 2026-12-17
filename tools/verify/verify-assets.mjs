@@ -18,6 +18,7 @@ const REQUIRED_PAGES = [
   'rosebutton/index.html',
   'rosebuttonxxt/index.html',
   'bridge/index.html',
+  'studio/index.html',
 ];
 
 const ALLOWED_HOSTS = new Set([
@@ -80,12 +81,13 @@ function usage() {
   return `Usage: verify-assets.mjs [options]
 
 Verifies app/src/main/assets for the rosebuttonapk APK WebView:
-  - required pages rosebutton/index.html, rosebuttonxxt/index.html, bridge/index.html
+  - required pages rosebutton/index.html, rosebuttonxxt/index.html, bridge/index.html, studio/index.html
   - local script/import/stylesheet references exist; xxt page uses a real local JS module
   - no external https?:// hosts (allowed: appassets.androidplatform.net, 127.0.0.1,
     localhost, 10.0.2.2, www.w3.org)
   - JS syntax (CommonJS/script first, ES module fallback)
-  - bridge dashboard references RosebuttonNative
+  - bridge dashboard and studio page reference RosebuttonNative
+  - studio imports the optional self-improve engine when assets/self-improve/engine.mjs is present
   - in-process static server serves pages and referenced assets with correct MIME
 
 Options:
@@ -1046,10 +1048,18 @@ async function runVerification({ assetsDir, checks }) {
   }
 
   const files = walkFiles(assetsDir);
+  let totalAssetBytes = 0;
+  for (const f of files) {
+    try {
+      totalAssetBytes += fs.statSync(f.abs).size;
+    } catch {
+      // an unreadable file will fail later checks; count what is readable
+    }
+  }
   checks.push({
     id: 'assets.present',
     status: 'PASS',
-    detail: `assets directory found (${files.length} files)`,
+    detail: `assets directory found (${files.length} files, ${totalAssetBytes} bytes)`,
   });
 
   // 1) Required pages exist and are non-empty.
@@ -1216,7 +1226,94 @@ async function runVerification({ assetsDir, checks }) {
     }
   }
 
-  // 8/9) In-process static server checks.
+  // 8) Studio page must reference RosebuttonNative (page or referenced local scripts).
+  const studioGraph = graphs.get('studio/index.html');
+  if (!studioGraph || !studioGraph.pageExists) {
+    checks.push({
+      id: 'studio.rosebutton_native',
+      status: 'FAIL',
+      detail: 'studio/index.html missing; cannot verify RosebuttonNative reference',
+    });
+  } else {
+    const studioSources = [{ label: 'studio/index.html', content: studioGraph.pageContent }];
+    for (const [rel, exists] of [...studioGraph.localScripts.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      if (!exists) continue;
+      let content = studioGraph.contents.get(rel);
+      if (content === undefined) {
+        try {
+          content = fs.readFileSync(relAbs(assetsDir, rel), 'utf8');
+        } catch {
+          continue;
+        }
+      }
+      studioSources.push({ label: rel, content });
+    }
+    const hits = [];
+    for (const src of studioSources) {
+      if (/\bRosebuttonNative\b/.test(src.content)) hits.push(src.label);
+    }
+    if (hits.length === 0) {
+      checks.push({
+        id: 'studio.rosebutton_native',
+        status: 'FAIL',
+        detail: `identifier RosebuttonNative not found in studio/index.html or referenced scripts (${
+          studioSources.map((s) => s.label).join(', ')
+        })`,
+      });
+    } else {
+      checks.push({
+        id: 'studio.rosebutton_native',
+        status: 'PASS',
+        detail: `identifier RosebuttonNative found in: ${hits.join(', ')}`,
+      });
+    }
+  }
+
+  // 9) Optional self-improve engine: required only when assets/self-improve/engine.mjs exists.
+  const engineRel = 'self-improve/engine.mjs';
+  const engineAbs = relAbs(assetsDir, engineRel);
+  const studioMentionsEngine = Boolean(
+    studioGraph
+    && studioGraph.pageExists
+    && [studioGraph.pageContent, ...studioGraph.contents.values()].some((text) =>
+      /self-improve\/engine\.mjs/.test(String(text)),
+    ),
+  );
+  if (!isFile(engineAbs)) {
+    checks.push({
+      id: 'studio.self_improve_engine',
+      status: 'SKIP',
+      detail: 'assets/self-improve/engine.mjs absent (optional slice not merged yet); studio degrades gracefully',
+    });
+  } else {
+    let engineSize = 0;
+    try {
+      engineSize = fs.statSync(engineAbs).size;
+    } catch {
+      engineSize = 0;
+    }
+    if (engineSize <= 0) {
+      checks.push({
+        id: 'studio.self_improve_engine',
+        status: 'FAIL',
+        detail: 'assets/self-improve/engine.mjs is empty',
+      });
+    } else if (!studioMentionsEngine) {
+      checks.push({
+        id: 'studio.self_improve_engine',
+        status: 'FAIL',
+        detail: 'assets/self-improve/engine.mjs present but studio page/scripts do not reference self-improve/engine.mjs',
+      });
+    } else {
+      checks.push({
+        id: 'studio.self_improve_engine',
+        status: 'PASS',
+        detail: `studio loads self-improve/engine.mjs (${engineSize} B)`,
+      });
+    }
+  }
+
+  // 10/11) In-process static server checks.
   const serverChecks = await checkStaticServer(assetsDir, graphs);
   checks.push(...serverChecks);
 }

@@ -4,11 +4,12 @@
 // Sources (sibling checkouts, read-only; never written to):
 //   - rosebutton       -> fresh production build in a scratch copy (sibling dist/ is stale)
 //   - rosebuttonxxt    -> package snapshot + bundled Android page + sample PNG
-//   - web/xxt-android.* and web/bridge/* -> WebView pages owned by this repository
+//   - web/xxt-android.* and web/bridge/*, web/studio/** -> WebView pages owned by this repository
+//   - web/self-improve/** -> optional recursively self-improving engine module (skipped when absent)
 //   - profiles/android.toml -> bundled single-source-of-truth shortcut profile
 //
 // Usage:
-//   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,profiles}
+//   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,profiles}[,self-improve]
 //   node tools/sync-assets.mjs --check   build the expected tree and fail if assets differ
 //
 // Node 24 ESM, zero dependencies.
@@ -32,13 +33,14 @@ const RUN_DIR = join(SCRATCH_DIR, `run-${process.pid}`);
 const BUILD_DIR = join(RUN_DIR, "rosebutton-build");
 const STAGE_DIR = join(RUN_DIR, "stage");
 
-const MANAGED_DIRS = ["rosebutton", "rosebuttonxxt", "bridge", "profiles"];
+const BASE_MANAGED_DIRS = ["rosebutton", "rosebuttonxxt", "bridge", "studio", "profiles"];
+const OPTIONAL_MANAGED_DIRS = ["self-improve"];
 
 function usage() {
   return [
     "Usage: node tools/sync-assets.mjs [--check]",
     "",
-    "  (no flags)  rebuild/sync app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,profiles}",
+    "  (no flags)  rebuild/sync app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,profiles} (+ self-improve when web/self-improve exists)",
     "  --check     fail (exit 1) if synced assets differ from sources/pages",
     "",
     "Environment: RB_ROSEBUTTON_DIR, RB_ROSEBUTTONXXT_DIR, RBAPK_TMP",
@@ -188,24 +190,26 @@ function copyFreshRosebuttonDist(destDir) {
 
 function copyXxtSnapshot(destDir) {
   if (!existsSync(join(XXT_DIR, "src"))) fail(`rosebuttonxxt source not found at ${XXT_DIR}`);
+  // Copy only the modules reachable from the Android page (color/font core, pixel sampler,
+  // renderer DOM helpers, shared fonts, panel.css, favicon and sample.png). Extension-only
+  // files (manifest, panel/background/content scripts, browser-api, icons other than 32px)
+  // are deliberately excluded so the APK carries no dead extension assets.
   const requiredXxt = [
-    "manifest.json", "icons", "src/color", "src/font", "src/lib", "src/ui", "src/assets", "src/content",
-    "src/panel.css", "src/panel.html", "src/panel.js", "src/background.js", "tools/e2e/fixtures/quad.png",
+    "icons/icon32.png", "src/color", "src/font", "src/lib/pixel.js", "src/ui/render.js",
+    "src/ui/dom.js", "src/assets", "src/panel.css", "tools/e2e/fixtures/quad.png",
   ];
   for (const rel of requiredXxt) {
     if (!existsSync(join(XXT_DIR, rel))) fail(`rosebuttonxxt missing ${rel} at ${XXT_DIR}`);
   }
   mkdirSync(destDir, { recursive: true });
 
-  copyFile(join(XXT_DIR, "manifest.json"), join(destDir, "manifest.json"));
-  copyDirFiltered(join(XXT_DIR, "icons"), join(destDir, "icons"), () => true);
-  for (const dir of ["color", "font", "lib", "ui", "assets"]) {
+  copyFile(join(XXT_DIR, "icons", "icon32.png"), join(destDir, "icons", "icon32.png"));
+  for (const dir of ["color", "font", "assets"]) {
     copyDirFiltered(join(XXT_DIR, "src", dir), join(destDir, "src", dir), () => true);
   }
-  for (const file of ["panel.css", "panel.html", "panel.js", "background.js"]) {
+  for (const file of ["lib/pixel.js", "ui/render.js", "ui/dom.js", "panel.css"]) {
     copyFile(join(XXT_DIR, "src", file), join(destDir, "src", file));
   }
-  copyDirFiltered(join(XXT_DIR, "src", "content"), join(destDir, "src", "content"), () => true);
 
   // Repository-owned Android page and bundled sample image.
   copyFile(join(REPO_ROOT, "web", "xxt-android.html"), join(destDir, "index.html"));
@@ -225,7 +229,7 @@ function copyXxtSnapshot(destDir) {
     "",
     `- Source commit: \`${commit}\` (${short})`,
     `- Source commit date: ${date}`,
-    "- Snapshot: `manifest.json`, `icons/`, `src/color/`, `src/font/`, `src/lib/`, `src/ui/`, `src/assets/`, `src/content/`, `src/panel.css`, `src/panel.html`, `src/panel.js`, `src/background.js` (tests and tools excluded).",
+    "- Snapshot (Android-reachable whitelist): `icons/icon32.png`, `src/color/`, `src/font/`, `src/lib/pixel.js`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).",
     "- Android page: `web/xxt-android.html` -> `index.html`, `web/xxt-android.js` -> `xxt-android.js` (repository-owned; uses the real ES modules under `./src/` with no `chrome.*` APIs).",
     `- Sample image: \`tools/e2e/fixtures/quad.png\` -> \`sample.png\` (${sample.length} bytes, sha256 \`${sha256(sample)}\`).`,
   ];
@@ -240,6 +244,38 @@ function copyBridgePage(destDir) {
   copyDirFiltered(srcDir, destDir, () => true);
 }
 
+function copyOwnedPage(srcRel, destDir, requiredFiles) {
+  const srcDir = join(REPO_ROOT, srcRel);
+  for (const required of requiredFiles) {
+    if (!existsSync(join(srcDir, required))) throw new Error(`missing ${srcRel}/${required}`);
+  }
+  copyDirFiltered(srcDir, destDir, (from) => !from.endsWith(".map") && !basename(from).startsWith(".DS_Store"));
+}
+
+function copyStudioPage(destDir) {
+  copyOwnedPage("web/studio", destDir, ["index.html", "studio.js", "studio.css", "models.json", "inspector.js"]);
+  // CSP connect-src 'none' blocks fetch() and JSON module imports in WebView, so expose the
+  // bundled compact catalog as a static ES module generated deterministically from models.json.
+  const models = JSON.parse(readFileSync(join(destDir, "models.json"), "utf8"));
+  const moduleText = [
+    "// Generated from models.json by tools/sync-assets.mjs; do not hand-edit.",
+    `export default ${JSON.stringify(models)};`,
+    "",
+  ].join("\n");
+  writeFileSync(join(destDir, "models-data.js"), moduleText);
+}
+
+function copyOptionalSelfImprove(destDir) {
+  const srcDir = join(REPO_ROOT, "web", "self-improve");
+  if (!existsSync(srcDir)) return false;
+  if (!existsSync(join(srcDir, "engine.mjs"))) {
+    throw new Error("web/self-improve exists but engine.mjs is missing");
+  }
+  // Ship only the self-contained browser engine module; host tests/README stay out of the APK.
+  copyFile(join(srcDir, "engine.mjs"), join(destDir, "engine.mjs"));
+  return true;
+}
+
 function copyProfileAsset(destDir) {
   copyFile(join(REPO_ROOT, "profiles", "android.toml"), join(destDir, "android.toml"));
 }
@@ -250,7 +286,16 @@ function buildStage() {
   copyFreshRosebuttonDist(join(STAGE_DIR, "rosebutton"));
   copyXxtSnapshot(join(STAGE_DIR, "rosebuttonxxt"));
   copyBridgePage(join(STAGE_DIR, "bridge"));
+  copyStudioPage(join(STAGE_DIR, "studio"));
+  copyOptionalSelfImprove(join(STAGE_DIR, "self-improve"));
   copyProfileAsset(join(STAGE_DIR, "profiles"));
+}
+
+function activeManagedDirs() {
+  return [
+    ...BASE_MANAGED_DIRS,
+    ...OPTIONAL_MANAGED_DIRS.filter((dir) => existsSync(join(STAGE_DIR, dir))),
+  ];
 }
 
 function treeStats(files) {
@@ -289,11 +334,12 @@ function main() {
     mkdirSync(RUN_DIR, { recursive: true });
     buildStage();
 
+    const dirs = activeManagedDirs();
     if (check) {
       let failed = false;
       let totalFiles = 0;
       let totalBytes = 0;
-      for (const dir of MANAGED_DIRS) {
+      for (const dir of dirs) {
         const diffs = compareTrees(join(STAGE_DIR, dir), join(ASSETS_ROOT, dir));
         const stats = treeStats(readTree(join(STAGE_DIR, dir)));
         totalFiles += stats.count;
@@ -305,18 +351,27 @@ function main() {
           if (diffs.length > 40) console.error(`  ... ${diffs.length - 40} more`);
         }
       }
+      for (const dir of OPTIONAL_MANAGED_DIRS) {
+        if (dirs.includes(dir)) continue;
+        if (existsSync(join(ASSETS_ROOT, dir))) {
+          failed = true;
+          console.error(`drift in app/src/main/assets/${dir}: present without web/${dir} source`);
+        }
+      }
       if (failed) {
         console.error(`sync-assets --check: FAILED (run: node tools/sync-assets.mjs)`);
         process.exitCode = 1;
         return;
       }
-      console.log(`sync-assets --check: clean (${totalFiles} files, ${totalBytes} bytes across ${MANAGED_DIRS.join(", ")})`);
+      const skipped = OPTIONAL_MANAGED_DIRS.filter((dir) => !dirs.includes(dir));
+      const skipNote = skipped.length ? ` (skipped absent optional: ${skipped.join(", ")})` : "";
+      console.log(`sync-assets --check: clean (${totalFiles} files, ${totalBytes} bytes across ${dirs.join(", ")}${skipNote})`);
       return;
     }
 
     let totalFiles = 0;
     let totalBytes = 0;
-    for (const dir of MANAGED_DIRS) {
+    for (const dir of dirs) {
       const dest = join(ASSETS_ROOT, dir);
       rmSync(dest, { recursive: true, force: true });
       cpSync(join(STAGE_DIR, dir), dest, { recursive: true });
@@ -324,6 +379,11 @@ function main() {
       totalFiles += stats.count;
       totalBytes += stats.bytes;
       console.log(`synced app/src/main/assets/${dir}: ${stats.count} files, ${stats.bytes} bytes`);
+    }
+    for (const dir of OPTIONAL_MANAGED_DIRS) {
+      if (dirs.includes(dir)) continue;
+      rmSync(join(ASSETS_ROOT, dir), { recursive: true, force: true });
+      console.log(`skipped optional app/src/main/assets/${dir}: web/${dir} source absent`);
     }
     console.log(`sync-assets: written ${totalFiles} files, ${totalBytes} bytes`);
   } catch (error) {

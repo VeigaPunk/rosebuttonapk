@@ -1,11 +1,10 @@
-// Offline Android entry for rosebuttonxxt: color notation, PNG pixel sampling and live
-// computed-font reporting. Uses the real packaged rosebuttonxxt modules via relative ES
+// Offline Android entry for rosebuttonxxt: color notation, PNG/JPEG/WebP pixel sampling and
+// live computed-font reporting. Uses the real packaged rosebuttonxxt modules via relative ES
 // imports; no extension APIs exist here and the page never touches the network.
 import * as color from "./src/color/index.js";
 import * as font from "./src/font/index.js";
 import { renderFamilies, renderResult } from "./src/ui/render.js";
 import { copyButton, node } from "./src/ui/dom.js";
-import { sampleCapturedPixel } from "./src/lib/pixel.js";
 
 const core = {
   formatAll: color.formatAll,
@@ -17,7 +16,7 @@ const core = {
 const SAMPLE_FONT_FAMILY = "JetBrainsMonoNL Nerd Font Mono";
 const PIXEL_SAMPLE_URL = "./sample.png";
 const DEFAULT_PIXEL = Object.freeze({ x: 100, y: 100 });
-const PNG_SIGNATURE = Object.freeze([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_PIXELS = 4194304;
 
 // The 22 computed properties formatFontAll reads, in the core's contract order.
 const COMPUTED_PROPERTIES = Object.freeze([
@@ -183,44 +182,149 @@ colorPresets.addEventListener("click", (event) => {
 
 const sampleAssetUrl = new URL(PIXEL_SAMPLE_URL, document.baseURI).href;
 let currentImage = null;
-let pendingImage = { kind: "sample", name: "sample.png" };
-let pixelRevision = 0;
+let activeObjectUrl = "";
+let sampleLoadPending = false;
 let pixelTimer;
 let fileReadRevision = 0;
 
-function normalizePngDataUrl(dataUrl) {
-  if (typeof dataUrl !== "string") return "";
-  const comma = dataUrl.indexOf(",");
-  if (comma < 0 || !dataUrl.slice(0, comma).toLowerCase().endsWith(";base64")) return "";
-  const base64 = dataUrl.slice(comma + 1);
-  try {
-    const binary = atob(base64.slice(0, 12));
-    if (binary.length < 8) return "";
-    for (let index = 0; index < PNG_SIGNATURE.length; index += 1) {
-      if (binary.charCodeAt(index) !== PNG_SIGNATURE[index]) return "";
-    }
-  } catch {
-    return "";
+function sniffImageFormat(bytes) {
+  if (!bytes || bytes.length < 3) return "";
+  if (
+    bytes.length >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) {
+    return "png";
   }
-  return /^data:image\/png;base64,/i.test(dataUrl) ? dataUrl : `data:image/png;base64,${base64}`;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";
+  if (
+    bytes.length >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return "webp";
+  }
+  return "";
 }
 
-function pngDataUrlFromImage(image) {
-  const width = image.naturalWidth;
-  const height = image.naturalHeight;
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-    throw new Error("Cannot decode the image: it has no pixels.");
+async function readFileBytes(file) {
+  if (typeof file.arrayBuffer === "function") {
+    return new Uint8Array(await file.arrayBuffer());
   }
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Cannot decode the image: this browser cannot read image pixels.");
-  context.drawImage(image, 0, 0, width, height);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("file read failed"));
+    reader.onload = () => {
+      const result = reader.result;
+      if (result instanceof ArrayBuffer) {
+        resolve(new Uint8Array(result));
+      } else if (ArrayBuffer.isView(result)) {
+        resolve(new Uint8Array(result.buffer, result.byteOffset, result.byteLength));
+      } else {
+        reject(new Error("file read failed"));
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function validateImageDimensions(width, height, name) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
+    throw new Error(`Cannot decode ${name}: the image has no pixels.`);
+  }
+  if (width * height > MAX_PIXELS) {
+    throw new Error(`Cannot decode ${name}: ${width}×${height} is too large. The maximum supported size is 2048×2048 pixels (${MAX_PIXELS} pixels).`);
+  }
+}
+
+function readRgbaPixels(source, width, height, name) {
+  let context = null;
+  if (typeof OffscreenCanvas === "function") {
+    try {
+      context = new OffscreenCanvas(width, height).getContext("2d", {
+        colorSpace: "srgb",
+        willReadFrequently: true,
+      });
+    } catch {
+      context = null;
+    }
+  }
+  if (!context) {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      context = canvas.getContext("2d", { willReadFrequently: true });
+    } catch {
+      context = null;
+    }
+  }
+  if (!context) {
+    throw new Error(`Cannot decode ${name}: this browser cannot read image pixels.`);
+  }
   try {
-    return canvas.toDataURL("image/png");
+    context.drawImage(source, 0, 0);
   } catch {
-    throw new Error("Cannot decode the image: the browser would not expose its pixels.");
+    throw new Error(`Cannot decode ${name}: the image pixels could not be read.`);
+  }
+  let image;
+  try {
+    image = context.getImageData(0, 0, width, height);
+  } catch {
+    throw new Error(`Cannot decode ${name}: the browser would not expose its pixels.`);
+  }
+  if (!image || !image.data || image.data.length !== width * height * 4) {
+    throw new Error(`Cannot decode ${name}: the image pixels could not be read.`);
+  }
+  return image.data;
+}
+
+function decodeWithImageElement(url, name) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const width = image.naturalWidth;
+        const height = image.naturalHeight;
+        validateImageDimensions(width, height, name);
+        const rgba = readRgbaPixels(image, width, height, name);
+        resolve({ width, height, rgba, decoder: "html-image" });
+      } catch (error) {
+        reject(error);
+      }
+    };
+    image.onerror = () => reject(new Error(`Cannot decode ${name}: the image could not be read.`));
+    image.src = url;
+  });
+}
+
+async function decodeImageBlob(blob, name, previewUrl) {
+  if (typeof createImageBitmap !== "function") {
+    return decodeWithImageElement(previewUrl, name);
+  }
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(blob, {
+      colorSpaceConversion: "none",
+      premultiplyAlpha: "none",
+    });
+  } catch {
+    throw new Error(`Cannot decode ${name}: the image could not be read.`);
+  }
+  try {
+    const width = bitmap?.width;
+    const height = bitmap?.height;
+    validateImageDimensions(width, height, name);
+    const rgba = readRgbaPixels(bitmap, width, height, name);
+    return { width, height, rgba, decoder: "createImageBitmap" };
+  } finally {
+    if (typeof bitmap?.close === "function") {
+      try {
+        bitmap.close();
+      } catch {
+        // The bitmap was already closed.
+      }
+    }
   }
 }
 
@@ -231,7 +335,6 @@ function updatePixelSourceLabel(image) {
 }
 
 function showPixelError(message) {
-  pixelRevision += 1;
   const options = renderOptions(pixelOpenFamilies);
   const result = renderResult({ kind: "error", tool: "pixel", message }, core, options);
   pixelResult.replaceChildren(result);
@@ -261,12 +364,12 @@ function readPixelCoords() {
   return { ok: true, x, y };
 }
 
-async function updatePixel() {
+function updatePixel() {
   clearTimeout(pixelTimer);
   pixelTimer = undefined;
   const image = currentImage;
   if (!image) {
-    showPixelError("Load a PNG image before sampling a pixel: sample.png or Choose PNG.");
+    showPixelError("Load a PNG, JPEG or WebP image before sampling a pixel: sample.png or Choose PNG/JPEG/WebP.");
     return;
   }
   const coords = readPixelCoords();
@@ -280,89 +383,81 @@ async function updatePixel() {
     showPixelError(`Cannot determine: pixel (${x}, ${y}) is outside the ${image.width}×${image.height} image. Choose X 0–${image.width - 1} and Y 0–${image.height - 1}.`);
     return;
   }
-  const revision = ++pixelRevision;
-  try {
-    const sample = await sampleCapturedPixel(image.dataUrl, {
-      point: { x, y },
-      viewport: { width: image.width, height: image.height },
-      dpr: 1,
-      visualScale: 1,
-    });
-    if (revision !== pixelRevision) return;
-    const result = {
-      kind: "pixel",
-      at: Date.now(),
-      rgba: sample.rgba,
-      point: sample.point,
-      device: sample.device,
-      scale: sample.scale,
-    };
-    const options = renderOptions(pixelOpenFamilies);
-    pixelResult.replaceChildren(renderResult(result, core, options));
-    pixelResult.setAttribute("data-state", "ok");
-    pixelResult.setAttribute("data-rgba", result.rgba.join(","));
-    pixelResult.setAttribute("data-device", `${result.device.x},${result.device.y}`);
-    pixelSection.setAttribute("data-state", "ok");
-    pixelSection.setAttribute("data-ready", "true");
-    pixelMarker.hidden = false;
-    pixelMarker.style.left = `${((result.device.x + 0.5) / image.width) * 100}%`;
-    pixelMarker.style.top = `${((result.device.y + 0.5) / image.height) * 100}%`;
-    pixelReadout.textContent = `Sampled device pixel (${result.device.x}, ${result.device.y}) of ${image.width}×${image.height} · rgba(${result.rgba.join(", ")})`;
-    markReadyIfComplete();
-  } catch (error) {
-    if (revision !== pixelRevision) return;
-    showPixelError(messageOf(error));
-  }
+  const offset = (y * image.width + x) * 4;
+  const rgba = [
+    image.rgba[offset],
+    image.rgba[offset + 1],
+    image.rgba[offset + 2],
+    image.rgba[offset + 3],
+  ];
+  const result = {
+    kind: "pixel",
+    at: Date.now(),
+    rgba,
+    point: { x, y },
+    device: { x, y },
+    scale: 1,
+  };
+  const options = renderOptions(pixelOpenFamilies);
+  pixelResult.replaceChildren(renderResult(result, core, options));
+  pixelResult.setAttribute("data-state", "ok");
+  pixelResult.setAttribute("data-rgba", result.rgba.join(","));
+  pixelResult.setAttribute("data-device", `${result.device.x},${result.device.y}`);
+  pixelSection.setAttribute("data-state", "ok");
+  pixelSection.setAttribute("data-ready", "true");
+  pixelMarker.hidden = false;
+  pixelMarker.style.left = `${((result.device.x + 0.5) / image.width) * 100}%`;
+  pixelMarker.style.top = `${((result.device.y + 0.5) / image.height) * 100}%`;
+  pixelReadout.textContent = `Sampled device pixel (${result.device.x}, ${result.device.y}) of ${image.width}×${image.height} · rgba(${result.rgba.join(", ")})`;
+  markReadyIfComplete();
 }
 
 function schedulePixelUpdate() {
   clearTimeout(pixelTimer);
   pixelTimer = setTimeout(() => {
     pixelTimer = undefined;
-    void updatePixel();
+    updatePixel();
   }, 80);
 }
 
-function restorePreviewImage(image) {
-  if (!image) return;
-  if (pixelPreviewImg.currentSrc !== image.previewSrc) pixelPreviewImg.src = image.previewSrc;
-  pixelPreviewImg.alt = image.kind === "file" ? `Preview of ${image.name}` : "Sample PNG preview";
+function revokeActiveObjectUrl() {
+  if (!activeObjectUrl) return;
+  URL.revokeObjectURL(activeObjectUrl);
+  activeObjectUrl = "";
+}
+
+function isSamplePreviewShown() {
+  return pixelPreviewImg.currentSrc === sampleAssetUrl || pixelPreviewImg.src === sampleAssetUrl;
 }
 
 function handlePreviewLoad() {
-  const pending = pendingImage;
-  if (!pending) return;
-  pendingImage = null;
-  const previous = currentImage;
+  if (!sampleLoadPending) return;
+  if (!isSamplePreviewShown()) return;
+  sampleLoadPending = false;
+  const previous = currentImage && currentImage.kind === "sample" ? currentImage : null;
   try {
     const width = pixelPreviewImg.naturalWidth;
     const height = pixelPreviewImg.naturalHeight;
-    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-      throw new Error("Cannot decode the image: it has no pixels.");
-    }
-    const dataUrl = pending.kind === "file"
-      ? normalizePngDataUrl(pending.dataUrl)
-      : pngDataUrlFromImage(pixelPreviewImg);
-    if (!dataUrl) {
-      throw new Error(pending.kind === "file"
-        ? `Cannot read ${pending.name}: choose a PNG image (image/png).`
-        : "Cannot decode sample.png as a PNG image.");
-    }
+    validateImageDimensions(width, height, "sample.png");
+    const rgba = readRgbaPixels(pixelPreviewImg, width, height, "sample.png");
     currentImage = {
-      name: pending.name,
-      kind: pending.kind,
       width,
       height,
-      dataUrl,
-      previewSrc: pending.kind === "file" ? dataUrl : sampleAssetUrl,
+      rgba,
+      format: "png",
+      decoder: "html-image",
+      previewSrc: sampleAssetUrl,
+      name: "sample.png",
+      kind: "sample",
     };
     updatePixelSourceLabel(currentImage);
-    pixelPreviewImg.alt = pending.kind === "file" ? `Preview of ${pending.name}` : "Sample PNG preview";
-    void updatePixel();
+    pixelPreviewImg.alt = "Sample PNG preview";
+    updatePixel();
   } catch (error) {
     if (previous) {
-      restorePreviewImage(previous);
+      currentImage = previous;
       updatePixelSourceLabel(previous);
+      pixelPreviewImg.alt = "Sample PNG preview";
     } else {
       currentImage = null;
       updatePixelSourceLabel(null);
@@ -372,18 +467,8 @@ function handlePreviewLoad() {
 }
 
 function handlePreviewError() {
-  const pending = pendingImage;
-  if (!pending) return;
-  pendingImage = null;
-  if (pending.kind === "file") {
-    const previous = currentImage;
-    if (previous) {
-      restorePreviewImage(previous);
-      updatePixelSourceLabel(previous);
-    }
-    showPixelError(`Cannot decode ${pending.name}: choose a valid PNG image.`);
-    return;
-  }
+  if (!sampleLoadPending) return;
+  sampleLoadPending = false;
   currentImage = null;
   updatePixelSourceLabel(null);
   pixelReadout.textContent = "Preview image unavailable.";
@@ -392,10 +477,12 @@ function handlePreviewError() {
 
 function loadSampleImage() {
   fileReadRevision += 1;
-  pendingImage = { kind: "sample", name: "sample.png" };
+  revokeActiveObjectUrl();
+  if (currentImage && currentImage.kind === "file") currentImage = null;
+  sampleLoadPending = true;
   pixelPreviewImg.alt = "Sample PNG preview";
   if (
-    pixelPreviewImg.currentSrc === sampleAssetUrl
+    isSamplePreviewShown()
     && pixelPreviewImg.complete
     && pixelPreviewImg.naturalWidth > 0
   ) {
@@ -406,38 +493,64 @@ function loadSampleImage() {
   if (pixelPreviewImg.complete && pixelPreviewImg.naturalWidth > 0) handlePreviewLoad();
 }
 
-function onPixelFileChange() {
+async function onPixelFileChange() {
   const file = pixelFileInput.files && pixelFileInput.files[0];
   if (!file) return;
-  if (file.type && file.type !== "image/png") {
-    fileReadRevision += 1;
-    showPixelError(`Cannot read ${file.name}: choose a PNG image (image/png).`);
-    pixelFileInput.value = "";
+  pixelFileInput.value = "";
+  const revision = ++fileReadRevision;
+  const name = file.name || "image";
+  let bytes;
+  try {
+    bytes = await readFileBytes(file);
+  } catch {
+    if (revision === fileReadRevision) showPixelError(`Cannot read ${name}.`);
     return;
   }
-  const revision = ++fileReadRevision;
-  const reader = new FileReader();
-  reader.onerror = () => {
-    if (revision !== fileReadRevision) return;
-    pixelFileInput.value = "";
-    showPixelError(`Cannot read ${file.name}.`);
+  if (revision !== fileReadRevision) return;
+  const format = sniffImageFormat(bytes);
+  if (!format) {
+    showPixelError(`Cannot read ${name}: unsupported image format. Choose a PNG, JPEG or WebP image.`);
+    return;
+  }
+  let blob;
+  let previewUrl;
+  try {
+    blob = new Blob([bytes], { type: `image/${format}` });
+    previewUrl = URL.createObjectURL(blob);
+  } catch {
+    showPixelError(`Cannot read ${name}.`);
+    return;
+  }
+  let decoded;
+  try {
+    decoded = await decodeImageBlob(blob, name, previewUrl);
+  } catch (error) {
+    URL.revokeObjectURL(previewUrl);
+    if (revision === fileReadRevision) showPixelError(messageOf(error));
+    return;
+  }
+  if (revision !== fileReadRevision) {
+    URL.revokeObjectURL(previewUrl);
+    return;
+  }
+  const previousUrl = activeObjectUrl;
+  activeObjectUrl = previewUrl;
+  if (previousUrl) URL.revokeObjectURL(previousUrl);
+  sampleLoadPending = false;
+  currentImage = {
+    width: decoded.width,
+    height: decoded.height,
+    rgba: decoded.rgba,
+    format,
+    decoder: decoded.decoder,
+    previewSrc: previewUrl,
+    name,
+    kind: "file",
   };
-  reader.onload = () => {
-    if (revision !== fileReadRevision) return;
-    const result = typeof reader.result === "string" ? reader.result : "";
-    const dataUrl = normalizePngDataUrl(result);
-    if (!dataUrl) {
-      pixelFileInput.value = "";
-      showPixelError(`Cannot read ${file.name}: choose a PNG image (image/png).`);
-      return;
-    }
-    pixelFileInput.value = "";
-    pendingImage = { kind: "file", name: file.name || "image.png", dataUrl };
-    pixelPreviewImg.alt = `Preview of ${pendingImage.name}`;
-    pixelPreviewImg.src = dataUrl;
-    if (pixelPreviewImg.complete && pixelPreviewImg.naturalWidth > 0) handlePreviewLoad();
-  };
-  reader.readAsDataURL(file);
+  pixelPreviewImg.alt = `Preview of ${name}`;
+  pixelPreviewImg.src = previewUrl;
+  updatePixelSourceLabel(currentImage);
+  updatePixel();
 }
 
 function onPreviewClick(event) {
@@ -451,10 +564,57 @@ function onPreviewClick(event) {
   const y = Math.min(image.height - 1, Math.max(0, Math.floor(relativeY * image.height)));
   pixelXInput.value = String(x);
   pixelYInput.value = String(y);
-  void updatePixel();
+  updatePixel();
+}
+
+const GENERATED_PREFIX = "/opendesign/generated/";
+
+function handoffImagePath() {
+  try {
+    const raw = new URLSearchParams(window.location.search).get("handoff");
+    if (!raw || !raw.startsWith(GENERATED_PREFIX)) return "";
+    const id = raw.slice(GENERATED_PREFIX.length);
+    if (!/^[A-Za-z0-9._-]{1,80}$/.test(id) || id === "." || id === ".." || id.includes("..")) return "";
+    return `${GENERATED_PREFIX}${id}`;
+  } catch {
+    return "";
+  }
+}
+
+async function loadHandoffImage(path) {
+  const revision = ++fileReadRevision;
+  sampleLoadPending = false;
+  revokeActiveObjectUrl();
+  const href = new URL(path, document.baseURI).href;
+  try {
+    const decoded = await decodeWithImageElement(href, "generated image");
+    if (revision !== fileReadRevision) return;
+    currentImage = {
+      width: decoded.width,
+      height: decoded.height,
+      rgba: decoded.rgba,
+      format: "png",
+      decoder: decoded.decoder,
+      previewSrc: href,
+      name: path.slice(GENERATED_PREFIX.length),
+      kind: "generated",
+    };
+    pixelXInput.value = String(Math.min(DEFAULT_PIXEL.x, decoded.width - 1));
+    pixelYInput.value = String(Math.min(DEFAULT_PIXEL.y, decoded.height - 1));
+    pixelPreviewImg.alt = `Generated image ${currentImage.name}`;
+    pixelPreviewImg.src = href;
+    updatePixelSourceLabel(currentImage);
+    updatePixel();
+  } catch (error) {
+    if (revision !== fileReadRevision) return;
+    currentImage = null;
+    updatePixelSourceLabel(null);
+    showPixelError(messageOf(error));
+  }
 }
 
 function initPixel() {
+  const handoff = handoffImagePath();
   pixelXInput.value = String(DEFAULT_PIXEL.x);
   pixelYInput.value = String(DEFAULT_PIXEL.y);
   pixelPreviewImg.addEventListener("load", handlePreviewLoad);
@@ -462,14 +622,19 @@ function initPixel() {
   pixelPreview.addEventListener("click", onPreviewClick);
   pixelForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    void updatePixel();
+    updatePixel();
   });
   pixelXInput.addEventListener("input", schedulePixelUpdate);
   pixelYInput.addEventListener("input", schedulePixelUpdate);
-  pixelXInput.addEventListener("change", () => { void updatePixel(); });
-  pixelYInput.addEventListener("change", () => { void updatePixel(); });
+  pixelXInput.addEventListener("change", updatePixel);
+  pixelYInput.addEventListener("change", updatePixel);
   pixelSampleButton.addEventListener("click", loadSampleImage);
-  pixelFileInput.addEventListener("change", onPixelFileChange);
+  pixelFileInput.addEventListener("change", () => { void onPixelFileChange(); });
+  if (handoff) {
+    void loadHandoffImage(handoff);
+    return;
+  }
+  sampleLoadPending = true;
   if (pixelPreviewImg.complete) {
     if (pixelPreviewImg.naturalWidth > 0) handlePreviewLoad();
     else handlePreviewError();

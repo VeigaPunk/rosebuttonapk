@@ -315,6 +315,35 @@ details.raw > pre { margin-bottom: 10px; }
 .form-block > h3 { margin: 0; }
 .row-wrap { display: flex; flex-wrap: wrap; gap: 12px; }
 .row-wrap > .form-block { flex: 1 1 320px; }
+.spatial-data { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.spatial-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.spatial-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
+.spatial-panel.wide { grid-column: 1 / -1; }
+.spatial-panel > h3 { margin: 0; }
+.spatial-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.spatial-live-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg-3); color: var(--text-2); cursor: pointer; }
+.spatial-live-toggle input { width: auto; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
+.orient-canvas { display: block; width: 100%; max-width: 240px; aspect-ratio: 1 / 1; margin: 0 auto; border: 1px solid var(--line); border-radius: 8px; background: #08090c; }
+.stick-pads { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.stick-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.stick-pad { position: relative; width: 132px; height: 132px; flex: 0 0 auto; border-radius: 50%; border: 1px solid var(--line-2); background: #08090c; }
+.stick-pad::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: rgba(141, 149, 168, 0.16); }
+.stick-pad::after { content: ""; position: absolute; top: 50%; left: 0; right: 0; height: 1px; background: rgba(141, 149, 168, 0.16); }
+.stick-deadzone { position: absolute; left: 50%; top: 50%; width: 20%; height: 20%; transform: translate(-50%, -50%); border-radius: 50%; border: 1px dashed rgba(79, 214, 232, 0.45); pointer-events: none; }
+.stick-dot { position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-wash); pointer-events: none; }
+.dpad-grid { display: grid; grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); gap: 4px; margin: 0 auto; }
+.dpad-cell { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-3); color: var(--muted); font-size: 10.5px; font-weight: 600; }
+.dpad-cell.blank { border-color: transparent; background: transparent; }
+.dpad-cell.active { background: var(--accent); border-color: var(--accent); color: #1b1203; }
+.touch-surface.spatial-grid-surface {
+  background-image:
+    linear-gradient(to right, rgba(79, 214, 232, 0.35) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(79, 214, 232, 0.35) 1px, transparent 1px);
+  background-size: 33.3333% 33.3333%;
+}
+.touch-cell { position: absolute; width: 33.3334%; height: 33.3334%; pointer-events: none; }
+.touch-cell.active { background: var(--cyan-wash); outline: 1px solid var(--cyan); outline-offset: -1px; }
+.spatial-zones { min-height: 22px; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; padding: 12px; gap: 12px; }
   .card.span-2 { grid-column: auto; }
@@ -326,6 +355,9 @@ details.raw > pre { margin-bottom: 10px; }
 @media (pointer: coarse) {
   button, input, select, textarea { min-height: 44px; }
   .field > label { font-size: 11px; }
+  .spatial-live-toggle { min-height: 44px; }
+  .dpad-grid { grid-template-columns: repeat(3, 48px); grid-template-rows: repeat(3, 48px); }
+  .dpad-cell { width: 48px; height: 48px; }
 }
 </style>
 </head>
@@ -369,6 +401,16 @@ details.raw > pre { margin-bottom: 10px; }
   <h2 id="heading-touchpad">Touchpad</h2>
   <p class="hint">DualSense touchpad surface (1920&times;1080 landscape, up to 2 contacts) and click state from <code>state().touchpad</code>.</p>
   <div id="touchpad-output" class="output-stack" data-testid="touchpad-output"></div>
+</section>
+
+<section id="section-spatial" class="card span-2" data-testid="section-spatial" aria-labelledby="heading-spatial">
+  <h2 id="heading-spatial">Spatial</h2>
+  <p class="hint"><code>rb_spatial</code>-equivalent view of the live stream: pose/tilt, nav, sticks, d-pad, and 3&times;3 touch grid/zone from <code>RosebuttonNative.spatial()</code> / <code>state().spatial</code>.</p>
+  <div class="controls">
+    <label class="badge spatial-live-toggle" for="spatial-live"><input type="checkbox" id="spatial-live" data-testid="spatial-live" checked> live 10 Hz</label>
+    <button type="button" id="spatial-probe" data-testid="spatial-probe">Probe spatial</button>
+  </div>
+  <div id="spatial-output" class="output-stack" data-testid="spatial-output"></div>
 </section>
 
 <section id="section-profile" class="card span-2" data-testid="section-profile" aria-labelledby="heading-profile">
