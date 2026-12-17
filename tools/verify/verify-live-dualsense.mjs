@@ -410,6 +410,51 @@ function closeEnough(actual, expected, tol = FLOAT_TOL) {
   );
 }
 
+function compareSpatialSnapshots(candidate, reference) {
+  const diffs = [];
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return ['/state.spatial is not an object'];
+  }
+  const walk = (expected, actual, p) => {
+    if (diffs.length >= 6) return;
+    if (expected === null || typeof expected !== 'object') {
+      if (typeof expected === 'number' && typeof actual === 'number') {
+        if (!Number.isFinite(actual) || Math.abs(expected - actual) > FLOAT_TOL) {
+          diffs.push(`${p}: /state.spatial ${actual} != /spatial ${expected}`);
+        }
+      } else if (expected !== actual) {
+        diffs.push(`${p}: /state.spatial ${JSON.stringify(actual)} != /spatial ${JSON.stringify(expected)}`);
+      }
+      return;
+    }
+    if (actual === null || typeof actual !== 'object') {
+      diffs.push(`${p}: expected object/array`);
+      return;
+    }
+    if (Array.isArray(expected)) {
+      if (!Array.isArray(actual) || actual.length !== expected.length) {
+        diffs.push(`${p}: array length mismatch`);
+        return;
+      }
+      for (let i = 0; i < expected.length; i += 1) walk(expected[i], actual[i], `${p}[${i}]`);
+      return;
+    }
+    for (const key of Object.keys(expected)) {
+      if (key === 'extensions' && !(key in actual)) continue;
+      if (!(key in actual)) {
+        diffs.push(`${p}.${key}: missing in /state.spatial`);
+        continue;
+      }
+      walk(expected[key], actual[key], `${p}.${key}`);
+    }
+    for (const key of Object.keys(actual)) {
+      if (!(key in expected) && key !== 'extensions') diffs.push(`${p}.${key}: unexpected in /state.spatial`);
+    }
+  };
+  walk(reference, candidate, 'spatial');
+  return diffs;
+}
+
 function validateInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { errors: ['state.input missing'], usable: false };
@@ -904,6 +949,20 @@ async function verify(options) {
       shape_valid: shapeErrors.length === 0,
     };
   }
+
+  const stateSpatialFailures = [];
+  if (stateBody) {
+    if (!('spatial' in stateBody)) {
+      stateSpatialFailures.push('/state missing spatial field (contract rosebutton.bridge.v1 includes spatial)');
+    } else if (stateBody.spatial === null) {
+      stateSpatialFailures.push('/state.spatial is null while /spatial returned a snapshot');
+    } else if (spatialResponse?.json?.ok === true && spatialResponse.json.spatial) {
+      const snapshotDiffs = compareSpatialSnapshots(stateBody.spatial, spatialResponse.json.spatial);
+      if (snapshotDiffs.length > 0) stateSpatialFailures.push(...snapshotDiffs);
+      else spatialEvidence.state_spatial_equal = true;
+    }
+  }
+  spatialFailures.push(...stateSpatialFailures);
 
   failures.push(...stateFailures, ...physicsInfo.errors, ...inputInfo.errors, ...spatialFailures);
   const status = failures.length === 0 ? 'PASS' : 'FAIL';

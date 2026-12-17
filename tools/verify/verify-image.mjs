@@ -581,13 +581,16 @@ async function checkFixturesPresent({ fixturesDir, golden, evidence }) {
 
   const catalogPath = join(fixturesDir, 'catalog-flare.json');
   const catalogEntry = { name: 'catalog-flare.json', path: catalogPath, exists: false, bytes: null, sha256: null, ok: false };
+  const CATALOG_EXPECTED = { bytes: 31514, sha256: 'fd88bb704a23616557f63478edc146b8e4fac2370df4c17418840f23d41d5b3f' };
   if (existsSync(catalogPath)) {
     const buf = readFileSync(catalogPath);
     catalogEntry.exists = true;
     catalogEntry.bytes = buf.length;
     catalogEntry.sha256 = sha256Hex(buf);
-    catalogEntry.ok = buf.length > 0;
-    if (!catalogEntry.ok) problems.push('catalog-flare.json: empty file');
+    catalogEntry.ok = buf.length === CATALOG_EXPECTED.bytes && catalogEntry.sha256 === CATALOG_EXPECTED.sha256;
+    if (!catalogEntry.ok) {
+      problems.push(`catalog-flare.json: expected bytes=${CATALOG_EXPECTED.bytes} sha256=${CATALOG_EXPECTED.sha256}, got bytes=${catalogEntry.bytes} sha256=${catalogEntry.sha256}`);
+    }
   } else {
     problems.push(`catalog-flare.json: missing at ${catalogPath}`);
   }

@@ -134,6 +134,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -z "$APK_PATH" ]; then
+  if [ "$FORCE_DEBUG_APK" -eq 1 ]; then
+    APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
+  elif [ -s "$REPO_ROOT/app/build/outputs/apk/release/app-release.apk" ]; then
+    APK_PATH="$REPO_ROOT/app/build/outputs/apk/release/app-release.apk"
+  else
+    APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
+  fi
+fi
+
+# Release runs default to a -release evidence suffix so they never overwrite an
+# unsuffixed debug/round-1 evidence set unless the caller passes an explicit --label.
+if [ -z "$LABEL" ]; then
+  case "$(basename "$APK_PATH")" in
+    *release*) LABEL="release" ;;
+  esac
+fi
 if [ -n "$LABEL" ] && ! printf '%s\n' "$LABEL" | grep -Eq '^[A-Za-z0-9._-]+$'; then
   echo "verify-emulator: --label must match [A-Za-z0-9._-]+" >&2
   exit 2
@@ -149,16 +166,6 @@ STUDIO_SHOT_FILE="$EVIDENCE_DIR/emulator-studio${SUFFIX}.png"
 STUDIO_SCROLL_FILE="$EVIDENCE_DIR/emulator-studio-scroll${SUFFIX}.png"
 STUDIO_UI_FILE="$EVIDENCE_DIR/emulator-ui-studio${SUFFIX}.xml"
 LIVE_EVIDENCE_FILE="$EVIDENCE_DIR/emulator-live-dualsense${SUFFIX}.json"
-
-if [ -z "$APK_PATH" ]; then
-  if [ "$FORCE_DEBUG_APK" -eq 1 ]; then
-    APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
-  elif [ -s "$REPO_ROOT/app/build/outputs/apk/release/app-release.apk" ]; then
-    APK_PATH="$REPO_ROOT/app/build/outputs/apk/release/app-release.apk"
-  else
-    APK_PATH="$REPO_ROOT/app/build/outputs/apk/debug/app-debug.apk"
-  fi
-fi
 
 for _p in "$PORT" "$ADB_PORT" "$HOST_BRIDGE_PORT" "$RELAY_PORT"; do
   if ! printf '%s' "$_p" | grep -Eq '^[0-9]+$' || [ "$_p" -lt 1024 ] || [ "$_p" -gt 65535 ]; then
@@ -303,6 +310,7 @@ try {
     for (const id of ['motion', 'force', 'audio', 'touchpad', 'commands', 'profile']) {
       check(ids.includes(id), `missing component ${id}`, f);
     }
+    check(ids.length === 6, `components length=${ids.length} (contract keeps exactly the 6 existing ids)`, f);
     for (const c of comps ?? []) {
       check(typeof c?.id === 'string' && c.id.length > 0, 'component id missing', f);
       check(Array.isArray(c?.provides) && c.provides.length > 0, `${c?.id}: provides missing`, f);
@@ -665,10 +673,12 @@ try {
     check(nodeCount > 0, 'no <node> elements', f);
     const hasPackage = text.includes('dev.rosebutton.apk');
     check(hasPackage, 'package dev.rosebutton.apk not present in dump', f);
-    const labels = [...text.matchAll(/text="([^"]*)"/g)].map((m) => m[1].trim().toLowerCase());
+    const labels = [...text.matchAll(/text="([^"]*)"/g)]
+      .map((m) => m[1].trim().toLowerCase())
+      .filter((l) => l.length > 0 && l.length <= 24 && !l.includes('\n'));
     const hasRosebutton = labels.some((l) => (l === 'rosebutton' || l === 'rose' || l.startsWith('rosebutton')) && !l.includes('xxt'));
     const hasXxt = labels.some((l) => l.includes('xxt'));
-    const hasBridge = labels.some((l) => l === 'bridge' || l.includes('bridge'));
+    const hasBridge = labels.some((l) => l === 'bridge' || l.startsWith('bridge'));
     const hasStudio = labels.some((l) => l.includes('studio'));
     const tabs = [];
     if (hasRosebutton) tabs.push('rosebutton');
@@ -678,32 +688,41 @@ try {
     check(hasRosebutton, 'tab label rosebutton not found in dump', f);
     check(hasXxt, 'tab label rosebuttonxxt/xxt not found in dump', f);
     check(hasBridge, 'tab label bridge not found in dump', f);
-    const requireRound2 = mode === 'round2' || hasStudio;
-    if (requireRound2 && !hasStudio) f.push('tab label studio not found in dump (round-2 APK requires 4 tabs)');
-    const detected = requireRound2 ? 'round2' : 'base';
+    let detected = 'base';
+    if (mode === 'round2') {
+      if (!hasStudio) f.push('tab label studio not found in dump (round-2 APK requires 4 tabs)');
+      detected = 'round2';
+    } else if (hasStudio) {
+      f.push('studio tab present but all round-2 HTTP probes returned 404/501 (inconsistent base/round-2 surfaces)');
+      detected = 'inconsistent';
+    }
     finish(f, `ok nodes=${nodeCount} package_present=${hasPackage} mode=${detected} tabs=${tabs.join(',')} bytes=${text.length}`);
   } else if (cmd === 'tabcenter') {
     const text = readFileSync(args[0], 'utf8');
     const want = String(args[1] ?? '').toLowerCase();
     const nodes = text.split(/<node\b/).slice(1);
-    let found = null;
+    const candidates = [];
     for (const node of nodes) {
       const textMatch = /text="([^"]*)"/.exec(node);
       if (!textMatch) continue;
       const label = textMatch[1].trim().toLowerCase();
-      let match = false;
-      if (want === 'xxt') match = label.includes('xxt');
-      else if (want === 'rosebutton') match = (label === 'rosebutton' || label === 'rose' || label.startsWith('rosebutton')) && !label.includes('xxt');
-      else if (want === 'bridge') match = label === 'bridge' || label.includes('bridge');
-      else if (want === 'studio') match = label.includes('studio');
-      else match = label === want;
-      if (!match) continue;
+      if (!label || label.length > 24 || label.includes('\n')) continue;
       const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
       if (!b) continue;
       const x1 = Number(b[1]), y1 = Number(b[2]), x2 = Number(b[3]), y2 = Number(b[4]);
       if (x2 <= x1 || y2 <= y1) continue;
-      found = { cx: Math.round((x1 + x2) / 2), cy: Math.round((y1 + y2) / 2) };
-      break;
+      candidates.push({ label, cx: Math.round((x1 + x2) / 2), cy: Math.round((y1 + y2) / 2) });
+    }
+    let matchers;
+    if (want === 'xxt') matchers = [(l) => l.includes('xxt')];
+    else if (want === 'rosebutton') matchers = [(l) => l === 'rosebutton', (l) => l === 'rose', (l) => l.startsWith('rosebutton') && !l.includes('xxt')];
+    else if (want === 'bridge') matchers = [(l) => l === 'bridge', (l) => l.startsWith('bridge')];
+    else if (want === 'studio') matchers = [(l) => l === 'studio', (l) => l.includes('studio')];
+    else matchers = [(l) => l === want];
+    let found = null;
+    for (const matcher of matchers) {
+      found = candidates.find((c) => matcher(c.label)) ?? null;
+      if (found) break;
     }
     if (!found) fail(`tab ${args[1]} not found with valid bounds`);
     pass(`${found.cx} ${found.cy}`);
@@ -844,7 +863,47 @@ try {
     const f = [];
     check(j && typeof j === 'object', 'response not object', f);
     check(j?.ok === true, `ok=${j?.ok}`, f);
+    check(j && 'history' in j, 'history field missing', f);
     finish(f, `ok keys=${Object.keys(j ?? {}).join(',')}`);
+  } else if (cmd === 'statespatial') {
+    const state = readJson(args[0]);
+    const sp = readJson(args[1]);
+    const f = [];
+    check(state && typeof state === 'object', 'state not object', f);
+    check('spatial' in (state ?? {}), '/state missing spatial field (contract rosebutton.bridge.v1)', f);
+    const st = state?.spatial;
+    const snap = sp?.spatial ?? null;
+    check(st && typeof st === 'object' && !Array.isArray(st), '/state.spatial not object/null', f);
+    check(sp?.ok === true && snap && typeof snap === 'object', '/spatial snapshot missing', f);
+    if (st && typeof st === 'object' && snap && typeof snap === 'object') {
+      const diffs = [];
+      const walk = (expected, actual, p) => {
+        if (diffs.length >= 6) return;
+        if (expected === null || typeof expected !== 'object') {
+          if (typeof expected === 'number' && typeof actual === 'number') {
+            if (!Number.isFinite(actual) || Math.abs(expected - actual) > 1e-9) diffs.push(`${p}: ${expected} vs ${actual}`);
+          } else if (expected !== actual) diffs.push(`${p}: ${JSON.stringify(expected)} vs ${JSON.stringify(actual)}`);
+          return;
+        }
+        if (actual === null || typeof actual !== 'object') { diffs.push(`${p}: expected object/array`); return; }
+        if (Array.isArray(expected)) {
+          if (!Array.isArray(actual) || actual.length !== expected.length) { diffs.push(`${p}: array length mismatch`); return; }
+          for (let i = 0; i < expected.length; i++) walk(expected[i], actual[i], `${p}[${i}]`);
+          return;
+        }
+        for (const key of Object.keys(expected)) {
+          if (key === 'extensions' && !(key in actual)) continue;
+          if (!(key in actual)) { diffs.push(`${p}.${key}: missing in /state.spatial`); continue; }
+          walk(expected[key], actual[key], `${p}.${key}`);
+        }
+        for (const key of Object.keys(actual)) {
+          if (!(key in expected) && key !== 'extensions') diffs.push(`${p}.${key}: unexpected`);
+        }
+      };
+      walk(snap, st, 'spatial');
+      for (const d of diffs) f.push(d);
+    }
+    finish(f, `ok /state.spatial matches /spatial snapshot (tol 1e-9)`);
   } else if (cmd === 'routeguard') {
     const code = String(args[0] ?? '');
     const bodyFile = args[1];
@@ -1200,7 +1259,6 @@ record PASS preflightIsolation "isolated ports emulator=${PORT},$((PORT + 1)) ad
 busy_ports=""
 probe_errors=""
 PREFLIGHT_PORT_LIST="$PORT $((PORT + 1)) $ADB_PORT $HOST_BRIDGE_PORT"
-if [ "${RBAPK_LIVE_DUAL:-0}" = "1" ]; then PREFLIGHT_PORT_LIST="$PREFLIGHT_PORT_LIST $RELAY_PORT"; fi
 for p in $PREFLIGHT_PORT_LIST; do
   state="$(port_check "$p")"
   case "$state" in
@@ -1271,24 +1329,32 @@ else
   record FAIL logcatClear "adb logcat -b all -c failed: $(tail -n 1 "$WORK_DIR/logcat-clear.err" 2>/dev/null)"
 fi
 
+META_APK_REQ="debug"
+if [ "$REQUIRE_RELEASE" = "1" ] || [ "$APK_KIND" = "release" ]; then META_APK_REQ="release"; fi
+# Remove any prior install BEFORE installing: reused isolated state dirs may hold a
+# differently-signed build, and install -r would fail or leave the old package behind.
+PRE_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
+if printf '%s' "$PRE_PKG" | grep -q "Package \[$PACKAGE\]"; then
+  UNINSTALL_OUT="$(rom_timeout 40 shell pm uninstall "$PACKAGE" 2>&1 || true)"
+  if printf '%s' "$UNINSTALL_OUT" | grep -q 'Success'; then
+    record PASS apkUninstallPrior "removed prior $PACKAGE before install"
+  else
+    fatal apkUninstallPrior "failed to remove prior $PACKAGE: $(printf '%s' "$UNINSTALL_OUT" | tr '\n' ' ' | cut -c1-160)"
+  fi
+else
+  record PASS apkUninstallPrior "no prior $PACKAGE installed"
+fi
 INSTALL_OUT="$(rom_timeout 120 install "$APK_PATH" 2>&1)"
 INSTALL_RC=$?
 printf '%s\n' "$INSTALL_OUT"
 if [ "$INSTALL_RC" -ne 0 ] || ! printf '%s\n' "$INSTALL_OUT" | grep -q 'Success'; then
   fatal apkInstall "andypip-rom install exit ${INSTALL_RC}: $(printf '%s' "$INSTALL_OUT" | tail -n 2 | tr '\n' ' ')"
 fi
-record PASS apkInstall "installed $APK_PATH"
-# If installing a release-signed APK over a previously installed different-signature package
-# in a reused isolated state dir, uninstall first (only affects this isolated instance).
-META_APK_REQ="debug"
-if [ "$REQUIRE_RELEASE" = "1" ] || [ "$APK_KIND" = "release" ]; then META_APK_REQ="release"; fi
-if [ "$META_APK_REQ" = "release" ]; then
-  UNINSTALL_OUT="$(rom_timeout 40 shell pm uninstall "$PACKAGE" 2>&1 || true)"
-  case "$UNINSTALL_OUT" in
-    *Success*|*Failure*|*DELETE_FAILED*) record PASS apkUninstallPrior "pm uninstall prior package: $(printf '%s' "$UNINSTALL_OUT" | tr '\n' ' ' | cut -c1-120)" ;;
-    *) record SKIP apkUninstallPrior "prior uninstall skipped: $(printf '%s' "$UNINSTALL_OUT" | tr '\n' ' ' | cut -c1-120)" ;;
-  esac
+POST_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
+if ! printf '%s' "$POST_PKG" | grep -q "Package \[$PACKAGE\]"; then
+  fatal apkInstall "install reported Success but Package [$PACKAGE] is not present in dumpsys"
 fi
+record PASS apkInstall "installed $APK_PATH and verified package present"
 
 START_OUT="$(rom_timeout 60 shell am start -W -n "$ACTIVITY" 2>&1)"
 START_RC=$?
@@ -1524,6 +1590,7 @@ fi
 # ---------------------------------------------------------------- round-2 HTTP surfaces (base-safe SKIPs)
 if [ "$HEALTH_OK" -ne 1 ]; then
   record SKIP httpSpatial "bridge HTTP unreachable (/health failed)"
+  record SKIP stateSpatialMatch "bridge HTTP unreachable (/health failed)"
   record SKIP httpSettings "bridge HTTP unreachable (/health failed)"
   record SKIP httpServices "bridge HTTP unreachable (/health failed)"
   record SKIP httpOpenDesignCatalog "bridge HTTP unreachable (/health failed)"
@@ -1531,6 +1598,7 @@ if [ "$HEALTH_OK" -ne 1 ]; then
   record SKIP imageRouteGuard "bridge HTTP unreachable (/health failed)"
 elif [ "$ROUND2_MODE" != "round2" ]; then
   record SKIP httpSpatial "base APK: round-2 endpoints absent (all probes 404)"
+  record SKIP stateSpatialMatch "base APK: round-2 endpoints absent (all probes 404)"
   record SKIP httpSettings "base APK: round-2 endpoints absent (all probes 404)"
   record SKIP httpServices "base APK: round-2 endpoints absent (all probes 404)"
   record SKIP httpOpenDesignCatalog "base APK: round-2 endpoints absent (all probes 404)"
@@ -1542,6 +1610,12 @@ else
     check_validator httpSpatial spatial "$WORK_DIR/spatial.json"
   else
     record FAIL httpSpatial "GET /spatial HTTP ${HTTP_CODE}: $(head -c 240 "$WORK_DIR/spatial.json" 2>/dev/null)"
+  fi
+  http_get /state "$WORK_DIR/state-spatial.json"
+  if [ "$HTTP_CODE" = "200" ]; then
+    check_validator stateSpatialMatch statespatial "$WORK_DIR/state-spatial.json" "$WORK_DIR/spatial.json"
+  else
+    record FAIL stateSpatialMatch "GET /state HTTP ${HTTP_CODE} (needed to verify state.spatial)"
   fi
   http_get /settings "$WORK_DIR/settings.json"
   if [ "$HTTP_CODE" = "200" ]; then

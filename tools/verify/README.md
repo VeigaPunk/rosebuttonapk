@@ -45,18 +45,18 @@ Checks (in order):
 | id | what it runs | missing slice |
 |---|---|---|
 | `dualsenseBridgeTests` | `node --test --test-reporter=tap tools/dualsense-bridge/test/*.test.mjs`; requires TAP summary with tests > 0, pass > 0, fail = 0, cancelled = 0 | `SKIP` if `tools/dualsense-bridge` absent; `FAIL` if present without tests |
-| `selfImproveTests` | `node --test --test-reporter=tap tools/selfimprove/test/*.test.mjs`; same TAP requirements | `SKIP` if `tools/selfimprove/test` or its `*.test.mjs` files are absent |
-| `selfImproveSelftest` | `node tools/selfimprove/run.mjs --selftest` (timeout 180 s, `TMPDIR` under scratch); exit 0 required | `SKIP` if `tools/selfimprove/run.mjs` absent |
+| `selfImproveTests` | `node --test --test-reporter=tap tools/selfimprove/test/*.test.mjs`; same TAP requirements | `SKIP` if `tools/selfimprove` is absent; `FAIL` if the slice exists without `test/*.test.mjs` |
+| `selfImproveSelftest` | `node tools/selfimprove/run.mjs --selftest --out <scratch>/selfimprove-out` (cwd scratch, timeout 180 s); requires exit 0, parseable JSON summary with `ok:true`, `schema` starting `rosebutton.selfimprove.`, >= 10 all-pass checks including adversarial ids matching golden/tamper/throw/timeout/nonfinite/metric/adversarial | `SKIP` if `tools/selfimprove/run.mjs` absent |
 | `profileCheck` | `node tools/profile-check.mjs profiles/android.toml --json` (must exit 0 and emit JSON with `ok !== false`) | `SKIP` if checker absent |
 | `syncAssetsCheck` | `node tools/sync-assets.mjs --check` | `SKIP` if script absent |
 | `gradleBuild` | `ANDROID_HOME=/home/vgpnk/Android/Sdk TMPDIR=/fast/scratch/rosebuttonapk/tmp/verify/gradle ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain` (timeout 900 s) | `FAIL` if `gradlew` missing |
-| `androidUnitTests` | parses `app/build/test-results/testDebugUnitTest/TEST-*.xml`; requires executed tests (`tests - skipped`) > 0 and 0 failures/errors | `FAIL` if gradle failed or no results |
+| `androidUnitTests` | parses `app/build/test-results/testDebugUnitTest/TEST-*.xml`; requires executed tests (`tests - skipped`) > 0 and 0 failures/errors; if round-2 production files exist, also requires `SpatialTest` (`Spatial.kt`), `OpenDesign*Test` (`OpenDesignModels.kt`) and `Settings*Test` (`Settings.kt`) suites | `FAIL` if gradle failed, no results, or required suites missing |
 | `apkExists` | `app/build/outputs/apk/debug/app-debug.apk` exists and non-empty | `FAIL` |
 | `apkBadging` | `aapt2 dump badging` requires package `dev.rosebutton.apk`, `minSdkVersion:'29'`, `targetSdkVersion:'36'` | `FAIL` |
 | `apkLaunchableActivity` | badging launchable-activity is `dev.rosebutton.apk.MainActivity` | `FAIL` |
 | `fixturesFormat` | `fixtures/` has >= 40 `.hex` files: 50-line 64-byte USB `0x01` report fixtures + one 41-byte feature `0x05` `calibration.hex` | `FAIL` |
 | `fixtureParityCli` | host bridge CLI `parse-input @fixtures/<name> --calibration @fixtures/calibration.hex --json` (requires `ok:true`, `count:50`, input + full physics) for `rest`, `touch-two`, `cross-pressed`, `left-stick-up`, `r2-half`, `nose-up-60`, `pitch-roll-30-45`; plus single-hex `parse-input <rest line1> --calibration @fixtures/calibration.hex --json` (`ok:true`, `count:1`) | `SKIP` if bridge CLI absent |
-| `spatialFixturesParity` | when `fixtures/spatial/expected.json` exists: runs bridge CLI `spatial --input @fixtures/<name>.hex --calibration @fixtures/calibration.hex --json` for all 39 report fixtures and compares `text` exactly + snapshot fields with tolerance 1e-9 (extra top-level `extensions` allowed; unexpected fields rejected); also asserts 39 fixtures/golden entries match 1:1 | `SKIP` if `fixtures/spatial/expected.json` absent; `FAIL` if golden exists but CLI missing |
+| `spatialFixturesParity` | when `fixtures/spatial/expected.json` exists: runs bridge CLI `spatial --input @fixtures/<name>.hex --calibration @fixtures/calibration.hex --json` for all 39 report fixtures and compares `text` exactly + snapshot fields with tolerance 1e-9 (extra top-level `extensions` allowed; unexpected fields rejected); also asserts 39 fixtures/golden entries match 1:1 | `SKIP` if `fixtures/spatial/expected.json` absent on base; `FAIL` if `tools/dualsense-bridge/src/spatial.mjs` exists without golden, or golden exists but CLI missing |
 | `commandGrammarCli` | bridge CLI `command "rumble 200 120 100" --json` (48 B USB / 78 B BT frames, flags, interpretation, args/duration) and `command "rumble 999 0 100" --json` (exit 1, JSON `{ok:false, code:"E_RANGE", message}`) | `SKIP` if bridge CLI absent |
 | `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls); requires exit 0 and evidence `ok:true` with `counts.fail === 0` | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
 | `releaseApkExists` | `dist/rosebuttonapk-0.2.0-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
@@ -102,11 +102,14 @@ Offline checks:
 - `syntheticGeneratedContract`: decodes an in-memory 1024×1024 synthetic red PNG,
   checks center exact and the semantic tolerance helper (generated red center delta
   6 <= 32 passes; `#00ff00` delta 255 fails);
-- `mockAmr`: loads `fixtures/image/catalog-flare.json` (single `gpt-image-2.6-flare`
-  entry with 15 aspect/resolution pairs, quality/output_format enums, pricing low
-  `$0.008704`), validates dry-run request/body contract and illegal pair / size-vs-
-  output / unpublished option rejection, serves the catalog via a loopback mock server
-  and asserts GET only, POST count 0, sentinel token never echoed;
+- `mockAmr`: loads `fixtures/image/catalog-flare.json` (pinned bytes/sha256; single
+  `gpt-image-2.6-flare` entry with 15 aspect/resolution pairs, quality/output_format
+  enums, pricing low `$0.008704`), validates the dry-run request/body contract and
+  illegal pair / size-vs-output / unpublished option rejection with a local validator,
+  serves the catalog via a loopback mock server and asserts GET only, POST count 0,
+  sentinel token never echoed. This is a fixture/contract check of the mock wire; the
+  production Kotlin `OpenDesign*`/`Settings*` wire and transport code is exercised by
+  the required `OpenDesign*Test`/`Settings*Test` JUnit suites in `androidUnitTests`;
 - `secretScan`: evidence must not contain the sentinel token, `Bearer ...`, or
   `sk-...` keys.
 
@@ -160,19 +163,23 @@ Environment overrides: `ANDYPIP_STATE`, `ANDYPIP_INSTANCE`, `ANDYPIP_PORT`,
 `VERIFY_RELAY_PORT`, `REQUIRE_RELEASE=1`, `RBAPK_LIVE_DUAL=1`.
 
 Isolation defaults: emulator `5730/5731`, private adb server `15730`, host forward
-`5190`, reserved relay port `5189`, state
+`5190` -> guest `5190`, reserved relay port `5189` (validated for distinctness and
+forbidden-set membership, not bound by this script), state
 `/fast/scratch/rosebuttonapk/tmp/verify-andypip-state`, instance
 `rosebuttonapk-verify`. Forbidden ports (live demo `5590/5037`, parent instance
 `5582/5583/15042`, AVD `5554/5555`, plus `5037`) are rejected before boot; emulator
-port must be even; all ports must be distinct and free (fail-closed `ss` preflight;
-relay port is also probed when live dual is enabled). The script never touches the
-shared adb server on `5037` or stops any instance other than its own.
+port must be even; all host ports must be distinct and free (fail-closed `ss`
+preflight). The script never touches the shared adb server on `5037` or stops any
+instance other than its own.
 
 Default APK selection: `--apk`/`APK_PATH` if given, else
 `app/build/outputs/apk/release/app-release.apk` when present, else
 `app/build/outputs/apk/debug/app-debug.apk` (`--debug` forces the debug path).
-`--label <name>` suffixes evidence filenames so release and debug runs do not
-overwrite each other.
+`--label <name>` suffixes evidence filenames; when `--label` is omitted a release APK
+defaults to the `-release` suffix so it never overwrites an unsuffixed debug/round-1
+evidence set. Before installing, any prior `dev.rosebutton.apk` in the isolated
+instance is uninstalled (signature-change safety) and the install is verified via
+`dumpsys package`; uninstall failures are reported as `FAIL`.
 
 The script clears stale evidence outputs at startup (own files only), writes a failure
 placeholder until the run completes, then:
@@ -215,7 +222,8 @@ placeholder until the run completes, then:
    - `httpSpatial`: `GET /spatial` -> `{ok:true,text,spatial}` with 200 ms window,
      `flat face up` pose after the rest window, stick/nav/dpad/touch fields, and text
      line `space <Hz>, <N> reports | pose pitch ... roll ... deg | tilt ... | nav ...`
-     matching the snapshot pose;
+     matching the snapshot pose; `stateSpatialMatch` GETs `/state` and requires its
+     `spatial` field to match `/spatial.spatial` within 1e-9 (`extensions` optional);
    - `httpSettings`: `GET /settings` -> `rosebutton.settings.v1` sanitized fields
      (`openDesign.model = gpt-image-2.6-flare`, `hostRelay`, `localModel`,
      `probeTimeoutMs` in 500..5000, booleans `hasApiKey`/`hasToken`, no raw secret
@@ -235,7 +243,10 @@ placeholder until the run completes, then:
 10. captures `uiautomator dump` to `emulator-ui.xml` (up to 5 attempts) and validates
     the hierarchy, package `dev.rosebutton.apk`, and tab labels: 3 tabs
     (`rosebutton`, `rosebuttonxxt` or short `xxt`, `bridge`) on base; 4 tabs adding
-    `studio` on round-2 (labels may shorten `xxt`, not drop a tab);
+    `studio` on round-2 (labels may shorten `xxt`, not drop a tab). Surface
+    classification is reconciled with the UI: a 4-tab/studio UI with all round-2
+    probes 404 fails as inconsistent, and a 3-tab UI with any non-404 probe fails the
+    round-2 studio requirement;
 11. on round-2: taps each tab from its UI bounds (`uiTab_rosebutton`, `uiTab_xxt`,
     `uiTab_bridge`, `uiTab_studio`), captures `emulator-tab-<tab>.png`, validates each
     screenshot, then checks `studioPage` (studio UI dump `emulator-ui-studio.xml` and
@@ -317,8 +328,10 @@ Evidence JSON schema is versioned by that script.
   `node:child_process`, `node:crypto` and global `fetch` are built in.
 - The scripts never edit source files. Gradle writes its normal `app/build` and
   `.gradle` outputs; everything else is written only to the evidence/scratch paths
-  above. `verify-live-dualsense.mjs` also supports `--replay-hex <file>` for
-  hardware-free testing of the relay/reference comparison against a fixture file.
+  above.
+- `verify-live-dualsense.mjs` also supports `--replay-hex <file>` for
+  hardware-free testing of the relay/reference comparison against a fixture file; it
+  also validates `/state.spatial` against `/spatial.spatial` within 1e-9.
 - `fixtures/image/**` is verification-only (not packaged into the APK), copied with
   provenance from read-only sibling fixtures; `catalog-flare.json` is a single-model
   extract of the public OpenDesign catalog fixture with no credentials.

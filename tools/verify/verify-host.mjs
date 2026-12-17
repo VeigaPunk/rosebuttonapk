@@ -326,9 +326,13 @@ function checkSyncAssets() {
 }
 
 function checkSelfImproveTests() {
-  const testDir = path.join(root, 'tools/selfimprove/test');
+  const sliceDir = path.join(root, 'tools/selfimprove');
+  if (!existsSync(sliceDir)) {
+    return record('selfImproveTests', 'SKIP', 'tools/selfimprove not present');
+  }
+  const testDir = path.join(sliceDir, 'test');
   if (!existsSync(testDir)) {
-    return record('selfImproveTests', 'SKIP', 'tools/selfimprove/test not present');
+    return record('selfImproveTests', 'FAIL', 'tools/selfimprove exists but test/ directory is missing');
   }
   const testFiles = readdirSync(testDir)
     .filter((name) => name.endsWith('.test.mjs'))
@@ -434,15 +438,40 @@ function checkSelfImproveSelftest() {
       json: summaryJson,
     });
   }
-  const checks = Array.isArray(summaryJson.checks) ? summaryJson.checks : null;
-  if (!checks || checks.length === 0 || checks.some((c) => !c || c.ok !== true)) {
-    return record('selfImproveSelftest', 'FAIL', `selftest summary missing all-pass checks array (checks=${checks ? checks.length : 'null'})`, {
+  const schema = typeof summaryJson.schema === 'string' ? summaryJson.schema : '';
+  if (!schema.startsWith('rosebutton.selfimprove.')) {
+    return record('selfImproveSelftest', 'FAIL', `selftest summary schema=${JSON.stringify(summaryJson.schema)} (expected rosebutton.selfimprove.*)`, {
       command,
       exit_code: res.code,
       json: summaryJson,
     });
   }
-  return record('selfImproveSelftest', 'PASS', `adversarial selftest exit 0: ${checks.length}/${checks.length} checks ok (${res.duration_ms} ms)`, {
+  const checks = Array.isArray(summaryJson.checks) ? summaryJson.checks : null;
+  if (!checks || checks.length < 10 || checks.some((c) => !c || c.ok !== true)) {
+    return record('selfImproveSelftest', 'FAIL', `selftest summary needs >=10 all-pass checks (checks=${checks ? checks.length : 'null'})`, {
+      command,
+      exit_code: res.code,
+      json: summaryJson,
+    });
+  }
+  const ids = checks.map((c) => String(c.id ?? ''));
+  const requiredPatterns = [
+    ['wrong_guard_golden', /golden/i],
+    ['tamper', /tamper/i],
+    ['throwing_candidate', /throw/i],
+    ['timeout', /timeout/i],
+    ['nonfinite_metrics', /nonfinite|finite|negative_zero|metric/i],
+    ['adversarial_engine', /adversarial/i],
+  ];
+  const missingAdversarial = requiredPatterns.filter(([, re]) => !ids.some((id) => re.test(id))).map(([name]) => name);
+  if (missingAdversarial.length > 0) {
+    return record('selfImproveSelftest', 'FAIL', `selftest missing required adversarial checks: ${missingAdversarial.join(', ')}`, {
+      command,
+      exit_code: res.code,
+      json: summaryJson,
+    });
+  }
+  return record('selfImproveSelftest', 'PASS', `adversarial selftest exit 0: ${checks.length}/${checks.length} checks ok incl. required adversarial set (${res.duration_ms} ms)`, {
     command,
     exit_code: res.code,
     duration_ms: res.duration_ms,
@@ -542,6 +571,16 @@ function checkAndroidUnitTestResults(gradleEntry) {
   }
   if (failures > 0 || errors > 0) {
     return record('androidUnitTests', 'FAIL', detail, { suites, tests, failures, errors, skipped });
+  }
+  // Round-2 production bridge files must be covered by named JUnit suites when present.
+  const bridgeDir = path.join(root, 'app/src/main/java/dev/rosebutton/apk/bridge');
+  const suiteBlob = suites.join(' ');
+  const missingSuites = [];
+  if (existsSync(path.join(bridgeDir, 'Spatial.kt')) && !/SpatialTest\b/.test(suiteBlob)) missingSuites.push('SpatialTest');
+  if (existsSync(path.join(bridgeDir, 'OpenDesignModels.kt')) && !/OpenDesign\w*Test\b/.test(suiteBlob)) missingSuites.push('OpenDesign*Test');
+  if (existsSync(path.join(bridgeDir, 'Settings.kt')) && !/Settings\w*Test\b/.test(suiteBlob)) missingSuites.push('Settings*Test');
+  if (missingSuites.length > 0) {
+    return record('androidUnitTests', 'FAIL', `missing required round-2 test suites: ${missingSuites.join(', ')} (${detail})`, { suites, tests, failures, errors, skipped, missing_suites: missingSuites });
   }
   return record('androidUnitTests', 'PASS', detail, { suites, tests, failures, errors, skipped });
 }
@@ -840,6 +879,9 @@ function checkFixtureParityCli() {
 function checkSpatialFixturesParity() {
   const expectedPath = path.join(root, 'fixtures/spatial/expected.json');
   if (!existsSync(expectedPath)) {
+    if (existsSync(path.join(root, 'tools/dualsense-bridge/src/spatial.mjs'))) {
+      return record('spatialFixturesParity', 'FAIL', 'spatial implementation present but fixtures/spatial/expected.json is missing');
+    }
     return record('spatialFixturesParity', 'SKIP', 'fixtures/spatial/expected.json not present');
   }
   const cliAbs = path.join(root, BRIDGE_CLI_REL);
@@ -998,8 +1040,16 @@ function checkImageVerify() {
     });
   }
   const counts = parsed.counts ?? {};
-  if ((counts.fail ?? 0) !== 0) {
-    return record('imageVerify', 'FAIL', `verify-image evidence reports fail=${counts.fail}`, {
+  if (parsed.mode !== 'offline') {
+    return record('imageVerify', 'FAIL', `verify-image evidence mode=${parsed.mode} (expected offline default gate)`, {
+      command,
+      exit_code: res.code,
+      evidence: imageEvidence,
+      counts,
+    });
+  }
+  if ((counts.fail ?? 0) !== 0 || (counts.skip ?? 0) !== 0 || (counts.pass ?? 0) < 8) {
+    return record('imageVerify', 'FAIL', `verify-image evidence counts unexpected: pass=${counts.pass} fail=${counts.fail} skip=${counts.skip} (need >=8 pass, 0 fail, 0 skip)`, {
       command,
       exit_code: res.code,
       evidence: imageEvidence,
@@ -1151,7 +1201,7 @@ function checkReleaseApk() {
       const targetSdk = /targetSdkVersion:'(\d+)'/.exec(text)?.[1] ?? null;
       const launchable = /launchable-activity: name='([^']+)'/.exec(text)?.[1] ?? null;
       const debuggable = /^application-debuggable\s*$/m.test(text);
-      const permissions = [...text.matchAll(/uses-permission: name='([^']+)'/g)].map((m) => m[1]).sort();
+      const permissions = [...text.matchAll(/uses-permission(?:-sdk-\d+)?: name='([^']+)'/g)].map((m) => m[1]).sort();
       const problems = [];
       if (pkg !== 'dev.rosebutton.apk') problems.push(`package=${pkg}`);
       if (minSdk !== '29') problems.push(`minSdk=${minSdk}`);
