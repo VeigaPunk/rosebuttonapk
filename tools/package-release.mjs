@@ -29,6 +29,7 @@ const EXPECTED_PACKAGE = 'dev.rosebutton.apk';
 const EXPECTED_VERSION_CODE = 2;
 const EXPECTED_VERSION_NAME = '0.2.0';
 const EXPECTED_MIN_SDK = 29;
+const EXPECTED_TARGET_SDK = 36;
 const DEFAULT_ANDROID_HOME = '/home/vgpnk/Android/Sdk';
 const DEFAULT_KEY_DIR = path.join(os.homedir(), '.config', 'rosebuttonapk');
 const DEFAULT_KEY_ALIAS = 'rosebutton';
@@ -84,6 +85,23 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+function escapePropertiesValue(value) {
+  let out = '';
+  for (const ch of String(value)) {
+    const code = ch.codePointAt(0);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === ' ' || ch === ':' || ch === '=' || ch === '#') out += `\\${ch}`;
+    else if (code < 0x20 || code > 0x7e) {
+      for (let i = 0; i < ch.length; i++) {
+        out += `\\u${ch.charCodeAt(i).toString(16).padStart(4, '0')}`;
+      }
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 function pathLexists(target) {
   try {
     lstatSync(target);
@@ -106,7 +124,8 @@ function assertOutsideRepo(target, label) {
   const realExisting = realpathSync(existing);
   const realTarget = path.resolve(realExisting, path.relative(existing, resolvedTarget));
   const rel = path.relative(realRoot, realTarget);
-  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+  const outside = rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  if (!outside) {
     throw new CliError(`${label} must be outside the repository: ${target}`);
   }
 }
@@ -173,6 +192,7 @@ function initKey(opts) {
   const password = randomBytes(32).toString('hex');
   const tmpSuffix = `${process.pid}-${randomBytes(4).toString('hex')}`;
   const tmpKeystore = path.join(keyDir, `.release.jks.tmp-${tmpSuffix}`);
+  const tmpProperties = path.join(keyDir, `.keystore.properties.tmp-${tmpSuffix}`);
   const javaHome = process.env.JAVA_HOME?.trim();
   const javaKeytool = javaHome ? path.join(javaHome, 'bin', 'keytool') : null;
   const keytool = javaKeytool && existsSync(javaKeytool) ? javaKeytool : 'keytool';
@@ -193,7 +213,6 @@ function initKey(opts) {
 
   let keystorePlaced = false;
   let propertiesPlaced = false;
-  let propertiesCreated = false;
   try {
     // umask 077 keeps the keystore 0600 from creation; the password is passed only via env.
     const result = spawnSync(
@@ -222,24 +241,28 @@ function initKey(opts) {
 
     const properties = [
       '# rosebuttonapk release signing - secret, never commit or share',
-      `storeFile=${keystorePath}`,
+      `storeFile=${escapePropertiesValue(keystorePath)}`,
       `storePassword=${password}`,
       `keyAlias=${opts.alias}`,
       `keyPassword=${password}`,
       '',
     ].join('\n');
-    writeFileSync(propertiesPath, properties, { mode: 0o600, flag: 'wx' });
-    propertiesCreated = true;
-    chmodSync(propertiesPath, 0o600);
+    writeFileSync(tmpProperties, properties, { mode: 0o600, flag: 'wx' });
+    chmodSync(tmpProperties, 0o600);
+    // linkSync fails with EEXIST instead of overwriting a concurrent file and
+    // never exposes a partially written properties file.
+    linkSync(tmpProperties, propertiesPath);
     propertiesPlaced = true;
+    rmSync(tmpProperties, { force: true });
 
     assertMode(keyDir, 0o700);
     assertMode(keystorePath, 0o600);
     assertMode(propertiesPath, 0o600);
   } catch (error) {
     rmSync(tmpKeystore, { force: true });
+    rmSync(tmpProperties, { force: true });
     if (keystorePlaced) rmSync(keystorePath, { force: true });
-    if (propertiesCreated) rmSync(propertiesPath, { force: true });
+    if (propertiesPlaced) rmSync(propertiesPath, { force: true });
     if (error instanceof CliError) throw error;
     throw new CliError(`failed to initialize signing material: ${redact(error?.message ?? String(error), [password])}`);
   }
@@ -269,7 +292,8 @@ function resolveKeystoreProperties(opts) {
   }
   const envValue = process.env.ROSEBUTTON_KEYSTORE_PROPERTIES?.trim();
   if (envValue) {
-    const file = path.resolve(envValue);
+    // Match Gradle's rootProject.file(...) resolution for relative env paths.
+    const file = path.isAbsolute(envValue) ? path.resolve(envValue) : path.resolve(ROOT, envValue);
     if (!existsSync(file) || !statSync(file).isFile()) {
       throw new CliError(`ROSEBUTTON_KEYSTORE_PROPERTIES points to a missing file: ${envValue}`);
     }
@@ -478,7 +502,9 @@ function verifyBadging(tools, apkPath) {
   if (minSdk !== String(EXPECTED_MIN_SDK)) {
     throw new CliError(`badging minSdk mismatch: expected ${EXPECTED_MIN_SDK}, got ${minSdk ?? 'none'}`);
   }
-  if (!targetSdk) throw new CliError('badging is missing targetSdkVersion');
+  if (targetSdk !== String(EXPECTED_TARGET_SDK)) {
+    throw new CliError(`badging targetSdk mismatch: expected ${EXPECTED_TARGET_SDK}, got ${targetSdk ?? 'none'}`);
+  }
   if (debuggable) throw new CliError('release APK is debuggable (application-debuggable present in badging)');
   if (!launchableActivity) throw new CliError('badging is missing launchable-activity');
 

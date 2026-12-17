@@ -114,7 +114,8 @@ The script:
 `--keystore-properties <file>` overrides the environment lookup, `--out-dir <dir>` changes the
 output directory (default `<repo>/dist`), and `--help` lists all options. Relative paths passed to
 `--keystore-properties`, `--out-dir` and `--key-dir` resolve against the current working
-directory.
+directory. A relative `ROSEBUTTON_KEYSTORE_PROPERTIES` resolves against the repository root,
+matching Gradle's `rootProject.file(...)` behavior when Gradle is invoked directly.
 
 ### Outputs
 
