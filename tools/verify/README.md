@@ -240,7 +240,9 @@ placeholder until the run completes, then:
     `uiTab_bridge`, `uiTab_studio`), captures `emulator-tab-<tab>.png`, validates each
     screenshot, then checks `studioPage` (studio UI dump `emulator-ui-studio.xml` and
     `emulator-studio.png` must differ from the bridge/rosebutton screenshots, proving
-    the studio page actually switched and rendered);
+    the studio page actually switched and rendered) and `studioScroll` (swipes inside
+    the studio WebView and requires `emulator-studio-scroll.png` to differ from the
+    pre-scroll studio screenshot, proving the scrollable studio page responds);
 12. checks the app process, reads `logcat -b crash -d` and app logcat (`--pid=<pid>`,
     falling back to full `logcat -d`), fails if either buffer is unreadable, and fails
     on `FATAL EXCEPTION`, `ANR`, or crash-buffer entries for `dev.rosebutton.apk`;
@@ -268,9 +270,9 @@ Outputs under `/fast/scratch/rosebuttonapk/evidence/` (suffixed with `-<label>` 
 - `emulator-bridge.png` (guest screenshot)
 - `emulator-ui.xml` (uiautomator hierarchy)
 - `emulator-logcat.txt` (crash buffer + app logcat)
-- round-2 extras when present: `emulator-studio.png`, `emulator-ui-studio.xml`,
-  `emulator-tab-{rosebutton,xxt,bridge,studio}.png`, optional
-  `emulator-live-dualsense.json`
+- round-2 extras when present: `emulator-studio.png`, `emulator-studio-scroll.png`,
+  `emulator-ui-studio.xml`, `emulator-tab-{rosebutton,xxt,bridge,studio}.png`,
+  optional `emulator-live-dualsense.json`
 
 `--evidence-dir` redirects all outputs; evidence JSON/log or a minimal failure JSON is
 written by the trap on any early exit, and temporary files under

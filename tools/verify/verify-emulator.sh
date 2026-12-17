@@ -19,6 +19,7 @@ SHOT_FILE=""
 UI_FILE=""
 LOGCAT_FILE=""
 STUDIO_SHOT_FILE=""
+STUDIO_SCROLL_FILE=""
 STUDIO_UI_FILE=""
 LIVE_EVIDENCE_FILE=""
 LABEL=""
@@ -145,6 +146,7 @@ SHOT_FILE="$EVIDENCE_DIR/emulator-bridge${SUFFIX}.png"
 UI_FILE="$EVIDENCE_DIR/emulator-ui${SUFFIX}.xml"
 LOGCAT_FILE="$EVIDENCE_DIR/emulator-logcat${SUFFIX}.txt"
 STUDIO_SHOT_FILE="$EVIDENCE_DIR/emulator-studio${SUFFIX}.png"
+STUDIO_SCROLL_FILE="$EVIDENCE_DIR/emulator-studio-scroll${SUFFIX}.png"
 STUDIO_UI_FILE="$EVIDENCE_DIR/emulator-ui-studio${SUFFIX}.xml"
 LIVE_EVIDENCE_FILE="$EVIDENCE_DIR/emulator-live-dualsense${SUFFIX}.json"
 
@@ -180,7 +182,7 @@ for cand in "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node
 done
 
 mkdir -p "$EVIDENCE_DIR" "$SCRATCH_DIR" "$STATE_DIR" 2>/dev/null || true
-rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" 2>/dev/null || true
+rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_SCROLL_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" 2>/dev/null || true
 rm -f "$EVIDENCE_DIR"/emulator-tab-*"${SUFFIX}".png 2>/dev/null || true
 : > "$LOG_FILE" 2>/dev/null || true
 exec > >(tee "$LOG_FILE") 2>&1
@@ -942,6 +944,7 @@ META_KV+=(
   "artifacts.log=$LOG_FILE"
   "artifacts.evidence_json=$JSON_FILE"
   "artifacts.studio_screenshot=$STUDIO_SHOT_FILE"
+  "artifacts.studio_scroll_screenshot=$STUDIO_SCROLL_FILE"
   "artifacts.studio_ui_dump=$STUDIO_UI_FILE"
   "artifacts.live_dualsense=$LIVE_EVIDENCE_FILE"
 )
@@ -1612,9 +1615,11 @@ STUDIO_TAB_SHA=""
 if [ "$ROUND2_MODE" != "round2" ]; then
   record SKIP uiTabs "base APK: 3-tab layout (round-2 studio tab absent)"
   record SKIP studioPage "base APK: studio tab absent"
+  record SKIP studioScroll "base APK: studio tab absent"
 elif [ "$UI_OK" -ne 1 ]; then
   record FAIL uiTabs "ui dump unavailable; cannot locate tabs"
   record FAIL studioPage "ui dump unavailable; cannot tap studio tab"
+  record FAIL studioScroll "ui dump unavailable; cannot swipe studio page"
 else
   TAB_FAIL=0
   for tab in rosebutton xxt bridge studio; do
@@ -1662,6 +1667,29 @@ else
         fi
       else
         record FAIL studioPage "${STUDIO_UI_OUT:-studio ui dump failed} (stderr: $(tail -n 1 "$WORK_DIR/studio-ui.err" 2>/dev/null))"
+      fi
+      # Page interaction: swipe inside the studio WebView and require the screenshot to change
+      # (proves the scrollable studio page responds, not just a static/blank frame).
+      WM_SIZE="$(rom_timeout 20 shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/ {print $2; exit}' || true)"
+      SW=540; SH=960
+      case "$WM_SIZE" in
+        [0-9]*x[0-9]*) SW="${WM_SIZE%x*}"; SH="${WM_SIZE#*x}" ;;
+      esac
+      SX=$((SW / 2)); SY1=$((SH * 8 / 10)); SY2=$((SH * 35 / 100))
+      rom_timeout 20 shell input swipe "$SX" "$SY1" "$SX" "$SY2" 300 >/dev/null 2>&1 || true
+      sleep 1
+      timeout 30 env \
+        ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
+        "$ROM_BIN" adb exec-out screencap -p > "$STUDIO_SCROLL_FILE" 2>>"$WORK_DIR/tabshot.err" || true
+      if [ -s "$STUDIO_SCROLL_FILE" ] && PNG_SCROLL="$(validator png "$STUDIO_SCROLL_FILE")"; then
+        scroll_sha="$(sha256sum "$STUDIO_SCROLL_FILE" 2>/dev/null | awk '{print $1}')"
+        if [ "$scroll_sha" != "$STUDIO_TAB_SHA" ]; then
+          record PASS studioScroll "swipe (${SX},${SY1}->${SY2}) changed studio screenshot sha256=${scroll_sha}; ${PNG_SCROLL}"
+        else
+          record FAIL studioScroll "studio screenshot unchanged after scroll swipe (sha256=${scroll_sha}); page did not scroll"
+        fi
+      else
+        record FAIL studioScroll "studio scroll screenshot invalid"
       fi
     fi
   done

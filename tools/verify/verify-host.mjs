@@ -6,7 +6,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -391,18 +391,23 @@ function checkSelfImproveSelftest() {
   } catch (error) {
     return record('selfImproveSelftest', 'FAIL', `cannot create scratch dir ${SELFIMPROVE_TMPDIR}: ${error.message}`);
   }
-  const args = [runner, '--selftest'];
+  const outDir = path.join(SELFIMPROVE_TMPDIR, 'selfimprove-out');
+  try {
+    rmSync(outDir, { recursive: true, force: true });
+  } catch {
+    // best-effort cleanup of our own scratch output dir
+  }
+  const args = [runner, '--selftest', '--out', outDir];
   const res = runCommand(process.execPath, args, {
     cwd: SELFIMPROVE_TMPDIR,
     env: { TMPDIR: SELFIMPROVE_TMPDIR },
     timeoutMs: 180_000,
   });
-  const command = `${formatCommand('node', ['tools/selfimprove/run.mjs', '--selftest'])} (cwd ${SELFIMPROVE_TMPDIR})`;
-  const parsed = parseJsonLoose(res.stdout);
-  const summaryCandidates = [path.join(SELFIMPROVE_TMPDIR, 'selfimprove-out/summary.json'), path.join(root, 'selfimprove-out/summary.json')];
-  let summaryJson = parsed;
-  for (const summaryPath of summaryCandidates) {
-    if (!summaryJson && existsSync(summaryPath)) summaryJson = parseJsonLoose(readFileSync(summaryPath, 'utf8'));
+  const command = `${formatCommand('node', ['tools/selfimprove/run.mjs', '--selftest', '--out', outDir])} (cwd ${SELFIMPROVE_TMPDIR})`;
+  let summaryJson = parseJsonLoose(res.stdout);
+  if (!summaryJson) {
+    const selftestPath = path.join(outDir, 'selftest.json');
+    if (existsSync(selftestPath)) summaryJson = parseJsonLoose(readFileSync(selftestPath, 'utf8'));
   }
   if (res.timedOut || res.code !== 0) {
     return record('selfImproveSelftest', 'FAIL', `selftest failed (exit ${res.code ?? res.error ?? res.signal})`, {
@@ -413,7 +418,31 @@ function checkSelfImproveSelftest() {
       stderr: clip(res.stderr),
     });
   }
-  return record('selfImproveSelftest', 'PASS', `adversarial selftest exit 0 (${res.duration_ms} ms)${summaryJson ? ', summary parsed' : ''}`, {
+  if (!summaryJson || typeof summaryJson !== 'object') {
+    return record('selfImproveSelftest', 'FAIL', 'selftest exited 0 but no parseable JSON summary was emitted', {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  if (summaryJson.ok !== true) {
+    return record('selfImproveSelftest', 'FAIL', `selftest summary ok=${summaryJson.ok}`, {
+      command,
+      exit_code: res.code,
+      json: summaryJson,
+    });
+  }
+  const checks = Array.isArray(summaryJson.checks) ? summaryJson.checks : null;
+  if (!checks || checks.length === 0 || checks.some((c) => !c || c.ok !== true)) {
+    return record('selfImproveSelftest', 'FAIL', `selftest summary missing all-pass checks array (checks=${checks ? checks.length : 'null'})`, {
+      command,
+      exit_code: res.code,
+      json: summaryJson,
+    });
+  }
+  return record('selfImproveSelftest', 'PASS', `adversarial selftest exit 0: ${checks.length}/${checks.length} checks ok (${res.duration_ms} ms)`, {
     command,
     exit_code: res.code,
     duration_ms: res.duration_ms,
