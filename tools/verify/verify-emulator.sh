@@ -22,6 +22,11 @@ STUDIO_SHOT_FILE=""
 STUDIO_SCROLL_FILE=""
 STUDIO_UI_FILE=""
 LIVE_EVIDENCE_FILE=""
+BRIDGE_UI_FILE=""
+STUDIO_ACTIONS_UI_FILE=""
+XXT_UI_FILE=""
+FIXTURE_LOG_FILE=""
+FIXTURE_LOG_EVIDENCE=""
 LABEL=""
 
 STATE_DIR="${ANDYPIP_STATE:-/fast/scratch/rosebuttonapk/tmp/verify-andypip-state}"
@@ -30,6 +35,11 @@ PORT="${ANDYPIP_PORT:-5730}"
 ADB_PORT="${ANDYPIP_ADB_PORT:-15730}"
 HOST_BRIDGE_PORT="${VERIFY_BRIDGE_PORT:-5190}"
 RELAY_PORT="${VERIFY_RELAY_PORT:-5189}"
+FIXTURE_SCRIPT="$SCRIPT_DIR/verify-emulator-fixtures.mjs"
+HOST_FIXTURE_PID=""
+REVERSE_ADDED=0
+REVERSE_PORT=""
+FIXTURE_PORTS=""
 PACKAGE="dev.rosebutton.apk"
 ACTIVITY="dev.rosebutton.apk/.MainActivity"
 APK_PATH="${APK_PATH:-}"
@@ -166,6 +176,10 @@ STUDIO_SHOT_FILE="$EVIDENCE_DIR/emulator-studio${SUFFIX}.png"
 STUDIO_SCROLL_FILE="$EVIDENCE_DIR/emulator-studio-scroll${SUFFIX}.png"
 STUDIO_UI_FILE="$EVIDENCE_DIR/emulator-ui-studio${SUFFIX}.xml"
 LIVE_EVIDENCE_FILE="$EVIDENCE_DIR/emulator-live-dualsense${SUFFIX}.json"
+BRIDGE_UI_FILE="$EVIDENCE_DIR/emulator-ui-bridge${SUFFIX}.xml"
+STUDIO_ACTIONS_UI_FILE="$EVIDENCE_DIR/emulator-ui-studio-actions${SUFFIX}.xml"
+XXT_UI_FILE="$EVIDENCE_DIR/emulator-ui-xxt${SUFFIX}.xml"
+FIXTURE_LOG_EVIDENCE="$EVIDENCE_DIR/emulator-host-fixture${SUFFIX}.jsonl"
 
 for _p in "$PORT" "$ADB_PORT" "$HOST_BRIDGE_PORT" "$RELAY_PORT"; do
   if ! printf '%s' "$_p" | grep -Eq '^[0-9]+$' || [ "$_p" -lt 1024 ] || [ "$_p" -gt 65535 ]; then
@@ -189,7 +203,7 @@ for cand in "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node
 done
 
 mkdir -p "$EVIDENCE_DIR" "$SCRATCH_DIR" "$STATE_DIR" 2>/dev/null || true
-rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_SCROLL_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" 2>/dev/null || true
+rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_SCROLL_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" "$BRIDGE_UI_FILE" "$STUDIO_ACTIONS_UI_FILE" "$XXT_UI_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
 rm -f "$EVIDENCE_DIR"/emulator-tab-*"${SUFFIX}".png 2>/dev/null || true
 : > "$LOG_FILE" 2>/dev/null || true
 exec > >(tee "$LOG_FILE") 2>&1
@@ -268,6 +282,87 @@ function setPath(obj, keys, value) {
     cursor = cursor[keys[i]];
   }
   cursor[keys[keys.length - 1]] = value;
+}
+function decodeXml(value) {
+  return String(value ?? '')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+function parseUiNodes(text) {
+  const nodes = [];
+  for (const m of text.matchAll(/<node\b[^>]*>/g)) {
+    const tag = m[0];
+    const attr = (name) => {
+      const mm = new RegExp(`${name}="([^"]*)"`).exec(tag);
+      return mm ? decodeXml(mm[1]) : '';
+    };
+    const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(tag);
+    if (!b) continue;
+    nodes.push({
+      text: attr('text'),
+      desc: attr('content-desc'),
+      id: attr('resource-id'),
+      cls: attr('class'),
+      hint: attr('hint'),
+      enabled: attr('enabled'),
+      checked: attr('checked'),
+      password: attr('password'),
+      x1: Number(b[1]), y1: Number(b[2]), x2: Number(b[3]), y2: Number(b[4]),
+    });
+  }
+  return nodes;
+}
+function uiContainer(nodes) {
+  const web = nodes.find((n) => n.cls.includes('WebView') && n.x2 > n.x1 && n.y2 > n.y1);
+  if (web) {
+    let top = web.y1;
+    for (const n of nodes) {
+      if (!(n.y2 > n.y1 && n.x2 > n.x1)) continue;
+      const anchor = n.id === 'studio-refresh' || n.id === 'refresh-all';
+      const brand = n.text.startsWith('rosebuttonxxt') && n.y2 <= web.y1 + 200;
+      if ((anchor || brand) && n.y1 <= web.y1 + 260) top = Math.max(top, n.y2 + 10);
+    }
+    const cap = web.y1 + Math.round((web.y2 - web.y1) * 0.45);
+    return { x1: web.x1, y1: Math.min(top, cap), x2: web.x2, y2: web.y2, webY1: web.y1, webY2: web.y2 };
+  }
+  const content = nodes.find((n) => n.id === 'android:id/content' && n.x2 > n.x1 && n.y2 > n.y1);
+  if (content) return { x1: content.x1, y1: content.y1, x2: content.x2, y2: content.y2 };
+  const first = nodes.find((n) => n.x2 > n.x1 && n.y2 > n.y1);
+  if (first) return { x1: first.x1, y1: first.y1, x2: first.x2, y2: first.y2 };
+  return { x1: 0, y1: 0, x2: 100000, y2: 100000 };
+}
+function uiMatches(n, selector) {
+  const idx = selector.indexOf(':');
+  if (idx <= 0) return false;
+  const kind = selector.slice(0, idx);
+  const value = selector.slice(idx + 1);
+  if (kind === 'id') return n.id === value;
+  if (kind === 'text') return n.text.includes(value) || n.desc.includes(value);
+  if (kind === 'texteq') return n.text.trim() === value || n.desc.trim() === value;
+  if (kind === 'desc') return n.desc.includes(value);
+  return false;
+}
+function uiVisible(n, rect, mode) {
+  if (n.x2 <= n.x1 || n.y2 <= n.y1) return false;
+  const ix1 = Math.max(n.x1, rect.x1);
+  const iy1 = Math.max(n.y1, rect.y1);
+  const ix2 = Math.min(n.x2, rect.x2);
+  const iy2 = Math.min(n.y2, rect.y2);
+  const iw = ix2 - ix1;
+  const ih = iy2 - iy1;
+  if (mode === 'soft') return iw > 4 && ih > 0 && ih >= Math.min(16, n.y2 - n.y1);
+  return n.x1 >= rect.x1 - 1 && n.x2 <= rect.x2 + 1 && n.y1 >= rect.y1 - 1 && n.y2 <= rect.y2 + 1 &&
+    (n.y2 - n.y1) >= 8 && (n.x2 - n.x1) >= 8;
+}
+function uiFind(text, selector, mode) {
+  const nodes = parseUiNodes(text);
+  const rect = uiContainer(nodes);
+  return nodes.find((n) => uiMatches(n, selector) && uiVisible(n, rect, mode)) ?? null;
 }
 
 try {
@@ -946,6 +1041,334 @@ try {
     }
     check(scanned > 0, 'no files scanned', f);
     finish(f, `ok scanned=${scanned} files no secrets/signed-url values`);
+  } else if (cmd === 'uiprobe') {
+    const text = readFileSync(args[0], 'utf8');
+    const selector = args[1] ?? '';
+    const mode = args[2] ?? 'strict';
+    const nodes = parseUiNodes(text);
+    const rect = uiContainer(nodes);
+    const matches = nodes.filter((n) => uiMatches(n, selector));
+    if (!matches.length) fail(`no node for ${selector}`);
+    const visible = matches.find((n) => uiVisible(n, rect, mode));
+    if (visible) {
+      const cx = Math.round((visible.x1 + visible.x2) / 2);
+      const cy = Math.round((visible.y1 + visible.y2) / 2);
+      pass(`visible ${cx} ${cy} ${visible.x1} ${visible.y1} ${visible.x2} ${visible.y2}`);
+    }
+    const positive = matches.filter((n) => n.x2 > n.x1 && n.y2 > n.y1);
+    const pool = positive.length ? positive : matches;
+    const n = pool.slice().sort((a, b) => ((b.x2 - b.x1) * (b.y2 - b.y1)) - ((a.x2 - a.x1) * (a.y2 - a.y1)))[0];
+    const webTop = rect.webY1 ?? rect.y1;
+    const webBottom = rect.webY2 ?? rect.y2;
+    let state = 'near';
+    if (n.y2 <= webTop + 4) state = 'above';
+    else if (n.y1 >= webBottom - 4) state = 'below';
+    else if (n.y1 < rect.y1 && n.y2 > webTop + 8) state = 'covered';
+    else if (n.y1 < rect.y1) state = 'above';
+    else if (n.y2 > rect.y2) state = 'below';
+    pass(`${state} 0 0 ${n.x1} ${n.y1} ${n.x2} ${n.y2}`);
+  } else if (cmd === 'uirect') {
+    const text = readFileSync(args[0], 'utf8');
+    const selector = args[1] ?? '';
+    const mode = args[2] ?? 'strict';
+    const node = uiFind(text, selector, mode);
+    if (!node) fail(`no visible node for ${selector} (${mode})`);
+    const cx = Math.round((node.x1 + node.x2) / 2);
+    const cy = Math.round((node.y1 + node.y2) / 2);
+    pass(`${cx} ${cy} ${node.x1} ${node.y1} ${node.x2} ${node.y2}`);
+  } else if (cmd === 'uiattr') {
+    const text = readFileSync(args[0], 'utf8');
+    const id = args[1] ?? '';
+    const attr = args[2] ?? '';
+    const expected = args[3] ?? '';
+    const nodes = parseUiNodes(text);
+    const node = nodes.find((n) => n.id === id);
+    if (!node) fail(`node id=${id} not found`);
+    if (!(attr in node)) fail(`node id=${id} has no attr ${attr}`);
+    if (String(node[attr]) !== expected) fail(`id=${id} ${attr}=${JSON.stringify(node[attr])} (expected ${JSON.stringify(expected)})`);
+    pass(`ok id=${id} ${attr}=${expected}`);
+  } else if (cmd === 'uistarts') {
+    const text = readFileSync(args[0], 'utf8');
+    const id = args[1] ?? '';
+    const prefix = args[2] ?? '';
+    const nodes = parseUiNodes(text);
+    const node = nodes.find((n) => n.id === id);
+    if (!node) fail(`node id=${id} not found`);
+    const value = node.text.trim();
+    if (!value.startsWith(prefix)) fail(`id=${id} text=${JSON.stringify(value)} does not start with ${JSON.stringify(prefix)}`);
+    pass(`ok id=${id} text=${JSON.stringify(value.slice(0, 60))}`);
+  } else if (cmd === 'uihas' || cmd === 'uinot') {
+    const text = decodeXml(readFileSync(args[0], 'utf8')).toLowerCase();
+    const f = [];
+    const needles = args.slice(1);
+    check(needles.length > 0, 'no needles', f);
+    for (const needle of needles) {
+      const lowered = needle.toLowerCase();
+      if (cmd === 'uihas') check(text.includes(lowered), `missing text: ${needle}`, f);
+      else check(!text.includes(lowered), `unexpected text present: ${needle}`, f);
+    }
+    finish(f, cmd === 'uihas' ? `ok present=${needles.length}` : `ok absent=${needles.length}`);
+  } else if (cmd === 'xxtColor') {
+    const raw = readFileSync(args[0], 'utf8');
+    const text = decodeXml(raw);
+    const expectHex = args[1] ?? '';
+    const expectModern = args[2] ?? '';
+    const expectLegacy = args[3] ?? '';
+    const expectHsl = args[4] ?? '';
+    const absentHex = args[5] ?? '';
+    const f = [];
+    for (const needle of [expectHex, expectModern, expectLegacy, expectHsl, 'All 43 color notations']) {
+      check(text.includes(needle), `missing ${needle}`, f);
+    }
+    check(!text.includes(absentHex), `old value ${absentHex} still present`, f);
+    const nodes = parseUiNodes(raw);
+    const input = nodes.find((n) => n.id === 'color-input');
+    check(input && input.text.trim() === expectHex, `color-input=${JSON.stringify(input?.text)} (expected ${expectHex})`, f);
+    finish(f, `ok color ${expectHex} ${expectModern} ${expectLegacy} ${expectHsl}`);
+  } else if (cmd === 'xxtPixel') {
+    const raw = readFileSync(args[0], 'utf8');
+    const text = decodeXml(raw);
+    const x = args[1] ?? '';
+    const y = args[2] ?? '';
+    const rgba = args[3] ?? '';
+    const expectHex = args[4] ?? '';
+    const expectModern = args[5] ?? '';
+    const absentHex = args[6] ?? '';
+    const f = [];
+    const readout = `Sampled device pixel (${x}, ${y}) of 200×200 · rgba(${rgba}, 255)`;
+    for (const needle of [readout, expectHex, expectModern, 'All 43 color notations']) {
+      check(text.includes(needle), `missing ${needle}`, f);
+    }
+    if (absentHex) check(!text.includes(absentHex), `old value ${absentHex} still present`, f);
+    const nodes = parseUiNodes(raw);
+    const xInput = nodes.find((n) => n.id === 'pixel-x');
+    const yInput = nodes.find((n) => n.id === 'pixel-y');
+    check(xInput && xInput.text.trim().startsWith(x), `pixel-x=${JSON.stringify(xInput?.text)} (expected ${x})`, f);
+    check(yInput && yInput.text.trim().startsWith(y), `pixel-y=${JSON.stringify(yInput?.text)} (expected ${y})`, f);
+    finish(f, `ok pixel (${x},${y}) rgba(${rgba},255) ${expectHex}`);
+  } else if (cmd === 'bridgeSpatial') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const lower = text.toLowerCase();
+    const windowMs = args[1] ?? '350';
+    const f = [];
+    check(lower.includes(`window_ms: ${windowMs}`), `missing window_ms: ${windowMs}`, f);
+    check(lower.includes('tilt: flat face up'), 'missing tilt: flat face up', f);
+    check(/reports:\s*\d+/.test(lower), 'missing numeric reports:', f);
+    check(/rate_hz:\s*[0-9.]+/.test(lower), 'missing numeric rate_hz:', f);
+    check(lower.includes('transport:'), 'missing transport badge', f);
+    check(!lower.includes('no usable imu frames yet'), 'spatial reported no usable IMU frames', f);
+    check(!lower.includes('spatial unavailable'), 'spatial reported unavailable', f);
+    finish(f, `ok spatial window_ms=${windowMs} flat face up rate/reports present`);
+  } else if (cmd === 'bridgeCommand') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const lower = text.toLowerCase();
+    const f = [];
+    for (const needle of ['interpretation.kind', 'interpretation.summary', 'wire_hex', 'wire_bt_hex', 'command.duration_ms']) {
+      check(lower.includes(needle), `missing ${needle}`, f);
+    }
+    check(lower.includes('rumble'), 'missing rumble interpretation', f);
+    finish(f, 'ok command panel rendered interpretation + wire hex');
+  } else if (cmd === 'bridgePress') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const lower = text.toLowerCase();
+    const f = [];
+    check(text.includes('android:key:enter'), 'missing action.raw android:key:enter', f);
+    check(text.includes('input keyevent 66'), 'missing android_command input keyevent 66', f);
+    check(lower.includes('action.raw'), 'missing action.raw label', f);
+    check(lower.includes('android_command'), 'missing android_command label', f);
+    check(!lower.includes('unknown control'), 'press reported unknown control', f);
+    finish(f, 'ok press release resolved android:key:enter input keyevent 66');
+  } else if (cmd === 'motors') {
+    const j = readJson(args[0]);
+    const left = Number(args[1]);
+    const right = Number(args[2]);
+    const f = [];
+    check(j && typeof j === 'object', 'state not object', f);
+    check(j?.force?.motors?.left === left && j?.force?.motors?.right === right, `motors=${JSON.stringify(j?.force?.motors)} (expected ${left}/${right})`, f);
+    check(j?.force?.last_command?.ok === true, 'force.last_command.ok != true', f);
+    finish(f, `ok state force.motors left=${left} right=${right}`);
+  } else if (cmd === 'corrState') {
+    const j = readJson(args[0]);
+    const f = [];
+    check(j && typeof j === 'object', 'state not object', f);
+    const corr = j?.correlation;
+    check(corr && typeof corr === 'object' && !Array.isArray(corr), 'state.correlation missing/null', f);
+    if (corr && typeof corr === 'object') {
+      check(corr.schema === 'rosebutton.correlation.v1', `correlation.schema=${corr.schema}`, f);
+      check(corr.source === 'simulate', `correlation.source=${corr.source}`, f);
+      check(corr.rumble && typeof corr.rumble === 'object', 'correlation.rumble missing', f);
+      check(corr.motion && typeof corr.motion === 'object', 'correlation.motion missing', f);
+    }
+    finish(f, `ok /state.correlation schema=rosebutton.correlation.v1 source=${corr?.source}`);
+  } else if (cmd === 'hoststate') {
+    const j = readJson(args[0]);
+    const expected = args[1] ?? '';
+    const f = [];
+    check(j && typeof j === 'object', 'state not object', f);
+    const hs = j?.host_state;
+    check(hs && typeof hs === 'object' && !Array.isArray(hs), 'state.host_state missing/null', f);
+    if (hs && typeof hs === 'object') {
+      check(hs.schema === 'rosebutton.host.fixture.v1', `host_state.schema=${hs.schema}`, f);
+      check(hs.marker === expected, `host_state.marker=${hs.marker} (expected ${expected})`, f);
+      check(typeof hs.role === 'string' && hs.role.length > 0, 'host_state.role missing', f);
+    }
+    finish(f, `ok host_state.marker=${hs?.marker} role=${hs?.role}`);
+  } else if (cmd === 'fixtureSettings') {
+    const j = readJson(args[0]);
+    const relayUrl = args[1] ?? '';
+    const relayHasToken = args[2] ?? '';
+    const odBase = args[3] ?? '';
+    const odHasApiKey = args[4] ?? '';
+    const f = [];
+    check(j && typeof j === 'object', 'settings not object', f);
+    check(j?.ok === true, `ok=${j?.ok}`, f);
+    check(j?.schema === 'rosebutton.settings.v1', `schema=${j?.schema}`, f);
+    check(j?.hostRelay?.url === relayUrl, `hostRelay.url=${j?.hostRelay?.url} (expected ${relayUrl})`, f);
+    check(String(j?.hostRelay?.hasToken) === relayHasToken, `hostRelay.hasToken=${j?.hostRelay?.hasToken} (expected ${relayHasToken})`, f);
+    check(j?.openDesign?.baseUrl === odBase, `openDesign.baseUrl=${j?.openDesign?.baseUrl} (expected ${odBase})`, f);
+    check(String(j?.openDesign?.hasApiKey) === odHasApiKey, `openDesign.hasApiKey=${j?.openDesign?.hasApiKey} (expected ${odHasApiKey})`, f);
+    const raw = JSON.stringify(j);
+    check(!/"(?:apiKey|token|secret|password)"\s*:\s*"[^"]+"/.test(raw), 'raw secret value in settings JSON', f);
+    finish(f, `ok hostRelay.url=${relayUrl} hasToken=${relayHasToken} openDesign.baseUrl=${odBase} hasApiKey=${odHasApiKey}`);
+  } else if (cmd === 'improveHist') {
+    const j = readJson(args[0]);
+    const min = Number(args[1] ?? '1');
+    const f = [];
+    check(j && typeof j === 'object', 'improve response not object', f);
+    check(j?.ok === true, `ok=${j?.ok}`, f);
+    const history = Array.isArray(j?.history) ? j.history : null;
+    check(history !== null, 'history not array', f);
+    if (history) {
+      check(history.length >= min, `history length=${history.length} < ${min}`, f);
+      let kept = 0;
+      for (let i = 0; i < history.length; i += 1) {
+        const e = history[i];
+        check(e && typeof e === 'object', `history[${i}] not object`, f);
+        if (!e || typeof e !== 'object') continue;
+        check(typeof e.target === 'string' && (e.target === 'color' || e.target === 'pixel'), `history[${i}].target=${e.target}`, f);
+        check(typeof e.candidate === 'string' && e.candidate.length > 0, `history[${i}].candidate missing`, f);
+        check(typeof e.guard_pass === 'boolean', `history[${i}].guard_pass not boolean`, f);
+        check(typeof e.kept === 'boolean', `history[${i}].kept not boolean`, f);
+        check(typeof e.timestamp === 'string' && e.timestamp.length > 0, `history[${i}].timestamp missing`, f);
+        if (e.kept === true) kept += 1;
+      }
+      check(kept >= 1, 'no kept history entry', f);
+    }
+    finish(f, `ok history entries=${history?.length} keptEntries kept>=1`);
+  } else if (cmd === 'reqlog') {
+    const logFile = args[0];
+    const specs = args.slice(1).map((raw) => {
+      const spec = { method: '', path: '', pathContains: '', auth: '', status: null, min: 1, role: '' };
+      for (const part of raw.split(';')) {
+        if (!part) continue;
+        const idx = part.indexOf('=');
+        const key = part.slice(0, idx);
+        const value = part.slice(idx + 1);
+        if (key === 'min') spec.min = Number(value);
+        else if (key === 'status') spec.status = Number(value);
+        else if (key in spec) spec[key] = value;
+        else throw new Error(`unknown reqlog spec key: ${key}`);
+      }
+      return spec;
+    });
+    const lines = readFileSync(logFile, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+    const entries = lines.map((line) => JSON.parse(line));
+    const f = [];
+    check(entries.length > 0, 'fixture request log empty', f);
+    for (const e of entries) {
+      check(e && typeof e === 'object', 'request log entry not object', f);
+      if (!e || typeof e !== 'object') continue;
+      check(['none', 'match', 'mismatch'].includes(e.auth), `bad auth classification ${e.auth}`, f);
+      for (const key of Object.keys(e)) {
+        if (!['role', 'method', 'path', 'auth', 'status'].includes(key)) f.push(`unexpected log key ${key}`);
+      }
+    }
+    const details = [];
+    for (const spec of specs) {
+      const matched = entries.filter((e) =>
+        (spec.method ? e.method === spec.method : true) &&
+        (spec.path ? e.path === spec.path : true) &&
+        (spec.pathContains ? e.path.includes(spec.pathContains) : true) &&
+        (spec.auth ? e.auth === spec.auth : true) &&
+        (spec.status !== null ? e.status === spec.status : true) &&
+        (spec.role ? e.role === spec.role : true));
+      check(matched.length >= spec.min, `expected >=${spec.min} match for ${JSON.stringify(spec)}, got ${matched.length}`, f);
+      details.push(`${spec.method || '*'}:${spec.path || spec.pathContains || spec.role}:${spec.auth || 'any'}/${spec.status ?? 'any'}=${matched.length}`);
+    }
+    finish(f, `ok entries=${entries.length} ${details.join(' ')}`);
+  } else if (cmd === 'xxtHandoff') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const f = [];
+    const m = /Source:\s+([A-Za-z0-9._-]+)\s+·\s+200×200 px/.exec(text);
+    check(m !== null, 'missing generated handoff source label', f);
+    if (m) {
+      check(m[1] !== 'sample.png', 'handoff source is sample.png', f);
+      check(m[1].length >= 6, `handoff id too short: ${m[1]}`, f);
+    }
+    check(text.includes('Sampled device pixel (100, 100) of 200×200 · rgba(40, 40, 40, 255)'), 'missing handoff pixel readout', f);
+    check(text.includes('#282828'), 'missing handoff #282828 quick answer', f);
+    check(!text.includes('Source: sample.png'), 'sample.png source still shown', f);
+    finish(f, `ok xxt handoff source=${m?.[1]} rgba(40,40,40,255) #282828`);
+  } else if (cmd === 'imageMetaUi') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const lower = text.toLowerCase();
+    const sha = args[1] ?? '';
+    const f = [];
+    check(sha.length === 64, 'expected full fixture sha256', f);
+    check(text.includes(sha), 'image meta sha256 missing in UI', f);
+    check(lower.includes('opendesignimagemeta() json'), 'openDesignImageMeta JSON details missing', f);
+    check(text.includes('200×200'), 'image meta dimensions 200×200 missing', f);
+    check(lower.includes('sidecar') && lower.includes('present'), 'image meta sidecar present missing', f);
+    check(!lower.includes('image metadata failed'), 'image metadata error shown', f);
+    finish(f, `ok openDesignImageMeta sha256=${sha.slice(0, 12)}… 200×200 sidecar=present`);
+  } else if (cmd === 'inspectorSource') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const id = args[1] ?? '';
+    const f = [];
+    check(text.includes(`Source: ${id} · 200×200 px · PNG`) || text.includes(`Source: ${id} · 200×200 px · IMAGE`), `missing Source: ${id} · 200×200 px`, f);
+    check(text.includes('#e6285a'), 'inspector palette missing #e6285a', f);
+    finish(f, `ok inspector loaded ${id} 200×200 px palette present`);
+  } else if (cmd === 'selfImproveUi') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const lower = text.toLowerCase();
+    const f = [];
+    const m = /Self-improvement finished: kept=(\d+), rejected=(\d+), guardFailures=(\d+)/.exec(text);
+    check(m !== null, 'Self-improvement finished summary not found', f);
+    if (m) {
+      const kept = Number(m[1]);
+      const guardFailures = Number(m[3]);
+      check(kept >= 1, `kept=${kept} (expected >=1)`, f);
+      check(guardFailures === 0, `guardFailures=${guardFailures} (expected 0)`, f);
+    }
+    check(lower.includes('history storage: native'), 'history storage: native missing', f);
+    check(lower.includes('baseline_ms'), 'rounds/history table headers missing', f);
+    check(!lower.includes('self-improvement failed closed'), 'self-improvement failed closed', f);
+    finish(f, `ok self-improve ${m?.[0]} history=native table=present`);
+  } else if (cmd === 'genUi') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const lower = text.toLowerCase();
+    const taskId = args[1] ?? 'task_mock_r4';
+    const f = [];
+    check(text.includes(`Task ${taskId} succeeded with 1 asset(s).`), `missing task succeeded message`, f);
+    check(text.includes('Parse in xxt'), 'Parse in xxt button missing', f);
+    check(text.includes('Share'), 'Share button missing', f);
+    check(text.includes('image.png'), 'generated asset image.png missing', f);
+    check(lower.includes('sidecar') && lower.includes('present'), 'generated asset sidecar present missing', f);
+    finish(f, `ok mock task ${taskId} succeeded asset sidecar present`);
+  } else if (cmd === 'exportUi') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const f = [];
+    check(/saved:\s*content:\/\/media\//.test(text), 'saved MediaStore uri missing', f);
+    check(/sidecar:\s*content:\/\/media\//.test(text), 'saved sidecar MediaStore uri missing', f);
+    check(/export response/i.test(text), 'Export response details missing', f);
+    finish(f, 'ok export saved MediaStore image + sidecar uris');
+  } else if (cmd === 'externalUi') {
+    const text = decodeXml(readFileSync(args[0], 'utf8'));
+    const id = args[1] ?? '';
+    const f = [];
+    const okText = `opened external link via native handler: ${id}`;
+    check(text.includes(okText) || text.includes('E_NO_BROWSER') || text.includes('no browser available'), `external button ${id} produced no allowlist result`, f);
+    finish(f, text.includes(okText) ? `ok external ${id} opened` : `ok external ${id} allowlist resolved (no browser)`);
   } else if (cmd === 'meta') {
     const out = args[0];
     const meta = {};
@@ -1013,6 +1436,10 @@ META_KV+=(
   "artifacts.studio_scroll_screenshot=$STUDIO_SCROLL_FILE"
   "artifacts.studio_ui_dump=$STUDIO_UI_FILE"
   "artifacts.live_dualsense=$LIVE_EVIDENCE_FILE"
+  "artifacts.bridge_ui_dump=$BRIDGE_UI_FILE"
+  "artifacts.studio_actions_ui_dump=$STUDIO_ACTIONS_UI_FILE"
+  "artifacts.xxt_ui_dump=$XXT_UI_FILE"
+  "artifacts.host_fixture_log=$FIXTURE_LOG_EVIDENCE"
 )
 
 rom_timeout() {
@@ -1072,6 +1499,26 @@ http_get_long() {
   HTTP_CODE="${code:-000}"
 }
 
+ensure_adb_forward() {
+  [ "$FORWARD_ADDED" -eq 1 ] || return 1
+  if [ "$(port_check "$HOST_BRIDGE_PORT")" = "busy" ]; then return 0; fi
+  rom_timeout 20 adb forward "tcp:${HOST_BRIDGE_PORT}" "tcp:5190" >/dev/null 2>&1 || true
+  [ "$(port_check "$HOST_BRIDGE_PORT")" = "busy" ]
+}
+
+http_get_retry() { # url_path outfile (3 attempts, 4s connect / 12s max)
+  local url_path="$1" out="$2" attempt code
+  ensure_adb_forward || true
+  for attempt in 1 2 3; do
+    code="$(curl --silent --show-error --connect-timeout 4 --max-time 12 --output "$out" --write-out '%{http_code}' \
+      "http://127.0.0.1:${HOST_BRIDGE_PORT}${url_path}" 2>"$WORK_DIR/curl.err")" || true
+    HTTP_CODE="${code:-000}"
+    [ "$HTTP_CODE" = "200" ] && return 0
+    sleep 1
+  done
+  return 0
+}
+
 validator() {
   "$NODE_BIN" "$HELPER" "$@" 2>&1
 }
@@ -1088,6 +1535,197 @@ check_validator() {
     record FAIL "$id" "${out:-validator failed}"
   fi
   return 0
+}
+
+# --- WebView UI automation helpers (uiautomator dump + input tap/swipe/text) ---
+UI_CX=270
+UI_Y_DOWN_START=768
+UI_Y_DOWN_END=316
+UI_Y_UP_START=316
+UI_Y_UP_END=768
+
+ui_dump_to() { # outfile
+  local out="$1" attempt
+  for attempt in 1 2 3 4; do
+    rm -f "$out" 2>/dev/null || true
+    rom_timeout 25 shell 'rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; test -s /data/local/tmp/ui.xml && cat /data/local/tmp/ui.xml' 2>>"$WORK_DIR/ui.err" \
+      | tr -d '\r' > "$out" || true
+    if [ -s "$out" ] && grep -q '<hierarchy' "$out" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.7
+  done
+  return 1
+}
+
+ui_rect() { # xml selector [strict|soft]
+  local out
+  out="$(validator uirect "$1" "$2" "${3:-strict}")" || return 1
+  printf '%s' "$out" | grep -Eq '^[0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+$' || return 1
+  printf '%s\n' "$out"
+}
+
+ui_page_down() {
+  rom_timeout 20 shell input swipe "$UI_CX" "$UI_Y_DOWN_START" "$UI_CX" "$UI_Y_DOWN_END" 260 >/dev/null 2>&1 || true
+  sleep 0.35
+}
+
+ui_page_up() {
+  rom_timeout 20 shell input swipe "$UI_CX" "$UI_Y_UP_START" "$UI_CX" "$UI_Y_UP_END" 260 >/dev/null 2>&1 || true
+  sleep 0.35
+}
+
+ui_page_up_fine() {
+  rom_timeout 20 shell input swipe "$UI_CX" 360 "$UI_CX" 560 400 >/dev/null 2>&1 || true
+  sleep 0.35
+}
+
+ui_scroll_to() { # selector outfile direction max
+  local sel="$1" out="$2" dir="${3:-down}" max="${4:-18}" attempt probe state
+  for ((attempt = 0; attempt <= max; attempt++)); do
+    state=""
+    if ui_dump_to "$out"; then
+      probe="$(validator uiprobe "$out" "$sel" strict)" || probe=""
+      if printf '%s' "$probe" | grep -q '^visible '; then
+        printf '%s\n' "$probe" | awk '{print $2, $3, $4, $5, $6, $7}'
+        return 0
+      fi
+      state="$(printf '%s' "$probe" | awk '{print $1}')"
+    fi
+    [ "$attempt" -eq "$max" ] && break
+    if [ "$state" = "above" ]; then
+      ui_page_up
+    elif [ "$state" = "below" ]; then
+      ui_page_down
+    elif [ "$state" = "covered" ]; then
+      ui_page_up_fine
+    elif [ "$dir" = "up" ]; then
+      ui_page_up
+    else
+      ui_page_down
+    fi
+  done
+  return 1
+}
+
+ui_scroll_soft() { # selector outfile direction max
+  local sel="$1" out="$2" dir="${3:-down}" max="${4:-6}" attempt probe state
+  for ((attempt = 0; attempt <= max; attempt++)); do
+    state=""
+    if ui_dump_to "$out"; then
+      probe="$(validator uiprobe "$out" "$sel" soft)" || probe=""
+      if printf '%s' "$probe" | grep -q '^visible '; then
+        printf '%s\n' "$probe" | awk '{print $2, $3, $4, $5, $6, $7}'
+        return 0
+      fi
+      state="$(printf '%s' "$probe" | awk '{print $1}')"
+    fi
+    [ "$attempt" -eq "$max" ] && break
+    if [ "$state" = "above" ]; then
+      ui_page_up
+    elif [ "$state" = "below" ]; then
+      ui_page_down
+    elif [ "$state" = "covered" ]; then
+      ui_page_up_fine
+    elif [ "$dir" = "up" ]; then
+      ui_page_up
+    else
+      ui_page_down
+    fi
+  done
+  return 1
+}
+
+ui_tap_selector() { # selector outfile direction max
+  local sel="$1" out="$2" dir="${3:-down}" max="${4:-18}" rect cx cy
+  rect="$(ui_scroll_to "$sel" "$out" "$dir" "$max")" || return 1
+  cx="$(printf '%s' "$rect" | awk '{print $1}')"
+  cy="$(printf '%s' "$rect" | awk '{print $2}')"
+  rom_timeout 20 shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+  sleep 0.4
+  printf '%s\n' "$rect"
+  return 0
+}
+
+ui_set_text() { # selector value outfile direction max verify
+  local sel="$1" value="$2" out="$3" dir="${4:-down}" max="${5:-18}" verify="${6:-1}"
+  local rect cx cy dels i escaped id
+  rect="$(ui_scroll_to "$sel" "$out" "$dir" "$max")" || return 1
+  cx="$(printf '%s' "$rect" | awk '{print $1}')"
+  cy="$(printf '%s' "$rect" | awk '{print $2}')"
+  rom_timeout 20 shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+  sleep 0.35
+  rom_timeout 20 shell input keyevent KEYCODE_MOVE_END >/dev/null 2>&1 || true
+  dels=""
+  for ((i = 0; i < 56; i++)); do dels="$dels 67"; done
+  rom_timeout 20 shell input keyevent $dels >/dev/null 2>&1 || true
+  escaped="$(printf '%s' "$value" | sed 's/ /%s/g')"
+  rom_timeout 20 shell input text "$escaped" >/dev/null 2>&1 || true
+  sleep 0.5
+  if [ "$verify" = "1" ]; then
+    ui_dump_to "$out" || return 1
+    case "$sel" in
+      id:*)
+        id="${sel#id:}"
+        validator uistarts "$out" "$id" "$value" >/dev/null 2>&1 || return 1
+        ;;
+    esac
+  fi
+  return 0
+}
+
+ui_poll_has() { # needle outfile tries pause
+  local needle="$1" out="$2" tries="${3:-12}" pause="${4:-1}" t
+  for ((t = 1; t <= tries; t++)); do
+    if ui_dump_to "$out" && validator uihas "$out" "$needle" >/dev/null 2>&1; then return 0; fi
+    sleep "$pause"
+  done
+  return 1
+}
+
+ui_wait_text() { # needle outfile direction max tries
+  local needle="$1" out="$2" dir="${3:-down}" max="${4:-2}" tries="${5:-8}" t
+  for ((t = 1; t <= tries; t++)); do
+    if ui_dump_to "$out" && ui_rect "$out" "text:$needle" soft >/dev/null 2>&1; then return 0; fi
+    if ui_poll_has "$needle" "$out" 2 0.8; then
+      if ui_scroll_soft "text:$needle" "$out" "$dir" "$max" >/dev/null 2>&1; then return 0; fi
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+ui_select_option() { # id option outfile
+  local id="$1" option="$2" out="$3" rect cx cy t
+  ui_tap_selector "id:$id" "$out" down 12 >/dev/null || return 1
+  for ((t = 1; t <= 8; t++)); do
+    sleep 0.5
+    ui_dump_to "$out" || continue
+    if rect="$(ui_rect "$out" "texteq:$option" soft)"; then
+      cx="$(printf '%s' "$rect" | awk '{print $1}')"
+      cy="$(printf '%s' "$rect" | awk '{print $2}')"
+      rom_timeout 20 shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+      sleep 0.6
+      return 0
+    fi
+  done
+  return 1
+}
+
+tap_tab() { # tab marker_text
+  local tab="$1" marker="$2" out="$WORK_DIR/ui-live.xml" center cx cy t
+  ui_dump_to "$out" || return 1
+  center="$(validator tabcenter "$out" "$tab")" || return 1
+  printf '%s' "$center" | grep -Eq '^[0-9]+ [0-9]+$' || return 1
+  cx="${center%% *}"
+  cy="${center##* }"
+  rom_timeout 20 shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+  sleep 1.2
+  for ((t = 1; t <= 10; t++)); do
+    if ui_dump_to "$out" && validator uihas "$out" "$marker" >/dev/null 2>&1; then return 0; fi
+    sleep 0.6
+  done
+  return 1
 }
 
 write_evidence_files() {
@@ -1128,6 +1766,26 @@ reap_private_adb() {
   return 0
 }
 
+stop_fixture_servers() {
+  if [ "$REVERSE_ADDED" -eq 1 ] && [ -n "$REVERSE_PORT" ]; then
+    rom_timeout 20 adb reverse --remove "tcp:${REVERSE_PORT}" >/dev/null 2>&1 || true
+    REVERSE_ADDED=0
+  fi
+  if [ -n "$HOST_FIXTURE_PID" ]; then
+    if kill -0 "$HOST_FIXTURE_PID" 2>/dev/null; then
+      kill "$HOST_FIXTURE_PID" 2>/dev/null || true
+      local _i
+      for _i in 1 2 3 4 5 6; do
+        kill -0 "$HOST_FIXTURE_PID" 2>/dev/null || break
+        sleep 0.2
+      done
+      kill -9 "$HOST_FIXTURE_PID" 2>/dev/null || true
+    fi
+    HOST_FIXTURE_PID=""
+  fi
+  return 0
+}
+
 do_stop_and_cleanup() {
   [ "$STOPPED_CHECKED" -eq 1 ] && return 0
   STOPPED_CHECKED=1
@@ -1139,6 +1797,11 @@ do_stop_and_cleanup() {
     fi
     FORWARD_ADDED=0
   fi
+  if [ "$REVERSE_ADDED" -eq 1 ] && [ -n "$REVERSE_PORT" ]; then
+    rom_timeout 20 adb reverse --remove "tcp:${REVERSE_PORT}" >/dev/null 2>&1 || true
+    REVERSE_ADDED=0
+  fi
+  stop_fixture_servers
   local stop_out="" stop_rc=0
   if [ "$STARTED" -eq 1 ] && [ "$STOPPED" -eq 0 ]; then
     stop_out="$(rom_timeout 150 stop 2>&1)"
@@ -1159,9 +1822,11 @@ do_stop_and_cleanup() {
     reap_private_adb
   fi
   local deadline=$((SECONDS + 20)) busy="" p state
+  local port_list="$PORT $((PORT + 1)) $ADB_PORT $HOST_BRIDGE_PORT"
+  [ -n "$FIXTURE_PORTS" ] && port_list="$port_list $FIXTURE_PORTS"
   while :; do
     busy=""
-    for p in "$PORT" $((PORT + 1)) "$ADB_PORT" "$HOST_BRIDGE_PORT"; do
+    for p in $port_list; do
       state="$(port_check "$p")"
       case "$state" in
         busy) busy="$busy $p" ;;
@@ -1173,9 +1838,24 @@ do_stop_and_cleanup() {
     sleep 0.5
   done
   if [ -z "$busy" ]; then
-    record PASS cleanupPorts "ports ${PORT},$((PORT + 1)),${ADB_PORT},${HOST_BRIDGE_PORT} released"
+    record PASS cleanupPorts "ports ${port_list// /,} released"
   else
     record FAIL cleanupPorts "ports still listening/unverified:${busy}"
+  fi
+  if [ -n "$FIXTURE_PORTS" ]; then
+    local fbusy="" fp fstate
+    for fp in $FIXTURE_PORTS; do
+      fstate="$(port_check "$fp")"
+      case "$fstate" in
+        busy) fbusy="$fbusy $fp" ;;
+        error) fbusy="$fbusy ${fp}(probe-error)" ;;
+      esac
+    done
+    if [ -z "$fbusy" ]; then
+      record PASS cleanupFixtureServers "host fixture servers stopped; ports${FIXTURE_PORTS} released"
+    else
+      record FAIL cleanupFixtureServers "host fixture ports still busy:${fbusy}"
+    fi
   fi
   local status_out instance_stopped_meta=false
   status_out="$(rom_timeout 20 status 2>&1 || true)"
@@ -1222,6 +1902,7 @@ cleanup_trap() {
   if [ "$FINALIZED" -eq 0 ]; then
     record FAIL scriptAborted "script exited before completion (exit ${rc})"
     do_stop_and_cleanup
+    stop_fixture_servers
     write_evidence_or_fallback || true
     FINALIZED=1
   fi
@@ -1786,6 +2467,568 @@ else
   done
   if [ "$TAB_FAIL" -eq 0 ]; then
     record PASS uiTabs "4 tabs tappable with screenshots: rosebutton,xxt,bridge,studio"
+  fi
+fi
+
+
+# ---------------------------------------------------------------- round-4 live surface checks
+# Host fixtures (syncHost 10.0.2.2 unauth/token/origin-mismatch + mock OpenDesign provider) and
+# live WebView UI interactions on the release APK: studio settings/probe/external/generate/export/
+# inspector/self-improve, xxt color+pixel, bridge spatial/command/press/correlation/host-sync.
+NEW_CHECK_IDS="fixtureServers fixtureSeedImage studioSettingsSave studioProbeServices studioExternalAllowlist studioGenerateMock studioExportSave xxtHandoff xxtColorFormats xxtPixelSample studioImageMeta studioInspectorLoad studioSelfImprove bridgeUiSpatial bridgeUiCommand bridgeUiPress bridgeUiCorrelation bridgeUiHostSyncUnauth bridgeUiHostSyncToken bridgeUiHostSyncMismatch"
+if [ "$ROUND2_MODE" != "round2" ]; then
+  for _id in $NEW_CHECK_IDS; do record SKIP "$_id" "base APK: round-4 UI/bridge surfaces absent"; done
+elif [ "$UI_OK" -ne 1 ] || [ "$HEALTH_OK" -ne 1 ]; then
+  for _id in $NEW_CHECK_IDS; do record SKIP "$_id" "UI/bridge unavailable for round-4 live checks"; done
+else
+  WM_SIZE_LIVE="$(rom_timeout 20 shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/ {print $2; exit}' || true)"
+  SW=540; SH=960
+  case "$WM_SIZE_LIVE" in
+    [0-9]*x[0-9]*) SW="${WM_SIZE_LIVE%x*}"; SH="${WM_SIZE_LIVE#*x}" ;;
+  esac
+  UI_CX=$((SW / 2))
+  UI_Y_DOWN_START=$((SH * 80 / 100))
+  UI_Y_DOWN_END=$((SH * 33 / 100))
+  UI_Y_UP_START=$((SH * 33 / 100))
+  UI_Y_UP_END=$((SH * 80 / 100))
+  DUMP="$WORK_DIR/ui-live.xml"
+  # Keep the soft IME hidden on this isolated emulator so WebView resize/keyboard nodes
+  # never swallow scroll swipes or taps between field edits.
+  rom_timeout 20 shell 'settings put secure show_ime_with_hard_keyboard 0' >/dev/null 2>&1 || true
+
+  FIXTURE_OK=0
+  REVERSE_OK=0
+  if [ ! -f "$FIXTURE_SCRIPT" ]; then
+    record FAIL fixtureServers "helper missing: $FIXTURE_SCRIPT"
+  else
+    HOST_FIXTURE_TOKEN="r4sync$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')"
+    HOST_FIXTURE_APIKEY="r4key$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')"
+    HOST_FIXTURE_MARKER="r4$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')"
+    FIXTURE_STATE="$WORK_DIR/fixture-state.json"
+    FIXTURE_LOG_FILE="$WORK_DIR/fixture-requests.jsonl"
+    rm -f "$FIXTURE_STATE" "$FIXTURE_LOG_FILE" 2>/dev/null || true
+    RBAPK_FIXTURE_TOKEN="$HOST_FIXTURE_TOKEN" RBAPK_FIXTURE_APIKEY="$HOST_FIXTURE_APIKEY" \
+      "$NODE_BIN" "$FIXTURE_SCRIPT" serve --state-file "$FIXTURE_STATE" --log "$FIXTURE_LOG_FILE" \
+      --asset "$REPO_ROOT/app/src/main/assets/rosebuttonxxt/sample.png" --marker "$HOST_FIXTURE_MARKER" \
+      > "$WORK_DIR/fixture-server.log" 2>&1 &
+    HOST_FIXTURE_PID=$!
+    for _i in $(seq 1 60); do
+      [ -s "$FIXTURE_STATE" ] && break
+      kill -0 "$HOST_FIXTURE_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    if [ -s "$FIXTURE_STATE" ] && kill -0 "$HOST_FIXTURE_PID" 2>/dev/null; then
+      UNAUTH_PORT="$(grep -o '"unauth":[0-9]*' "$FIXTURE_STATE" | head -n 1 | cut -d: -f2)"
+      TOKEN_PORT="$(grep -o '"token":[0-9]*' "$FIXTURE_STATE" | head -n 1 | cut -d: -f2)"
+      MISMATCH_PORT="$(grep -o '"mismatch":[0-9]*' "$FIXTURE_STATE" | head -n 1 | cut -d: -f2)"
+      OPENAI_PORT="$(grep -o '"openai":[0-9]*' "$FIXTURE_STATE" | head -n 1 | cut -d: -f2)"
+      PORTS_OK=1
+      for _p in "$UNAUTH_PORT" "$TOKEN_PORT" "$MISMATCH_PORT" "$OPENAI_PORT"; do
+        printf '%s' "$_p" | grep -Eq '^[0-9]+$' || PORTS_OK=0
+      done
+      if [ "$PORTS_OK" -eq 1 ]; then
+        UNAUTH_MARKER="unauth-$HOST_FIXTURE_MARKER"
+        TOKEN_MARKER="token-$HOST_FIXTURE_MARKER"
+        MISMATCH_MARKER="mismatch-$HOST_FIXTURE_MARKER"
+        UNAUTH_URL="http://10.0.2.2:${UNAUTH_PORT}"
+        TOKEN_URL="http://10.0.2.2:${TOKEN_PORT}"
+        MISMATCH_URL="http://10.0.2.2:${MISMATCH_PORT}"
+        OPENAI_URL="http://localhost:${OPENAI_PORT}"
+        FIXTURE_PORTS="$UNAUTH_PORT $TOKEN_PORT $MISMATCH_PORT $OPENAI_PORT"
+        REVERSE_PORT="$OPENAI_PORT"
+        if rom_timeout 20 adb reverse "tcp:${REVERSE_PORT}" "tcp:${REVERSE_PORT}" >/dev/null 2>&1; then
+          REVERSE_ADDED=1
+          REVERSE_OK=1
+        fi
+        FIXTURE_OK=1
+        record PASS fixtureServers "ephemeral loopback fixtures: unauth=${UNAUTH_PORT} token=${TOKEN_PORT} mismatch=${MISMATCH_PORT} openai=${OPENAI_PORT}; adb reverse tcp:${OPENAI_PORT}=${REVERSE_OK}"
+        META_KV+=("fixtures.unauth_port=$UNAUTH_PORT" "fixtures.token_port=$TOKEN_PORT" "fixtures.mismatch_port=$MISMATCH_PORT" "fixtures.openai_port=$OPENAI_PORT" "fixtures.adb_reverse=$REVERSE_OK")
+      else
+        record FAIL fixtureServers "fixture descriptor missing ports: $(cat "$FIXTURE_STATE" 2>/dev/null | tr '\n' ' ' | cut -c1-160)"
+      fi
+    else
+      record FAIL fixtureServers "fixture server did not start: $(tail -n 2 "$WORK_DIR/fixture-server.log" 2>/dev/null | tr '\n' ' ' | cut -c1-160)"
+    fi
+  fi
+
+  # Seed a synthetic app-private generated image (image.png + valid provenance sidecar) so the
+  # release studio inspector can list, load and show openDesignImageMeta without a paid call.
+  FIXTURE_SHA=""
+  SEED_OK=0
+  if [ "$FIXTURE_OK" -eq 1 ]; then
+    SEED_OUT="$("$NODE_BIN" "$FIXTURE_SCRIPT" fixture --image "$REPO_ROOT/app/src/main/assets/rosebuttonxxt/sample.png" --outdir "$WORK_DIR/seed" --id r4fixture --prompt "r4 seeded generated fixture" 2>&1 || true)"
+    FIXTURE_SHA="$(printf '%s' "$SEED_OUT" | sed -n 's/.*sha256=\([0-9a-f]\{64\}\).*/\1/p')"
+    APP_UID="$(rom_timeout 20 shell 'stat -c %u /data/data/dev.rosebutton.apk' 2>/dev/null | tr -d '\r\n ' || true)"
+    APP_GID="$(rom_timeout 20 shell 'stat -c %g /data/data/dev.rosebutton.apk' 2>/dev/null | tr -d '\r\n ' || true)"
+    if [ "${#FIXTURE_SHA}" -eq 64 ] && printf '%s' "$APP_UID" | grep -Eq '^[0-9]+$' && printf '%s' "$APP_GID" | grep -Eq '^[0-9]+$'; then
+      rom_timeout 20 shell 'rm -rf /data/local/tmp/r4seed' >/dev/null 2>&1 || true
+      if rom_timeout 30 adb push "$WORK_DIR/seed/r4fixture" /data/local/tmp/r4seed >/dev/null 2>&1 \
+        && rom_timeout 30 shell "su -c 'mkdir -p /data/data/dev.rosebutton.apk/files/generated/r4fixture && cp /data/local/tmp/r4seed/image.png /data/local/tmp/r4seed/image.png.generation.json /data/data/dev.rosebutton.apk/files/generated/r4fixture/ && chown -R ${APP_UID}:${APP_GID} /data/data/dev.rosebutton.apk/files/generated && chmod 755 /data/data/dev.rosebutton.apk/files/generated && chmod 700 /data/data/dev.rosebutton.apk/files/generated/r4fixture && chmod 600 /data/data/dev.rosebutton.apk/files/generated/r4fixture/image.png /data/data/dev.rosebutton.apk/files/generated/r4fixture/image.png.generation.json && rm -rf /data/local/tmp/r4seed'" >/dev/null 2>&1; then
+        DEV_SHA="$(rom_timeout 20 shell "su -c 'sha256sum /data/data/dev.rosebutton.apk/files/generated/r4fixture/image.png'" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+        if [ "$DEV_SHA" = "$FIXTURE_SHA" ]; then
+          SEED_OK=1
+          record PASS fixtureSeedImage "seeded generated/r4fixture image.png sha256=${FIXTURE_SHA:0:12}… uid=${APP_UID}"
+        fi
+      fi
+    fi
+    if [ "$SEED_OK" -ne 1 ]; then
+      record FAIL fixtureSeedImage "seed failed (sha=${FIXTURE_SHA:-none} uid=${APP_UID:-none} out=$(printf '%s' "$SEED_OUT" | tail -n 1 | cut -c1-120))"
+    fi
+  else
+    record SKIP fixtureSeedImage "fixture servers unavailable"
+  fi
+
+  # ---- Phase 1: studio settings save (hostRelay URL+token, OpenDesign base+key) + probe + external
+  STUDIO_SETTINGS_OK=0
+  if tap_tab studio "OpenDesign Generate"; then
+    if [ "$FIXTURE_OK" -ne 1 ]; then
+      record FAIL studioSettingsSave "fixture endpoints unavailable"
+    else
+      SET_OK=1
+      SET_STEP="od-base"
+      ui_set_text id:set-od-base "$OPENAI_URL" "$DUMP" down 42 || SET_OK=0
+      [ "$SET_OK" -eq 1 ] && { SET_STEP="od-key"; ui_set_text id:set-od-key "$HOST_FIXTURE_APIKEY" "$DUMP" down 10 0 || SET_OK=0; }
+      [ "$SET_OK" -eq 1 ] && { SET_STEP="relay-url"; ui_set_text id:set-relay-url "$TOKEN_URL" "$DUMP" down 10 || SET_OK=0; }
+      [ "$SET_OK" -eq 1 ] && { SET_STEP="relay-token"; ui_set_text id:set-relay-token "$HOST_FIXTURE_TOKEN" "$DUMP" down 10 0 || SET_OK=0; }
+      [ "$SET_OK" -eq 1 ] && { SET_STEP="save"; ui_tap_selector id:set-save "$DUMP" down 6 >/dev/null || SET_OK=0; }
+      if [ "$SET_OK" -eq 1 ] && ui_poll_has "settings saved (write-only secrets cleared from the form)" "$DUMP" 12 1; then
+        ui_scroll_soft "text:settings saved (write-only secrets cleared from the form)" "$DUMP" down 2 >/dev/null 2>&1 || true
+        http_get_retry /settings "$WORK_DIR/settings-after-ui.json"
+        SET_SETTINGS_OUT=""
+        if [ "$HTTP_CODE" = "200" ] && SET_SETTINGS_OUT="$(validator fixtureSettings "$WORK_DIR/settings-after-ui.json" "$TOKEN_URL" true "$OPENAI_URL" true 2>&1)"; then
+          record PASS studioSettingsSave "UI saved: $SET_SETTINGS_OUT"
+          STUDIO_SETTINGS_OK=1
+        else
+          record FAIL studioSettingsSave "GET /settings HTTP ${HTTP_CODE}: ${SET_SETTINGS_OUT:-$(head -c 200 "$WORK_DIR/settings-after-ui.json" 2>/dev/null)}"
+        fi
+      else
+        record FAIL studioSettingsSave "could not fill/save settings via UI at step ${SET_STEP:-?} (relay=${TOKEN_URL:-none} od=${OPENAI_URL:-none})"
+      fi
+    fi
+  else
+    record FAIL studioSettingsSave "studio tab not reachable"
+  fi
+
+  PROBE_OK=0
+  if [ "$STUDIO_SETTINGS_OK" -eq 1 ]; then
+    if ui_tap_selector id:probe-services "$DUMP" down 10 >/dev/null && ui_poll_has "probe completed" "$DUMP" 16 1; then
+      ui_scroll_soft "text:probe completed" "$DUMP" down 3 >/dev/null 2>&1 || true
+      if PROBE_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=token;path=/health;auth=match;status=200" "role=openai;pathContains=/models;auth=match;status=200" 2>&1)"; then
+        record PASS studioProbeServices "$PROBE_REQ_OUT"
+        PROBE_OK=1
+      else
+        record FAIL studioProbeServices "request log mismatch: $PROBE_REQ_OUT"
+      fi
+    else
+      record FAIL studioProbeServices "probe services button/completion not observed"
+    fi
+  else
+    record SKIP studioProbeServices "settings save failed; token-protected probe not configured"
+  fi
+
+  if ui_tap_selector "texteq:Open docs" "$DUMP" down 12 >/dev/null; then
+    sleep 1.5
+    DUMPSYS_ACT="$(rom_timeout 25 shell dumpsys activity activities 2>/dev/null | tr -d '\r' || true)"
+    RESUMED_NOW="$(printf '%s\n' "$DUMPSYS_ACT" | grep -m1 -E 'ResumedActivity' || true)"
+    if printf '%s' "$RESUMED_NOW" | grep -q 'dev\.rosebutton\.apk'; then
+      ui_dump_to "$DUMP" || true
+      if EXTERNAL_OUT="$(validator externalUi "$DUMP" docs 2>&1)"; then
+        record PASS studioExternalAllowlist "$EXTERNAL_OUT (resumed app)"
+      else
+        record FAIL studioExternalAllowlist "$EXTERNAL_OUT"
+      fi
+    else
+      URL_SEEN=no
+      printf '%s' "$DUMPSYS_ACT" | grep -q 'open-design.ai/help/cloud-api' && URL_SEEN=yes
+      if printf '%s' "$RESUMED_NOW" | grep -Eq 'webview_shell|WebViewBrowser|browser|chrome|intentresolver'; then
+        record PASS studioExternalAllowlist "Open docs launched external VIEW activity: $(printf '%s' "$RESUMED_NOW" | cut -c1-140); allowlisted_url_seen=${URL_SEEN}"
+      else
+        record FAIL studioExternalAllowlist "unexpected resumed activity after Open docs: $(printf '%s' "$RESUMED_NOW" | cut -c1-140)"
+      fi
+      rom_timeout 30 shell am start -W -n "$ACTIVITY" >/dev/null 2>&1 || true
+      sleep 1.5
+    fi
+  else
+    record FAIL studioExternalAllowlist "Open docs button not reachable in studio settings"
+  fi
+
+  # ---- Phase 2: mock-provider generation, MediaStore Save, xxt handoff
+  GEN_OK=0
+  if [ "$FIXTURE_OK" -ne 1 ] || [ "$REVERSE_OK" -ne 1 ]; then
+    record FAIL studioGenerateMock "fixture servers/adb reverse unavailable"
+  elif [ "$STUDIO_SETTINGS_OK" -ne 1 ]; then
+    record SKIP studioGenerateMock "settings save failed; mock provider not configured"
+  elif ! tap_tab studio "OpenDesign Generate"; then
+    record FAIL studioGenerateMock "studio tab not reachable after external return"
+  else
+    GEN_STEP_OK=1
+    ui_set_text id:gen-prompt "r4 mock pixel verify" "$DUMP" down 10 || GEN_STEP_OK=0
+    if [ "$GEN_STEP_OK" -eq 1 ]; then
+      ui_tap_selector id:gen-confirm "$DUMP" down 4 >/dev/null || GEN_STEP_OK=0
+      sleep 0.4
+      ui_dump_to "$DUMP" || true
+      if ! validator uiattr "$DUMP" gen-confirm checked true >/dev/null 2>&1; then
+        ui_tap_selector "text:Confirm paid generation" "$DUMP" down 4 >/dev/null || true
+        sleep 0.4
+        ui_dump_to "$DUMP" || true
+      fi
+      validator uiattr "$DUMP" gen-confirm checked true >/dev/null 2>&1 || GEN_STEP_OK=0
+    fi
+    if [ "$GEN_STEP_OK" -eq 1 ]; then
+      GEN_READY=0
+      for _t in 1 2 3 4 5 6; do
+        ui_dump_to "$DUMP" || true
+        if validator uiattr "$DUMP" gen-generate enabled true >/dev/null 2>&1; then GEN_READY=1; break; fi
+        sleep 0.6
+      done
+      [ "$GEN_READY" -eq 1 ] || GEN_STEP_OK=0
+    fi
+    if [ "$GEN_STEP_OK" -eq 1 ] && ui_tap_selector id:gen-generate "$DUMP" down 6 >/dev/null; then
+      if ui_poll_has "Task task_mock_r4 succeeded with 1 asset(s)." "$DUMP" 28 1; then
+        ui_scroll_soft "text:Task task_mock_r4 succeeded" "$DUMP" down 4 >/dev/null 2>&1 || true
+        ui_dump_to "$DUMP" || true
+        GEN_UI_OUT="$(validator genUi "$DUMP" task_mock_r4 2>&1)" || GEN_UI_OUT=""
+        GEN_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=openai;method=POST;pathContains=/images/generations;auth=match;status=200" "role=openai;method=GET;pathContains=/images/tasks/task_mock_r4;auth=match;status=200" "role=openai;method=GET;path=/asset/sample.png;auth=none;status=200" 2>&1)" || GEN_REQ_OUT=""
+        if [ -n "$GEN_UI_OUT" ] && printf '%s' "$GEN_UI_OUT" | grep -q '^ok ' && printf '%s' "$GEN_REQ_OUT" | grep -q '^ok '; then
+          record PASS studioGenerateMock "mock provider generation: $GEN_UI_OUT; $GEN_REQ_OUT"
+          GEN_OK=1
+        else
+          record FAIL studioGenerateMock "ui/request-log check failed: ${GEN_UI_OUT:-ui-failed}; ${GEN_REQ_OUT:-req-failed}"
+        fi
+      else
+        GEN_ERR="$(grep -o 'Generate failed[^"<]*' "$DUMP" 2>/dev/null | head -n 1 || true)"
+        record FAIL studioGenerateMock "Task task_mock_r4 succeeded not observed: ${GEN_ERR:-no error text} (mock=${OPENAI_URL})"
+      fi
+    else
+      record FAIL studioGenerateMock "prompt/confirm/generate button not ready via UI (model entitled?)"
+    fi
+  fi
+
+  EXPORT_OK=0
+  if [ "$GEN_OK" -eq 1 ]; then
+    if ui_tap_selector "texteq:Save" "$DUMP" down 8 >/dev/null && ui_poll_has "saved: content://media/" "$DUMP" 12 1; then
+      ui_scroll_soft "text:saved: content://media/" "$DUMP" down 4 >/dev/null 2>&1 || true
+      ui_dump_to "$DUMP" || true
+      EXPORT_UI_OUT="$(validator exportUi "$DUMP" 2>&1)" || EXPORT_UI_OUT=""
+      SDCARD_LIST="$(rom_timeout 20 shell 'ls -1 /sdcard/Pictures/rosebutton /sdcard/Download/rosebutton 2>&1' 2>/dev/null | tr -d '\r' || true)"
+      if printf '%s' "$EXPORT_UI_OUT" | grep -q '^ok ' && printf '%s\n' "$SDCARD_LIST" | grep -q '^image.png$' && printf '%s\n' "$SDCARD_LIST" | grep -q '^image.png.generation.json$'; then
+        record PASS studioExportSave "$EXPORT_UI_OUT; device files: $(printf '%s' "$SDCARD_LIST" | tr '\n' ' ' | cut -c1-160)"
+        EXPORT_OK=1
+      else
+        record FAIL studioExportSave "UI=${EXPORT_UI_OUT:-fail}; device=$(printf '%s' "$SDCARD_LIST" | tr '\n' ' ' | cut -c1-160)"
+      fi
+    else
+      record FAIL studioExportSave "Save button/result not observed"
+    fi
+  else
+    record SKIP studioExportSave "mock generation failed"
+  fi
+
+  if [ "$GEN_OK" -eq 1 ]; then
+    if ui_tap_selector "texteq:Parse in xxt" "$DUMP" up 6 >/dev/null; then
+      HANDOFF_OK=0
+      HANDOFF_OUT=""
+      for _t in $(seq 1 16); do
+        ui_dump_to "$DUMP" || continue
+        if HANDOFF_OUT="$(validator xxtHandoff "$DUMP" 2>&1)"; then HANDOFF_OK=1; break; fi
+        sleep 1
+      done
+      if [ "$HANDOFF_OK" -eq 1 ]; then
+        ui_scroll_soft "text:Source: " "$DUMP" down 8 >/dev/null 2>&1 || true
+        ui_dump_to "$DUMP" || true
+        HANDOFF_OUT="$(validator xxtHandoff "$DUMP" 2>&1)" || HANDOFF_OK=0
+      fi
+      if [ "$HANDOFF_OK" -eq 1 ]; then
+        record PASS xxtHandoff "$HANDOFF_OUT"
+        cp -f "$DUMP" "$XXT_UI_FILE" 2>/dev/null || true
+      else
+        record FAIL xxtHandoff "${HANDOFF_OUT:-xxt handoff page did not show generated image source/readout}"
+      fi
+    else
+      record FAIL xxtHandoff "Parse in xxt button not reachable"
+    fi
+  else
+    record SKIP xxtHandoff "mock generation failed"
+  fi
+
+  # ---- Phase 2b: xxt tab color formats + pixel sample
+  if tap_tab xxt "All 43 color notations"; then
+    COLOR_OK=0
+    if ui_tap_selector "texteq:#ff5c8a" "$DUMP" down 6 >/dev/null && ui_poll_has "rgb(255 92 138)" "$DUMP" 8 0.5; then
+      ui_scroll_soft "text:rgb(255 92 138)" "$DUMP" down 5 >/dev/null 2>&1 || true
+      ui_dump_to "$DUMP" || true
+      COLOR_OUT="$(validator xxtColor "$DUMP" "#ff5c8a" "rgb(255 92 138)" "rgb(255, 92, 138)" "hsl(343.07 100% 68.04%)" "#ff8000" 2>&1)" || COLOR_OUT=""
+      if printf '%s' "$COLOR_OUT" | grep -q '^ok '; then
+        record PASS xxtColorFormats "$COLOR_OUT"
+        COLOR_OK=1
+      else
+        record FAIL xxtColorFormats "${COLOR_OUT:-color preset did not update result}"
+      fi
+    else
+      record FAIL xxtColorFormats "preset #ff5c8a click/result not observed"
+    fi
+    if [ "$COLOR_OK" -eq 1 ]; then
+      PIX_STEP_OK=1
+      ui_set_text id:pixel-x "50" "$DUMP" down 8 || PIX_STEP_OK=0
+      [ "$PIX_STEP_OK" -eq 1 ] && { ui_set_text id:pixel-y "50" "$DUMP" down 4 || PIX_STEP_OK=0; }
+      [ "$PIX_STEP_OK" -eq 1 ] && { ui_tap_selector id:pixel-submit "$DUMP" down 4 >/dev/null || PIX_STEP_OK=0; }
+      if [ "$PIX_STEP_OK" -eq 1 ] && ui_poll_has "Sampled device pixel (50, 50)" "$DUMP" 8 0.5; then
+        ui_scroll_soft "text:Sampled device pixel (50, 50)" "$DUMP" down 6 >/dev/null 2>&1 || true
+        ui_dump_to "$DUMP" || true
+        PIX_OUT="$(validator xxtPixel "$DUMP" 50 50 "230, 40, 90" "#e6285a" "rgb(230 40 90)" "#282828" 2>&1)" || PIX_OUT=""
+        if printf '%s' "$PIX_OUT" | grep -q '^ok '; then
+          record PASS xxtPixelSample "$PIX_OUT"
+          cp -f "$DUMP" "$XXT_UI_FILE" 2>/dev/null || true
+        else
+          record FAIL xxtPixelSample "${PIX_OUT:-pixel sample output mismatch}"
+        fi
+      else
+        record FAIL xxtPixelSample "pixel sample UI did not update to (50,50)"
+      fi
+    else
+      record SKIP xxtPixelSample "color interaction failed; xxt pixel not exercised"
+    fi
+  else
+    record FAIL xxtColorFormats "xxt tab not reachable"
+    record SKIP xxtPixelSample "xxt tab not reachable"
+  fi
+
+  # ---- Phase 3: studio inspector generated image meta/load + self-improvement
+  if tap_tab studio "OpenDesign Generate"; then
+    if ui_tap_selector id:insp-generated-refresh "$DUMP" down 8 >/dev/null && ui_poll_has "r4fixture" "$DUMP" 12 1; then
+      if [ "$SEED_OK" -eq 1 ]; then
+        if ui_tap_selector "text:r4fixture · 200×200" "$DUMP" down 4 >/dev/null && ui_poll_has "Source: r4fixture" "$DUMP" 8 0.6; then
+          ui_scroll_soft "text:Source: r4fixture" "$DUMP" down 3 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          LOAD_OUT="$(validator inspectorSource "$DUMP" r4fixture 2>&1)" || LOAD_OUT=""
+          if printf '%s' "$LOAD_OUT" | grep -q '^ok '; then
+            record PASS studioInspectorLoad "$LOAD_OUT"
+          else
+            record FAIL studioInspectorLoad "${LOAD_OUT:-inspector source did not update}"
+          fi
+        else
+          record FAIL studioInspectorLoad "generated item load did not update inspector source"
+        fi
+        if ui_tap_selector "text:metadata · r4fixture" "$DUMP" up 6 >/dev/null && ui_poll_has "openDesignImageMeta() JSON" "$DUMP" 8 0.6; then
+          ui_scroll_soft "text:openDesignImageMeta() JSON" "$DUMP" down 3 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          META_OUT="$(validator imageMetaUi "$DUMP" "$FIXTURE_SHA" 2>&1)" || META_OUT=""
+          if printf '%s' "$META_OUT" | grep -q '^ok '; then
+            record PASS studioImageMeta "$META_OUT"
+          else
+            record FAIL studioImageMeta "${META_OUT:-image metadata output mismatch}"
+          fi
+        else
+          record FAIL studioImageMeta "metadata button/result not observed for r4fixture"
+        fi
+      else
+        record SKIP studioInspectorLoad "seeded image r4fixture unavailable"
+        record SKIP studioImageMeta "seeded image r4fixture unavailable"
+      fi
+    else
+      record FAIL studioInspectorLoad "List generated images button/result not observed"
+      record SKIP studioImageMeta "generated list unavailable"
+    fi
+
+    SI_OK=0
+    if ui_scroll_to id:si-run "$DUMP" down 28 >/dev/null 2>&1; then
+      SI_READY=0
+      for _t in 1 2 3 4 5 6 7 8; do
+        ui_dump_to "$DUMP" || continue
+        if validator uiattr "$DUMP" si-run enabled true >/dev/null 2>&1; then SI_READY=1; break; fi
+        sleep 0.6
+      done
+      if [ "$SI_READY" -eq 1 ] && ui_tap_selector id:si-run "$DUMP" down 3 >/dev/null; then
+        SI_DONE=0
+        for _t in $(seq 1 48); do
+          if ui_dump_to "$DUMP" && validator uihas "$DUMP" "Self-improvement finished:" >/dev/null 2>&1; then SI_DONE=1; break; fi
+          if ui_dump_to "$DUMP" && validator uihas "$DUMP" "Self-improvement failed closed" >/dev/null 2>&1; then break; fi
+          sleep 1.1
+        done
+        if [ "$SI_DONE" -eq 1 ]; then
+          ui_scroll_soft "text:Self-improvement finished:" "$DUMP" down 3 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          SI_UI_OUT="$(validator selfImproveUi "$DUMP" 2>&1)" || SI_UI_OUT=""
+          http_get_retry /self-improve "$WORK_DIR/self-improve-after-ui.json"
+          SI_HIST_OUT=""
+          if [ "$HTTP_CODE" = "200" ] && SI_HIST_OUT="$(validator improveHist "$WORK_DIR/self-improve-after-ui.json" 1 2>&1)"; then
+            if printf '%s' "$SI_UI_OUT" | grep -q '^ok ' && printf '%s' "$SI_HIST_OUT" | grep -q '^ok '; then
+              record PASS studioSelfImprove "$SI_UI_OUT; native history: $SI_HIST_OUT"
+              SI_OK=1
+              cp -f "$DUMP" "$STUDIO_ACTIONS_UI_FILE" 2>/dev/null || true
+            else
+              record FAIL studioSelfImprove "ui=${SI_UI_OUT:-fail} history=${SI_HIST_OUT:-fail}"
+            fi
+          else
+            record FAIL studioSelfImprove "UI summary present but HTTP /self-improve failed (HTTP ${HTTP_CODE}; curl: $(tail -n 1 "$WORK_DIR/curl.err" 2>/dev/null)): ${SI_HIST_OUT:-}"
+          fi
+        else
+          SI_ERR="$(grep -o 'Self-improvement failed closed[^"<]*' "$DUMP" 2>/dev/null | head -n 1 || true)"
+          record FAIL studioSelfImprove "self-improvement did not finish within poll window (${SI_ERR:-no failure text})"
+        fi
+      else
+        record FAIL studioSelfImprove "si-run button disabled/not tappable (engine not loaded)"
+      fi
+    else
+      record FAIL studioSelfImprove "si-run section not reachable by scrolling"
+    fi
+    [ -s "$DUMP" ] && cp -f "$DUMP" "$STUDIO_ACTIONS_UI_FILE" 2>/dev/null || true
+  else
+    record SKIP studioInspectorLoad "studio tab not reachable"
+    record SKIP studioImageMeta "studio tab not reachable"
+    record FAIL studioSelfImprove "studio tab not reachable"
+  fi
+
+  # ---- Phase 4: bridge tab spatial window probe, command console, press resolve, correlation, host sync
+  if tap_tab bridge "Host sync"; then
+    # spatial window probe
+    if ui_set_text id:spatial-window "350" "$DUMP" down 26 && ui_tap_selector id:spatial-probe "$DUMP" down 4 >/dev/null; then
+      if ui_poll_has "window_ms: 350" "$DUMP" 12 0.7; then
+        ui_scroll_soft "text:window_ms: 350" "$DUMP" down 4 >/dev/null 2>&1 || true
+        ui_dump_to "$DUMP" || true
+        SP_OUT="$(validator bridgeSpatial "$DUMP" 350 2>&1)" || SP_OUT=""
+        if printf '%s' "$SP_OUT" | grep -q '^ok '; then
+          record PASS bridgeUiSpatial "$SP_OUT"
+        else
+          record FAIL bridgeUiSpatial "${SP_OUT:-spatial output invalid}"
+        fi
+      else
+        record FAIL bridgeUiSpatial "spatial output did not show window_ms: 350"
+      fi
+    else
+      record FAIL bridgeUiSpatial "spatial-window input/probe button not reachable"
+    fi
+
+    # press resolution: arm with press (default event), then switch to release and fire short action
+    if ui_scroll_to id:press-run "$DUMP" down 30 >/dev/null 2>&1; then
+      ui_tap_selector id:press-run "$DUMP" down 3 >/dev/null || true
+      sleep 0.6
+      if ui_select_option press-event release "$DUMP" && ui_tap_selector id:press-run "$DUMP" down 5 >/dev/null; then
+        ui_poll_has "input keyevent 66" "$DUMP" 8 0.5 || true
+        ui_scroll_soft "text:input keyevent 66" "$DUMP" down 4 >/dev/null 2>&1 || true
+        ui_dump_to "$DUMP" || true
+        PRESS_OUT="$(validator bridgePress "$DUMP" 2>&1)" || PRESS_OUT=""
+        if printf '%s' "$PRESS_OUT" | grep -q '^ok '; then
+          record PASS bridgeUiPress "$PRESS_OUT"
+        else
+          record FAIL bridgeUiPress "${PRESS_OUT:-press output did not resolve enter}"
+        fi
+      else
+        record FAIL bridgeUiPress "press-event release selection/resolve failed"
+      fi
+    else
+      record FAIL bridgeUiPress "press-run control not reachable by scrolling"
+    fi
+
+    # command console
+    if ui_set_text id:command-input "rumble 30 40 50" "$DUMP" down 12 && ui_tap_selector id:command-send "$DUMP" down 4 >/dev/null && ui_poll_has "wire_hex" "$DUMP" 8 0.5; then
+      ui_scroll_soft "text:interpretation.summary" "$DUMP" down 4 >/dev/null 2>&1 || true
+      ui_dump_to "$DUMP" || true
+      CMD_UI_OUT="$(validator bridgeCommand "$DUMP" 2>&1)" || CMD_UI_OUT=""
+      http_get_retry /state "$WORK_DIR/state-after-ui-command.json"
+      MOTORS_OUT="$(validator motors "$WORK_DIR/state-after-ui-command.json" 30 40 2>&1)" || MOTORS_OUT=""
+      if printf '%s' "$CMD_UI_OUT" | grep -q '^ok ' && printf '%s' "$MOTORS_OUT" | grep -q '^ok '; then
+        record PASS bridgeUiCommand "$MOTORS_OUT; UI $CMD_UI_OUT"
+      else
+        record FAIL bridgeUiCommand "ui=${CMD_UI_OUT:-fail}; state=${MOTORS_OUT:-HTTP $HTTP_CODE}"
+      fi
+    else
+      record FAIL bridgeUiCommand "command input/send/result not observed"
+    fi
+
+    # correlation demo + set
+    if ui_tap_selector id:measure-demo "$DUMP" down 6 >/dev/null && ui_poll_has "measureDemo produced a correlation report" "$DUMP" 10 0.6; then
+      ui_poll_has "setCorrelation" "$DUMP" 4 0.5 || true
+      ui_scroll_soft "text:measureDemo produced a correlation report" "$DUMP" down 4 >/dev/null 2>&1 || true
+      ui_dump_to "$DUMP" || true
+      http_get_retry /state "$WORK_DIR/state-after-ui-corr.json"
+      CORR_OUT="$(validator corrState "$WORK_DIR/state-after-ui-corr.json" 2>&1)" || CORR_OUT=""
+      if printf '%s' "$CORR_OUT" | grep -q '^ok ' && validator uihas "$DUMP" "setCorrelation" >/dev/null 2>&1; then
+        record PASS bridgeUiCorrelation "UI measureDemo + setCorrelation ok; $CORR_OUT"
+      else
+        record FAIL bridgeUiCorrelation "${CORR_OUT:-state correlation missing}; ui_set=${DUMP}"
+      fi
+    else
+      record FAIL bridgeUiCorrelation "measure-demo button/report not observed"
+    fi
+
+    # host sync: unauth (10.0.2.2 ephemeral), token (configured origin), origin-mismatch (E_HOST 401)
+    HOST_UNAUTH_OK=0
+    HOST_TOKEN_OK=0
+    if ui_set_text id:sync-url "$UNAUTH_URL" "$DUMP" down 14; then
+      if ui_tap_selector id:sync-host "$DUMP" down 4 >/dev/null && ui_poll_has "syncHost ok for ${UNAUTH_URL}" "$DUMP" 12 0.6 && ui_poll_has "host_state populated" "$DUMP" 6 0.5; then
+        http_get_retry /state "$WORK_DIR/state-host-unauth.json"
+        HS_OUT="$(validator hoststate "$WORK_DIR/state-host-unauth.json" "$UNAUTH_MARKER" 2>&1)" || HS_OUT=""
+        RQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=unauth;path=/state;auth=none;status=200" 2>&1)" || RQ_OUT=""
+        if printf '%s' "$HS_OUT" | grep -q '^ok ' && printf '%s' "$RQ_OUT" | grep -q '^ok '; then
+          record PASS bridgeUiHostSyncUnauth "UI syncHost ok (${UNAUTH_URL}); $HS_OUT; $RQ_OUT"
+          HOST_UNAUTH_OK=1
+        else
+          record FAIL bridgeUiHostSyncUnauth "state=${HS_OUT:-fail}; reqlog=${RQ_OUT:-fail}"
+        fi
+      else
+        record FAIL bridgeUiHostSyncUnauth "UI syncHost ok/host_state populated not observed for unauth host"
+      fi
+    else
+      record FAIL bridgeUiHostSyncUnauth "sync-url input not reachable"
+    fi
+
+    if [ "$STUDIO_SETTINGS_OK" -eq 1 ]; then
+      if ui_set_text id:sync-url "$TOKEN_URL" "$DUMP" down 6; then
+        if ui_tap_selector id:sync-host "$DUMP" down 4 >/dev/null && ui_poll_has "syncHost ok for ${TOKEN_URL}" "$DUMP" 12 0.6 && ui_poll_has "host_state populated" "$DUMP" 6 0.5; then
+          http_get_retry /state "$WORK_DIR/state-host-token.json"
+          HS_OUT="$(validator hoststate "$WORK_DIR/state-host-token.json" "$TOKEN_MARKER" 2>&1)" || HS_OUT=""
+          RQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=token;path=/state;auth=match;status=200" 2>&1)" || RQ_OUT=""
+          if printf '%s' "$HS_OUT" | grep -q '^ok ' && printf '%s' "$RQ_OUT" | grep -q '^ok '; then
+            record PASS bridgeUiHostSyncToken "UI syncHost ok (${TOKEN_URL}); $HS_OUT; $RQ_OUT"
+            HOST_TOKEN_OK=1
+          else
+            record FAIL bridgeUiHostSyncToken "state=${HS_OUT:-fail}; reqlog=${RQ_OUT:-fail}"
+          fi
+        else
+          record FAIL bridgeUiHostSyncToken "UI syncHost ok not observed for token-protected host"
+        fi
+      else
+        record FAIL bridgeUiHostSyncToken "sync-url input not reachable for token URL"
+      fi
+    else
+      record SKIP bridgeUiHostSyncToken "studio settings token not saved"
+    fi
+
+    if [ "$HOST_TOKEN_OK" -eq 1 ]; then
+      if ui_set_text id:sync-url "$MISMATCH_URL" "$DUMP" down 6; then
+        if ui_tap_selector id:sync-host "$DUMP" down 4 >/dev/null && ui_poll_has "host returned HTTP 401" "$DUMP" 12 0.6; then
+          ui_scroll_soft "text:host returned HTTP 401" "$DUMP" down 3 >/dev/null 2>&1 || true
+          http_get_retry /state "$WORK_DIR/state-host-mismatch.json"
+          HS_OUT="$(validator hoststate "$WORK_DIR/state-host-mismatch.json" "$TOKEN_MARKER" 2>&1)" || HS_OUT=""
+          RQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=mismatch;path=/state;auth=none;status=401" 2>&1)" || RQ_OUT=""
+          if printf '%s' "$HS_OUT" | grep -q '^ok ' && printf '%s' "$RQ_OUT" | grep -q '^ok '; then
+            record PASS bridgeUiHostSyncMismatch "E_HOST 401 without cross-origin token; host_state unchanged; $RQ_OUT"
+          else
+            record FAIL bridgeUiHostSyncMismatch "state=${HS_OUT:-fail}; reqlog=${RQ_OUT:-fail}"
+          fi
+        else
+          record FAIL bridgeUiHostSyncMismatch "syncHost HTTP 401 E_HOST error not observed for cross-origin URL"
+        fi
+      else
+        record FAIL bridgeUiHostSyncMismatch "sync-url input not reachable for mismatch URL"
+      fi
+    else
+      record SKIP bridgeUiHostSyncMismatch "token host sync not verified"
+    fi
+    [ -s "$DUMP" ] && cp -f "$DUMP" "$BRIDGE_UI_FILE" 2>/dev/null || true
+  else
+    record FAIL bridgeUiSpatial "bridge tab not reachable"
+    record FAIL bridgeUiPress "bridge tab not reachable"
+    record FAIL bridgeUiCommand "bridge tab not reachable"
+    record FAIL bridgeUiCorrelation "bridge tab not reachable"
+    record FAIL bridgeUiHostSyncUnauth "bridge tab not reachable"
+    record SKIP bridgeUiHostSyncToken "bridge tab not reachable"
+    record SKIP bridgeUiHostSyncMismatch "bridge tab not reachable"
+  fi
+
+  if [ -f "$FIXTURE_LOG_FILE" ]; then
+    cp -f "$FIXTURE_LOG_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
   fi
 fi
 
