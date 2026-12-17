@@ -23,19 +23,32 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import dev.rosebutton.apk.bridge.GeneratedImageRoute
+import dev.rosebutton.apk.bridge.GeneratedImageStore
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 
 class MainActivity : android.app.Activity() {
+    private data class Tab(val label: String, val path: String, val description: String)
+
     private lateinit var webView: WebView
     private lateinit var tabStrip: LinearLayout
     private val tabs = listOf(
-        Triple("rosebutton", "rosebutton", "/rosebutton/index.html"),
-        Triple("rosebuttonxxt", "rosebuttonxxt", "/rosebuttonxxt/index.html"),
-        Triple("bridge", "bridge", "/bridge/index.html"),
+        Tab("rosebutton", "/rosebutton/index.html", "rosebutton tab"),
+        Tab("xxt", "/rosebuttonxxt/index.html", "rosebuttonxxt tab"),
+        Tab("bridge", "/bridge/index.html", "bridge tab"),
+        Tab("studio", "/studio/index.html", "studio tab"),
     )
     private var activeTab = 0
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var backCallback: Any? = null
+    private val generatedStore: GeneratedImageStore by lazy {
+        GeneratedImageStore(File(filesDir, "generated"))
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,13 +66,17 @@ class MainActivity : android.app.Activity() {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#181a1f"))
         }
+        val density = resources.displayMetrics.density
+        val padH = (4 * density).toInt()
+        val padV = (10 * density).toInt()
         for ((index, tab) in tabs.withIndex()) {
             val label = TextView(this).apply {
-                text = tab.second
-                textSize = 14f
+                text = tab.label
+                contentDescription = tab.description
+                textSize = 12f
                 gravity = Gravity.CENTER
-                val padH = (16 * resources.displayMetrics.density).toInt()
-                val padV = (12 * resources.displayMetrics.density).toInt()
+                includeFontPadding = false
+                setSingleLine(true)
                 setPadding(padH, padV, padH, padV)
                 setOnClickListener { selectTab(index) }
             }
@@ -130,15 +147,27 @@ class MainActivity : android.app.Activity() {
 
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout(),
+                )
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             } else {
                 @Suppress("DEPRECATION")
-                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                val cutout = insets.displayCutout
+                val left = Math.max(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0)
+                val top = Math.max(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0)
+                val right = Math.max(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0)
+                val bottom = Math.max(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0)
+                v.setPadding(left, top, right, bottom)
             }
             insets
         }
         setContentView(root)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = OnBackInvokedCallback { handleBack() }
+            backCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+        }
         selectTab(0)
     }
 
@@ -150,12 +179,38 @@ class MainActivity : android.app.Activity() {
             label.setTextColor(if (selected) Color.parseColor("#101114") else Color.parseColor("#d8d8dc"))
             label.setBackgroundColor(if (selected) Color.parseColor("#ff8c00") else Color.TRANSPARENT)
         }
-        webView.loadUrl("https://${AssetRequestMapping.HOST}${tabs[index].third}")
+        webView.loadUrl("https://${AssetRequestMapping.HOST}${tabs[index].path}")
     }
 
     private fun interceptRequest(request: WebResourceRequest): WebResourceResponse? {
         val url = request.url?.toString() ?: return null
         val method = request.method ?: "GET"
+
+        val generated = GeneratedImageRoute.resolve(url, method)
+        if (generated.matched) {
+            if (generated.status != 200) {
+                return errorResponse(generated.status, generated.reason, "HTTP ${generated.status} ${generated.reason}")
+            }
+            val id = generated.id ?: return errorResponse(403, "Forbidden", "Forbidden")
+            val stored = generatedStore.find(id) ?: return errorResponse(404, "Not Found", "Not Found")
+            return try {
+                val headers = mapOf(
+                    "Content-Length" to stored.bytes.toString(),
+                    "Cache-Control" to "no-store",
+                    "X-Content-Type-Options" to "nosniff",
+                )
+                if (method.equals("HEAD", ignoreCase = true)) {
+                    WebResourceResponse(stored.mime, null, 200, "OK", headers, ByteArrayInputStream(ByteArray(0)))
+                } else {
+                    WebResourceResponse(stored.mime, null, 200, "OK", headers, FileInputStream(stored.file))
+                }
+            } catch (_: IOException) {
+                errorResponse(404, "Not Found", "Not Found")
+            } catch (_: SecurityException) {
+                errorResponse(403, "Forbidden", "Forbidden")
+            }
+        }
+
         val mapped = AssetRequestMapping.resolve(url, method)
         if (mapped.status == 0) return null
         if (mapped.status != 200) return errorResponse(mapped.status, mapped.reason, "HTTP ${mapped.status} ${mapped.reason}")
@@ -186,7 +241,7 @@ class MainActivity : android.app.Activity() {
             "utf-8",
             status,
             reason,
-            mapOf("Cache-Control" to "no-store"),
+            mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff"),
             ByteArrayInputStream(body.toByteArray(Charsets.UTF_8)),
         )
 
@@ -208,9 +263,13 @@ class MainActivity : android.app.Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    private fun handleBack() {
+        if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else finish()
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else super.onBackPressed()
+        handleBack()
     }
 
     companion object {
@@ -218,6 +277,14 @@ class MainActivity : android.app.Activity() {
     }
 
     override fun onDestroy() {
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backCallback as? OnBackInvokedCallback)?.let {
+                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            }
+        }
+        backCallback = null
         if (::webView.isInitialized) {
             webView.removeJavascriptInterface("RosebuttonNative")
             webView.destroy()

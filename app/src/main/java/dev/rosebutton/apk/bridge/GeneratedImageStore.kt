@@ -1,0 +1,300 @@
+package dev.rosebutton.apk.bridge
+
+import dev.rosebutton.apk.AssetRequestMapping
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Pure-JVM route classification for the same-origin generated image endpoint. */
+data class GeneratedRouteMatch(
+    val matched: Boolean,
+    val status: Int,
+    val reason: String,
+    val id: String? = null,
+)
+
+object GeneratedImageRoute {
+    const val PREFIX = "/opendesign/generated/"
+    val ID_REGEX = Regex("^[A-Za-z0-9._-]{1,80}$")
+
+    fun isValidId(id: String?): Boolean = id != null && ID_REGEX.matches(id) && id != "." && id != ".."
+
+    fun publicUrl(id: String): String = "https://${AssetRequestMapping.HOST}$PREFIX$id"
+
+    fun resolve(url: String, method: String): GeneratedRouteMatch {
+        val uri = try {
+            URI(url)
+        } catch (_: Throwable) {
+            return GeneratedRouteMatch(false, 0, "")
+        }
+        val scheme = uri.scheme?.lowercase() ?: return GeneratedRouteMatch(false, 0, "")
+        if (scheme != "http" && scheme != "https") return GeneratedRouteMatch(false, 0, "")
+        val hostMatches = AssetRequestMapping.HOST.equals(uri.host, ignoreCase = true) &&
+            (uri.port == -1 || uri.port == 443) && uri.rawUserInfo == null
+        if (!hostMatches) return GeneratedRouteMatch(false, 0, "")
+        val rawPath = uri.rawPath ?: return GeneratedRouteMatch(false, 0, "")
+        if (rawPath != "/opendesign/generated" && !rawPath.startsWith(PREFIX)) return GeneratedRouteMatch(false, 0, "")
+        if (method.uppercase() != "GET" && method.uppercase() != "HEAD") {
+            return GeneratedRouteMatch(true, 405, "Method Not Allowed")
+        }
+        if (scheme != "https" || uri.rawQuery != null || uri.rawFragment != null) {
+            return GeneratedRouteMatch(true, 403, "Forbidden")
+        }
+        if (!rawPath.startsWith(PREFIX)) return GeneratedRouteMatch(true, 403, "Forbidden")
+        val rawId = rawPath.substring(PREFIX.length)
+        if (rawId.isEmpty() || rawId.contains('/') || rawId.contains('\\') || rawId.contains('%') || rawId.contains('\u0000')) {
+            return GeneratedRouteMatch(true, 403, "Forbidden")
+        }
+        if (!isValidId(rawId)) return GeneratedRouteMatch(true, 403, "Forbidden")
+        return GeneratedRouteMatch(true, 200, "OK", rawId)
+    }
+}
+
+/**
+ * App-private generated image store: `root/<id>/image.<ext>` plus
+ * `image.<ext>.generation.json` provenance sidecar. Reads validate sidecars and image magic;
+ * callers never receive paths derived from unvalidated input.
+ */
+class GeneratedImageStore(private val root: File) {
+    data class StoredImage(
+        val id: String,
+        val file: File,
+        val sidecarFile: File,
+        val mime: String,
+        val bytes: Long,
+        val sha256: String,
+        val width: Int?,
+        val height: Int?,
+        val createdAt: String,
+        val model: String,
+        val prompt: String,
+        val sidecar: LinkedHashMap<String, Any?>,
+    )
+
+    fun ensureGenerationDir(id: String): File {
+        if (!GeneratedImageRoute.isValidId(id)) throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "invalid generation id")
+        val dir = File(root, id)
+        val canonicalRoot = root.canonicalFile
+        val canonicalDir = dir.canonicalFile
+        if (canonicalDir.parentFile != canonicalRoot) {
+            throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "invalid generation id")
+        }
+        if (Files.isSymbolicLink(dir.toPath())) {
+            throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "invalid generation id")
+        }
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "cannot create image directory")
+        }
+        return dir
+    }
+
+    fun writeSidecar(imageFile: File, record: Map<String, Any?>): File {
+        val sidecarFile = File(imageFile.parentFile, imageFile.name + ".generation.json")
+        val text = OpenDesignSidecar.serialize(record)
+        writeAtomic(sidecarFile, text.toByteArray(Charsets.UTF_8))
+        return sidecarFile
+    }
+
+    fun find(id: String): StoredImage? {
+        if (!GeneratedImageRoute.isValidId(id)) return null
+        val canonicalRoot = try {
+            root.canonicalFile
+        } catch (_: IOException) {
+            return null
+        }
+        val dir = File(canonicalRoot, id)
+        if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) return null
+        val dirCanonical = try {
+            dir.canonicalFile
+        } catch (_: IOException) {
+            return null
+        }
+        if (dirCanonical.parentFile != canonicalRoot) return null
+        val files = dirCanonical.listFiles() ?: return null
+        val candidates = files.filter { file ->
+            file.isFile && !Files.isSymbolicLink(file.toPath()) && file.name.startsWith("image.") &&
+                !file.name.endsWith(".generation.json")
+        }.sortedBy { it.name }
+        for (imageFile in candidates) {
+            val sidecarFile = File(dirCanonical, imageFile.name + ".generation.json")
+            if (!sidecarFile.isFile || Files.isSymbolicLink(sidecarFile.toPath())) continue
+            val stored = readStored(id, imageFile, sidecarFile) ?: continue
+            return stored
+        }
+        return null
+    }
+
+    fun list(): List<StoredImage> {
+        val dirs = root.listFiles()?.filter { it.isDirectory } ?: emptyList()
+        val out = ArrayList<StoredImage>()
+        for (dir in dirs) {
+            val id = dir.name
+            if (!GeneratedImageRoute.isValidId(id)) continue
+            find(id)?.let { out.add(it) }
+        }
+        return out.sortedWith(compareByDescending<StoredImage> { it.createdAt }.thenBy { it.id })
+    }
+
+    fun metaMap(stored: StoredImage): LinkedHashMap<String, Any?> = Json.obj(
+        "id" to stored.id,
+        "created_at" to stored.createdAt,
+        "model" to stored.model,
+        "prompt" to truncateCodePoints(stored.prompt, 200),
+        "mime" to stored.mime,
+        "bytes" to stored.bytes,
+        "sha256" to stored.sha256,
+        "width" to stored.width,
+        "height" to stored.height,
+        "url" to GeneratedImageRoute.publicUrl(stored.id),
+    )
+
+    fun assetMap(stored: StoredImage): LinkedHashMap<String, Any?> = Json.obj(
+        "id" to stored.id,
+        "name" to stored.file.name,
+        "mime" to stored.mime,
+        "bytes" to stored.bytes,
+        "sha256" to stored.sha256,
+        "width" to stored.width,
+        "height" to stored.height,
+        "url" to GeneratedImageRoute.publicUrl(stored.id),
+        "sidecar" to stored.sidecar,
+    )
+
+    private fun readStored(id: String, imageFile: File, sidecarFile: File): StoredImage? {
+        if (sidecarFile.length() > 256L * 1024L) return null
+        val sidecar = try {
+            OpenDesignJson.parseObject(sidecarFile.readText(Charsets.UTF_8))
+        } catch (_: Throwable) {
+            return null
+        }
+        try {
+            OpenDesignSidecar.assertSafeProvenance(sidecar)
+        } catch (_: OpenDesignException) {
+            return null
+        }
+        if (OpenDesignParse.asInt(sidecar["schema_version"]) != OpenDesignSidecar.SCHEMA_VERSION) return null
+        if (OpenDesignParse.asString(sidecar["kind"]) != "image") return null
+        if (OpenDesignParse.asBoolean(sidecar["synthetic"]) != true) return null
+        val output = OpenDesignParse.asMap(sidecar["output"]) ?: return null
+        if (OpenDesignParse.asString(output["name"]) != imageFile.name) return null
+        val bytes = OpenDesignParse.asLong(output["bytes"]) ?: return null
+        if (bytes <= 0L || bytes != imageFile.length()) return null
+        val sha = OpenDesignParse.asString(output["sha256"]) ?: return null
+        if (!Regex("^[0-9a-f]{64}$").matches(sha)) return null
+        val mime = mimeForFileName(imageFile.name) ?: return null
+        val prefix = sniffFilePrefix(imageFile, OpenDesignImages.PREFIX_BYTES) ?: return null
+        if (OpenDesignImages.sniffMime(prefix) != mime) return null
+        val dims = OpenDesignImages.dimensions(mime, prefix) ?: return null
+        if (dims.width <= 0 || dims.height <= 0) return null
+        if (sha256File(imageFile) != sha) return null
+        val width = OpenDesignParse.asInt(output["width"])
+        val height = OpenDesignParse.asInt(output["height"])
+        if (width != null && width <= 0) return null
+        if (height != null && height <= 0) return null
+        if (width != null && width != dims.width) return null
+        if (height != null && height != dims.height) return null
+        val request = OpenDesignParse.asMap(sidecar["request"])
+        val createdAt = OpenDesignParse.asString(sidecar["finished_at"])
+            ?: OpenDesignParse.asString(sidecar["started_at"])
+            ?: ""
+        val model = OpenDesignParse.asString(sidecar["model"]) ?: ""
+        val prompt = OpenDesignParse.asString(request?.get("prompt")) ?: ""
+        return StoredImage(
+            id = id,
+            file = imageFile,
+            sidecarFile = sidecarFile,
+            mime = mime,
+            bytes = bytes,
+            sha256 = sha,
+            width = width,
+            height = height,
+            createdAt = createdAt,
+            model = model,
+            prompt = prompt,
+            sidecar = sidecar,
+        )
+    }
+
+    private fun writeAtomic(target: File, bytes: ByteArray) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, ".${target.name}.${UUID.randomUUID()}.tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.flush()
+                out.fd.sync()
+            }
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (_: IOException) {
+            throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "could not write image metadata")
+        } finally {
+            runCatching { Files.deleteIfExists(tmp.toPath()) }
+        }
+    }
+
+    companion object {
+        fun mimeForFileName(name: String): String? {
+            val dot = name.lastIndexOf('.')
+            if (dot <= 0 || dot == name.length - 1) return null
+            return when (name.substring(dot + 1).lowercase()) {
+                "png" -> "image/png"
+                "jpg", "jpeg" -> "image/jpeg"
+                "webp" -> "image/webp"
+                else -> null
+            }
+        }
+
+        fun extensionForMime(mime: String): String? = when (mime.lowercase()) {
+            "image/png" -> "png"
+            "image/jpeg" -> "jpg"
+            "image/webp" -> "webp"
+            else -> null
+        }
+
+        fun sniffFilePrefix(file: File, maxBytes: Int): ByteArray? = try {
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(maxBytes)
+                var total = 0
+                while (total < maxBytes) {
+                    val n = input.read(buf, total, maxBytes - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                buf.copyOf(total)
+            }
+        } catch (_: IOException) {
+            null
+        }
+
+        private fun sha256File(file: File): String? = try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            OpenDesignHashes.hex(digest.digest())
+        } catch (_: IOException) {
+            null
+        }
+
+        fun truncateCodePoints(value: String, max: Int): String {
+            if (value.codePointCount(0, value.length) <= max) return value
+            val end = value.offsetByCodePoints(0, max)
+            return value.substring(0, end)
+        }
+    }
+}

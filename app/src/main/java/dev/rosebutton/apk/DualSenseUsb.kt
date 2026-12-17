@@ -112,6 +112,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
 
     private fun connect(dev: UsbDevice) {
         disconnectInternal()
+        runtime.onUsbDisconnected()
         val manager = usbManager ?: return
         val conn = manager.openDevice(dev) ?: run {
             runtime.updateUsbStatus(false, "openDevice failed", dev.vendorId, dev.productId, dev.deviceName)
@@ -151,13 +152,19 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
         inEndpoint = inEp
         outEndpoint = outEp
 
-        // Feature report 0x05 (IMU calibration): class GET_REPORT, wValue = (0x05 << 8).
+        // Feature report 0x05 (IMU calibration): class GET_REPORT, HID wValue = (type 3 << 8) | report id 5.
         try {
             val buf = ByteArray(41)
-            val n = conn.controlTransfer(0xA1, 0x01, 0x05 shl 8, chosen.id, buf, 41, 500)
-            if (n >= 40) runtime.applyCalibrationBytes(if (n >= 41) buf else buf.copyOf(n))
-        } catch (t: Throwable) {
-            Log.w("Rosebutton", "USB GET_REPORT 0x05 failed: ${t.message}")
+            val n = conn.controlTransfer(0xA1, 0x01, (0x03 shl 8) or 0x05, chosen.id, buf, 41, 500)
+            if (n >= 40) {
+                val ok = runtime.applyCalibrationBytes(if (n >= 41) buf else buf.copyOf(n))
+                if (!ok) runtime.noteCalibrationFailure("feature report 0x05 invalid")
+            } else {
+                runtime.noteCalibrationFailure("feature report 0x05 unavailable")
+            }
+        } catch (_: Throwable) {
+            runtime.noteCalibrationFailure("feature report 0x05 read failed")
+            Log.w("Rosebutton", "USB GET_REPORT 0x05 failed")
         }
 
         running = true
@@ -194,6 +201,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
             }
         }
         if (running && conn === connection) {
+            runtime.onUsbDisconnected()
             runtime.updateUsbStatus(false, "DualSense USB read loop stopped")
         }
     }
@@ -208,7 +216,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
                 if (n >= 0) return true
             }
             val itf = iface ?: return false
-            val n = conn.controlTransfer(0x21, 0x09, 0x02 shl 8, itf.id, frameUsb, frameUsb.size, 500)
+            val n = conn.controlTransfer(0x21, 0x09, (0x02 shl 8) or 0x02, itf.id, frameUsb, frameUsb.size, 500)
             return n >= 0
         } catch (t: Throwable) {
             Log.w("Rosebutton", "USB output write failed: ${t.message}")
@@ -240,6 +248,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
 
     private fun disconnect(reason: String) {
         disconnectInternal()
+        runtime.onUsbDisconnected()
         runtime.updateUsbStatus(false, reason)
     }
 

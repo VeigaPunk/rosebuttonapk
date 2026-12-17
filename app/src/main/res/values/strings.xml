@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">rosebutton</string>
     <string name="tab_rosebutton">rosebutton</string>
-    <string name="tab_rosebuttonxxt">rosebuttonxxt</string>
+    <string name="tab_rosebuttonxxt">xxt</string>
     <string name="tab_bridge">bridge</string>
+    <string name="tab_studio">studio</string>
 </resources>

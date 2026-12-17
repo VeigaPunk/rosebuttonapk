@@ -61,10 +61,78 @@ class RosebuttonNative {
         if (url == null) errorJson("E_ARGUMENT", "url is null") else BridgeRuntime.syncHostJson(url)
     }
 
+    @JavascriptInterface
+    fun spatial(): String = safe { BridgeRuntime.spatialJson() }
+
+    @JavascriptInterface
+    fun spatialWindow(windowMs: Double): String = safe { BridgeRuntime.spatialWindowJson(windowMs) }
+
+    @JavascriptInterface
+    fun settings(): String = safe { BridgeRuntime.settingsJson() }
+
+    @JavascriptInterface
+    fun saveSettings(json: String?): String = safe {
+        if (json == null) errorJson("E_ARGUMENT", "settings JSON is null") else BridgeRuntime.saveSettingsJson(json)
+    }
+
+    @JavascriptInterface
+    fun openDesignCatalog(refresh: Boolean): String = safe { BridgeRuntime.openDesignCatalogJson(refresh) }
+
+    @JavascriptInterface
+    fun openDesignDryRun(requestJson: String?): String = safe {
+        if (requestJson == null) errorJson("E_ARGUMENT", "request JSON is null")
+        else BridgeRuntime.openDesignDryRunJson(requestJson)
+    }
+
+    @JavascriptInterface
+    fun openDesignSubmit(requestJson: String?): String = safe {
+        if (requestJson == null) errorJson("E_ARGUMENT", "request JSON is null")
+        else BridgeRuntime.openDesignSubmitJson(requestJson)
+    }
+
+    @JavascriptInterface
+    fun openDesignTaskStatus(taskId: String?): String = safe {
+        if (taskId == null) errorJson("E_ARGUMENT", "task id is null")
+        else BridgeRuntime.openDesignTaskStatusJson(taskId)
+    }
+
+    @JavascriptInterface
+    fun openDesignImageList(): String = safe { BridgeRuntime.openDesignImageListJson() }
+
+    @JavascriptInterface
+    fun openDesignImageMeta(id: String?): String = safe {
+        if (id == null) errorJson("E_ARGUMENT", "image id is null")
+        else BridgeRuntime.openDesignImageMetaJson(id)
+    }
+
+    @JavascriptInterface
+    fun openDesignExportImage(id: String?, action: String?): String = safe {
+        if (id == null || action == null) errorJson("E_ARGUMENT", "image id and action are required")
+        else BridgeRuntime.openDesignExportImageJson(id, action)
+    }
+
+    @JavascriptInterface
+    fun openDesignOpenExternal(id: String?): String = safe {
+        if (id == null) errorJson("E_ARGUMENT", "external id is null")
+        else BridgeRuntime.openDesignOpenExternalJson(id)
+    }
+
+    @JavascriptInterface
+    fun probeServices(): String = safe { BridgeRuntime.probeServicesJson() }
+
+    @JavascriptInterface
+    fun selfImproveHistory(): String = safe { BridgeRuntime.selfImproveHistoryJson() }
+
+    @JavascriptInterface
+    fun saveSelfImproveHistory(json: String?): String = safe {
+        if (json == null) errorJson("E_ARGUMENT", "history JSON is null")
+        else BridgeRuntime.saveSelfImproveHistoryJson(json)
+    }
+
     private inline fun safe(block: () -> String): String = try {
         block()
     } catch (t: Throwable) {
-        errorJson("E_INTERNAL", t.message ?: t.javaClass.simpleName)
+        errorJson("E_INTERNAL", "internal bridge error")
     }
 
     private fun errorJson(code: String, message: String): String =

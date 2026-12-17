@@ -3,6 +3,7 @@ package dev.rosebutton.apk
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -20,6 +21,7 @@ class BridgeHttpTest {
 
     @Before
     fun setUp() {
+        BridgeRuntime.resetForTests()
         server = BridgeHttpServer(BridgeRuntime, 0)
         server.start()
         port = server.boundPort
@@ -29,6 +31,7 @@ class BridgeHttpTest {
     @After
     fun tearDown() {
         server.stop()
+        BridgeRuntime.resetForTests()
     }
 
     private fun request(method: String, path: String, body: String? = null, contentType: String = "application/json"): Response {
@@ -175,6 +178,102 @@ class BridgeHttpTest {
         val badPress = request("POST", "/press", JSONObject().put("control", "nope").put("event", "press").toString())
         assertEquals(false, JSONObject(badPress.body).getBoolean("ok"))
 
+        assertEquals(404, request("GET", "/nope").status)
+        assertEquals(405, request("DELETE", "/state").status)
+    }
+
+    @Test
+    fun round2ReadOnlyRoutesAndSpatialParity() {
+        val initialSpatial = request("GET", "/spatial")
+        assertEquals(200, initialSpatial.status)
+        val initialSpatialJson = JSONObject(initialSpatial.body)
+        assertEquals(false, initialSpatialJson.getBoolean("ok"))
+        assertEquals("E_NO_DATA", initialSpatialJson.getString("code"))
+
+        val fixture = javaClass.classLoader!!.getResourceAsStream("rest.hex")!!.bufferedReader().use { it.readLine().trim() }
+        val frame = request("POST", "/frame", fixture, "text/plain")
+        assertEquals(true, JSONObject(frame.body).getBoolean("ok"))
+
+        val spatial = request("GET", "/spatial")
+        assertEquals(200, spatial.status)
+        val spatialJson = JSONObject(spatial.body)
+        assertEquals(true, spatialJson.getBoolean("ok"))
+        assertTrue(spatialJson.has("text"))
+        assertEquals(1, spatialJson.getJSONObject("spatial").getInt("reports"))
+        val state = JSONObject(request("GET", "/state").body)
+        assertTrue(state.has("spatial"))
+        assertEquals(state.getJSONObject("spatial").toString(), spatialJson.getJSONObject("spatial").toString())
+        assertEquals(6, state.getJSONArray("components").length())
+
+        val settings = request("GET", "/settings")
+        assertEquals(200, settings.status)
+        val settingsJson = JSONObject(settings.body)
+        assertEquals(true, settingsJson.getBoolean("ok"))
+        assertEquals("rosebutton.settings.v1", settingsJson.getString("schema"))
+        assertEquals("gpt-image-2.6-flare", settingsJson.getJSONObject("openDesign").getString("model"))
+        assertEquals(false, settingsJson.getJSONObject("openDesign").getBoolean("hasApiKey"))
+        assertEquals("http://10.0.2.2:5189", settingsJson.getJSONObject("hostRelay").getString("url"))
+        assertEquals(false, settingsJson.getJSONObject("hostRelay").getBoolean("hasToken"))
+        assertEquals("", settingsJson.getJSONObject("localModel").getString("url"))
+        assertEquals(2000, settingsJson.getInt("probeTimeoutMs"))
+        assertFalse(settingsJson.getJSONObject("openDesign").has("apiKey"))
+        assertFalse(settingsJson.getJSONObject("hostRelay").has("token"))
+
+        val canary = "sk-canary-bridgehttp-secret-123456"
+        val save = BridgeRuntime.saveSettingsJson("""{"openDesign":{"apiKey":"$canary"},"hostRelay":{"token":"relay-canary-123456"}}""")
+        assertEquals(true, JSONObject(save).getBoolean("ok"))
+        assertFalse(save.contains(canary))
+        assertFalse(save.contains("relay-canary-123456"))
+        val afterSave = request("GET", "/settings")
+        assertEquals(true, JSONObject(afterSave.body).getJSONObject("openDesign").getBoolean("hasApiKey"))
+        assertFalse(afterSave.body.contains(canary))
+        assertFalse(afterSave.body.contains("relay-canary-123456"))
+        assertEquals("E_ARGUMENT", JSONObject(BridgeRuntime.saveSettingsJson("""{"unknown":true}""")).getString("code"))
+
+        val services = request("GET", "/services")
+        assertEquals(200, services.status)
+        val servicesJson = JSONObject(services.body)
+        assertEquals(true, servicesJson.getBoolean("ok"))
+        assertTrue(servicesJson.getString("checked_at").isNotEmpty())
+        val entries = servicesJson.getJSONObject("services")
+        for (name in listOf("openDesign", "publicCatalog", "hostRelay", "localModel", "loopbackBridge")) {
+            val entry = entries.getJSONObject(name)
+            assertTrue(entry.has("configured"))
+            assertTrue(entry.has("ok"))
+            assertTrue(entry.has("latency_ms"))
+        }
+        assertFalse(services.body.contains(canary))
+        assertFalse(services.body.contains("Bearer "))
+
+        val catalog = request("GET", "/openDesign/catalog")
+        assertEquals(200, catalog.status)
+        val catalogJson = JSONObject(catalog.body)
+        assertEquals(true, catalogJson.getBoolean("ok"))
+        assertEquals("bundled", catalogJson.getString("source"))
+        assertEquals("gpt-image-2.6-flare", catalogJson.getString("defaultModel"))
+        assertTrue(catalogJson.getString("catalog_version").isNotEmpty())
+        assertTrue(catalogJson.getJSONArray("models").length() > 0)
+
+        val improve = request("GET", "/self-improve")
+        assertEquals(200, improve.status)
+        val improveJson = JSONObject(improve.body)
+        assertEquals(true, improveJson.getBoolean("ok"))
+        assertTrue(improveJson.getJSONArray("history").length() == 0)
+
+        val savedHistory = JSONObject(BridgeRuntime.saveSelfImproveHistoryJson(
+            """[{"round":1,"target":"color","candidate":"color-memo-v1","baseline_ms":2.0,"best_ms":1.5,"candidate_ms":1.5,"guard_pass":true,"guard_errors":[],"kept":true,"reason":"kept","timestamp":1700000000000}]""",
+        ))
+        assertEquals(true, savedHistory.getBoolean("ok"))
+        val improveAfter = JSONObject(request("GET", "/self-improve").body)
+        assertEquals(1, improveAfter.getJSONArray("history").length())
+        val invalidHistory = JSONObject(BridgeRuntime.saveSelfImproveHistoryJson("""{"schema":"wrong","entries":[]}"""))
+        assertEquals(false, invalidHistory.getBoolean("ok"))
+        assertEquals("E_ARGUMENT", invalidHistory.getString("code"))
+
+        for (path in listOf("/spatial", "/settings", "/services", "/openDesign/catalog", "/self-improve")) {
+            assertEquals("POST $path", 405, request("POST", path, "{}").status)
+        }
+        assertEquals(404, request("GET", "/opendesign/generated/test-id").status)
         assertEquals(404, request("GET", "/nope").status)
         assertEquals(405, request("DELETE", "/state").status)
     }
