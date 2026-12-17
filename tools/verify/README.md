@@ -102,7 +102,9 @@ Offline checks:
 - `xxtPngStraightAlpha`: imports the bundled
   `app/src/main/assets/rosebuttonxxt/xxt-png.mjs` decoder and checks exact straight-alpha
   RGBA on golden PNG fixtures (including `[68,85,102,128]` and `[0,0,255,0]`) plus
-  `sample.png`, and that interlaced PNGs return `null` for the canvas fallback;
+  `sample.png`; interlaced PNGs return `null` for the canvas fallback, and negative cases
+  reject bad CRC, truncation, oversize (`PNG_TOO_LARGE`, including interlaced), invalid
+  interlace and `tRNS` before `PLTE`;
 - `syntheticGeneratedContract`: decodes an in-memory 1024×1024 synthetic red PNG,
   checks center exact and the semantic tolerance helper (generated red center delta
   6 <= 32 passes; `#00ff00` delta 255 fails);

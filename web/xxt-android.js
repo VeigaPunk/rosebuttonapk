@@ -238,8 +238,9 @@ function validateImageDimensions(width, height, name) {
   }
 }
 
-// PNGs decode straight from bytes so alpha is never premultiplied by a canvas. Unsupported
-// PNGs (interlaced) and corrupt files fall back to the browser decoder below.
+// PNGs decode straight from bytes so alpha is never premultiplied by a canvas. Valid interlaced
+// PNGs and files the browser rejects from this strict decoder fall back to the canvas decoder
+// below; a browser-accepted malformed PNG therefore keeps the browser's premultiplied result.
 async function decodePngExact(bytes, name) {
   let decoded;
   try {

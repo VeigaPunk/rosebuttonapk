@@ -205,7 +205,7 @@ storage (`saveSelfImproveHistory`/`selfImproveHistory`).
 IMU frames arrive). `spatial` is the exact `rb_spatial` snapshot for the current window:
 `window_ms`, `transport`, `rate_hz`, `reports`, `pose` (`pitch_deg`, `roll_deg`, `tilt`), `nav`,
 `sticks`, `dpad`, `touches`, plus JSON-only `extensions` (`tilt_from_flat_deg`,
-`yaw_delta_deg`, `orientation_quaternion`, `motion_magnitude_g`, `rotation_magnitude_deg`).
+`yaw_delta_deg`, `orientation_quaternion`, `motion_magnitude_g`, `rotation_magnitude_dps`).
 `RosebuttonNative.spatial()` / `spatialWindow(ms)` return the same JSON envelope, whose `text`
 field is the bounded one-line `rb_spatial` format (there is no `/spatial.text` route). Simple BT
 reports lacking IMU are excluded from windows; a live USB capture verified 250 reports at
@@ -230,7 +230,7 @@ Loopback HTTP on `127.0.0.1:5190` (started with the app; `INTERNET` permission):
 | `GET /components` | six introduced components with `provides`/`replaces`/`available` |
 | `GET /profile` | active profile summary + mappings |
 | `GET /correlation`, `POST /correlation` | latest `rosebutton.correlation.v1` report |
-| `GET /spatial` | current `rb_spatial` snapshot + extensions; `?window_ms=N` selects the window (400 `E_ARGUMENT` on invalid) |
+| `GET /spatial` | `{ok:true,text,spatial}` envelope (`rb_spatial` snapshot + extensions, or `E_NO_DATA`); `?window_ms=N` selects the window (400 `E_ARGUMENT` on invalid) |
 | `GET /settings` | sanitized settings (never secrets) |
 | `GET /services` | free service probe report |
 | `GET /openDesign/catalog` | bundled public catalog metadata/snapshot |
@@ -367,12 +367,12 @@ Measured on the merged tree and signed release APK (2026-12-17):
 | Self-improve adversarial self-test | 17/17 checks pass (fails closed on tamper/clock/metric/history cases) |
 | Host self-improve driver (`run.mjs --require-isolation`, bwrap) | ok, kept=3, guardFailures=0: color 5.710→1.749 ms (3.26×), pixel-cache-v1 and pixel-slice-v1 rounds both kept (slice ~0.05 ms) |
 | `profiles/test/profile-check.test.mjs` | 20 pass; profile checker ok, 3 profiles, 21 buttons each, 0 warnings |
-| `tools/sync-assets.mjs --check` | clean, 57 files / 2,453,434 bytes (unreferenced `pixel.js` removed) |
-| `./gradlew :app:testDebugUnitTest` | 120 tests, 0 failures (15 suites) |
+| `tools/sync-assets.mjs --check` | clean, 59 files / 2,469,973 bytes |
+| `./gradlew :app:testDebugUnitTest` | 125 tests, 0 failures (16 suites) |
 | `verify-host.mjs` (debug) | PASS 15/15 + 4 release-SKIP |
 | `verify-host.mjs` (`REQUIRE_RELEASE=1`, signed APK) | PASS **19/19** incl. signature v3, zipalign, badging |
-| `verify-assets.mjs` | PASS **12/12** (offline graph, external URL scan, 29 JS syntax, 45 routes, traversal) |
-| `verify-image.mjs` (offline) | 8/8 pass (mock AMR contract, PNG/JPEG/WebP validation, generated route guards) |
+| `verify-assets.mjs` | PASS **12/12** (offline graph, external URL scan, 30 JS syntax, 46 routes, traversal) |
+| `verify-image.mjs` (offline) | 9/9 pass (strict PNG fixture/negative decode, color + straight-alpha xxt parity, synthetic tolerance, mock AMR contract, secret scan) |
 | `verify-emulator.sh` on release APK (`RBAPK_LIVE_DUAL=1`, round 2, prior APK) | **PASS 50/50** — install, launch, 24 HTTP/command/frame/press/spatial/settings/services/catalog/self-improve checks, 4 tabs + studio DOM markers (316 nodes) + scroll, no crashes, secret scan, live read-only DualSense relay **250 reports @ 250.1 Hz `/spatial` matches reference**, clean stop/ports |
 | `verify-emulator.sh` on round-3 release APK (`--no-live`, `ANDYPIP_GPU=swiftshader_indirect`) | **PASS 49/49 + 1 SKIP** (live DualSense skipped: no controller attached) — install, launch, HTTP/command/frame/press/spatial/settings/services/catalog/self-improve, 4 tabs with screenshots + studio scroll/DOM (316 nodes), no crashes, secret scan, clean stop/ports. Host GPU was fully occupied (`nvidia-smi`: 11.5 GiB/12.2 GiB), so `-gpu host` produced all-black screenshots; `ANDYPIP_GPU=swiftshader_indirect` renders correctly |
 | Spatial fixture parity | Kotlin 39/39 and host CLI 39/39 match golden text + base snapshot (tol 1e-9); extensions JSON present |

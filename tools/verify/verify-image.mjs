@@ -966,14 +966,78 @@ async function checkXxtPngStraightAlpha({ root, golden, evidence }) {
   } else {
     problems.push('sample.png missing');
   }
+  const negative = [];
+  const rejects = async (label, fn) => {
+    let error = null;
+    try {
+      await fn();
+    } catch (err) {
+      error = err;
+    }
+    if (!error) {
+      problems.push(`${label}: expected rejection but decode succeeded`);
+      negative.push({ label, rejected: false });
+      return null;
+    }
+    negative.push({
+      label,
+      rejected: true,
+      message: String(error.message || error).slice(0, 140),
+      code: typeof error.code === 'string' ? error.code : null,
+    });
+    return error;
+  };
+  const smallRgba = readFileSync(join(fixturesDir, 'small-rgba.png'));
+  await rejects('bad-crc', () => mod.decodePngStraight(new Uint8Array(flipChunkCrc(smallRgba, 'IDAT'))));
+  await rejects('truncated', () => mod.decodePngStraight(new Uint8Array(smallRgba.subarray(0, smallRgba.length - 8))));
+  const tooLarge = await rejects('maxPixels', () => mod.decodePngStraight(new Uint8Array(smallRgba), { maxPixels: 1 }));
+  if (!tooLarge || tooLarge.code !== 'PNG_TOO_LARGE') problems.push('maxPixels rejection must carry code PNG_TOO_LARGE');
+  const twoByTwoRaw = deflateSync(makeRgb8Raw(2, 2, [1, 2, 3]));
+  const interlacedPng = Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', buildIhdr({ width: 2, height: 2, bitDepth: 8, colorType: 2, interlace: 1 })),
+    pngChunk('IDAT', twoByTwoRaw),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  const interlacedResult = await mod.decodePngStraight(new Uint8Array(interlacedPng));
+  if (interlacedResult !== null) problems.push('interlaced PNG must return null for canvas fallback');
+  const oversizedInterlaced = await rejects('oversized-interlaced', () => mod.decodePngStraight(new Uint8Array(interlacedPng), { maxPixels: 1 }));
+  if (!oversizedInterlaced || oversizedInterlaced.code !== 'PNG_TOO_LARGE') {
+    problems.push('oversized interlaced PNG must reject with PNG_TOO_LARGE before fallback');
+  }
+  const badInterlacePng = Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', buildIhdr({ width: 2, height: 2, bitDepth: 8, colorType: 2, interlace: 2 })),
+    pngChunk('IDAT', twoByTwoRaw),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  await rejects('invalid-interlace', () => mod.decodePngStraight(new Uint8Array(badInterlacePng)));
+  const trnsBeforePlte = Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', buildIhdr({ width: 1, height: 1, bitDepth: 8, colorType: 2 })),
+    pngChunk('tRNS', Buffer.from([0, 0, 0, 1, 0, 2])),
+    pngChunk('PLTE', Buffer.from([1, 2, 3])),
+    pngChunk('IDAT', deflateSync(makeRgb8Raw(1, 1, [1, 2, 3]))),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  await rejects('trns-before-plte', () => mod.decodePngStraight(new Uint8Array(trnsBeforePlte)));
+  const inflatedOverflow = Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', buildIhdr({ width: 1, height: 1, bitDepth: 8, colorType: 2 })),
+    pngChunk('IDAT', deflateSync(Buffer.alloc(64))),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  await rejects('inflated-overflow', () => mod.decodePngStraight(new Uint8Array(inflatedOverflow)));
+
   evidence.xxt_png_straight_alpha = {
     decoder: decoderPath,
     fixtures,
     transparent_points_checked: transparentChecked,
+    negative_checks: negative,
     ok: problems.length === 0,
   };
   if (problems.length > 0) throw new Error(problems.join('; '));
-  return { detail: `straight-alpha PNG decode verified across ${fixtures.length} fixtures (${transparentChecked} transparent point(s), no canvas premultiply; interlaced falls back)` };
+  return { detail: `straight-alpha PNG decode verified across ${fixtures.length} fixtures (${transparentChecked} transparent point(s), no canvas premultiply; interlaced falls back; ${negative.length} negative checks rejected)` };
 }
 
 async function checkSyntheticGeneratedContract({ golden, evidence }) {

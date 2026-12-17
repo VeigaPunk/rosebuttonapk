@@ -52,9 +52,32 @@ function toBytes(input) {
   return null;
 }
 
-async function inflateZlib(bytes) {
+async function inflateZlib(bytes, maxBytes) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`inflated data exceeds expected ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /**
@@ -63,7 +86,7 @@ async function inflateZlib(bytes) {
  * @param {Uint8Array|ArrayBuffer} input PNG bytes.
  * @param {{ maxPixels?: number }} [options] Maximum accepted width*height.
  * @returns {Promise<{ width: number, height: number, rgba: Uint8ClampedArray } | null>} null when
- *   the PNG needs the browser fallback (interlaced or no DecompressionStream).
+ *   the PNG needs the browser fallback (valid interlaced PNG or no DecompressionStream).
  */
 export async function decodePngStraight(input, options = {}) {
   if (typeof DecompressionStream !== "function" || typeof Blob !== "function") return null;
@@ -124,7 +147,7 @@ export async function decodePngStraight(input, options = {}) {
       if (!Object.prototype.hasOwnProperty.call(VALID_BIT_DEPTHS, colorType) || !VALID_BIT_DEPTHS[colorType].includes(bitDepth)) {
         throw new Error(`unsupported PNG color type ${colorType} / bit depth ${bitDepth}`);
       }
-      if (interlace !== 0) return null;
+      if (interlace !== 0 && interlace !== 1) throw new Error(`invalid PNG interlace method ${interlace}`);
       if (width * height > maxPixels) {
         const error = new Error(`PNG image ${width}×${height} exceeds ${maxPixels} pixels`);
         error.code = "PNG_TOO_LARGE";
@@ -132,10 +155,12 @@ export async function decodePngStraight(input, options = {}) {
         error.height = height;
         throw error;
       }
+      if (interlace === 1) return null;
       ihdr = { width, height, bitDepth, colorType };
     } else if (type === "PLTE") {
       if (sawIdat) throw new Error("PNG PLTE chunk must appear before IDAT");
       if (palette) throw new Error("duplicate PLTE chunk");
+      if (trns) throw new Error("PNG PLTE chunk must appear before tRNS");
       if (ihdr.colorType === 0 || ihdr.colorType === 4) throw new Error("PLTE chunk forbidden for grayscale");
       if (data.length === 0 || data.length % 3 !== 0 || data.length > 768) {
         throw new Error(`invalid PLTE length ${data.length}`);
@@ -190,7 +215,7 @@ export async function decodePngStraight(input, options = {}) {
   }
   let inflated;
   try {
-    inflated = await inflateZlib(compressed);
+    inflated = await inflateZlib(compressed, expectedRaw);
   } catch (error) {
     throw new Error(`PNG IDAT inflate failed: ${error instanceof Error ? error.message : String(error)}`);
   }
