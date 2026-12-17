@@ -48,7 +48,7 @@ function runCli(args, options = {}) {
   return { ...result, elapsedMs: Date.now() - started };
 }
 
-test("CLI clean run keeps all three candidates, prints JSON and writes summary/history", () => {
+test("CLI clean run keeps all four candidates, prints JSON and writes summary/history", () => {
   const out = tempOut("clean");
   const run = runCli(["--out", out, "--iterations", "16"]);
   assert.equal(run.status, EXIT_OK, run.stderr);
@@ -56,22 +56,24 @@ test("CLI clean run keeps all three candidates, prints JSON and writes summary/h
   assert.equal(summary.ok, true);
   assert.equal(summary.schema, "rosebutton.selfimprove.v1");
   assert.ok(summary.isolation === "bwrap" || summary.isolation === "child-process");
-  assert.equal(summary.rounds.length, 3);
+  assert.equal(summary.rounds.length, 4);
   assert.deepEqual(summary.rounds.map((r) => [r.round, r.target, r.candidate]), [
     [1, "color", "color-memo-v1"],
     [2, "pixel", "pixel-cache-v1"],
     [3, "pixel", "pixel-slice-v1"],
+    [4, "pixel", "pixel-sextet-v1"],
   ]);
-  assert.equal(summary.strategies.length, 3);
+  assert.equal(summary.strategies.length, 4);
   const colorRound = summary.rounds.find((r) => r.target === "color");
   const cacheRound = summary.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-cache-v1");
   const sliceRound = summary.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-slice-v1");
+  const sextetRound = summary.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-sextet-v1");
   assert.equal(colorRound.guard_pass, true);
   assert.equal(colorRound.kept, true);
   assert.equal(colorRound.reason, "kept");
   assert.ok(colorRound.candidate_ms < colorRound.baseline_ms);
   assert.equal(summary.best.strategy, "color-memo-v1");
-  assert.equal(summary.summary.kept, 3);
+  assert.equal(summary.summary.kept, 4);
   assert.equal(summary.summary.rejected, 0);
   assert.equal(summary.summary.guardFailures, 0);
   assert.ok(summary.summary.speedup > 1);
@@ -82,14 +84,19 @@ test("CLI clean run keeps all three candidates, prints JSON and writes summary/h
   assert.equal(sliceRound.kept, true);
   assert.ok(sliceRound.candidate_ms < sliceRound.baseline_ms);
   assert.ok(sliceRound.candidate_ms < cacheRound.candidate_ms);
+  assert.equal(sextetRound.guard_pass, true);
+  assert.equal(sextetRound.kept, true);
+  assert.ok(sextetRound.candidate_ms < sextetRound.baseline_ms);
   assert.equal(summary.pixel.kept, true);
   assert.equal(summary.pixel.candidate_ms, cacheRound.candidate_ms);
   assert.equal(summary.pixelSlice.kept, true);
   assert.equal(summary.pixelSlice.candidate_ms, sliceRound.candidate_ms);
+  assert.equal(summary.pixelSextet.kept, true);
+  assert.equal(summary.pixelSextet.candidate_ms, sextetRound.candidate_ms);
   assert.deepEqual(fs.readdirSync(out).sort(), ["history.json", "summary.json"]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "summary.json"), "utf8")), summary);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "history.json"), "utf8")), summary.history);
-  assert.equal(summary.history.length, 3);
+  assert.equal(summary.history.length, 4);
 });
 
 test("CLI --rounds 2 stays backward compatible (color + pixel-cache-v1, no pixelSlice)", () => {
@@ -103,7 +110,21 @@ test("CLI --rounds 2 stays backward compatible (color + pixel-cache-v1, no pixel
   assert.equal(summary.summary.kept, 2);
   assert.equal(summary.pixel.kept, true);
   assert.equal(summary.pixelSlice, null);
+  assert.equal(summary.pixelSextet, null);
   assert.equal(summary.history.length, 2);
+});
+
+test("CLI --rounds 3 stops at pixel-slice-v1 (color + cache + slice, no pixelSextet)", () => {
+  const out = tempOut("rounds3");
+  const run = runCli(["--out", out, "--rounds", "3", "--iterations", "16"]);
+  assert.equal(run.status, EXIT_OK, run.stderr);
+  const summary = JSON.parse(run.stdout);
+  assert.equal(summary.ok, true);
+  assert.equal(summary.rounds.length, 3);
+  assert.deepEqual(summary.rounds.map((r) => r.candidate), ["color-memo-v1", "pixel-cache-v1", "pixel-slice-v1"]);
+  assert.equal(summary.pixelSlice.kept, true);
+  assert.equal(summary.pixelSextet, null);
+  assert.equal(summary.history.length, 3);
 });
 
 test("CLI bad-guard candidate fails nonzero and records a rejected color round while pixel rounds keep", () => {
@@ -113,7 +134,7 @@ test("CLI bad-guard candidate fails nonzero and records a rejected color round w
   const summary = JSON.parse(run.stdout);
   assert.equal(summary.ok, false);
   assert.equal(summary.error.code, "E_GUARD");
-  assert.equal(summary.rounds.length, 3);
+  assert.equal(summary.rounds.length, 4);
   const round = summary.rounds.find((r) => r.target === "color");
   assert.equal(round.guard_pass, false);
   assert.equal(round.kept, false);
@@ -121,11 +142,12 @@ test("CLI bad-guard candidate fails nonzero and records a rejected color round w
   assert.ok(round.guard_errors.length > 0);
   assert.ok(round.guard_errors.some((e) => /guard digest mismatch|mutation-safety digest mismatch/.test(e)));
   const pixelRounds = summary.rounds.filter((r) => r.target === "pixel");
-  assert.deepEqual(pixelRounds.map((r) => r.candidate), ["pixel-cache-v1", "pixel-slice-v1"]);
+  assert.deepEqual(pixelRounds.map((r) => r.candidate), ["pixel-cache-v1", "pixel-slice-v1", "pixel-sextet-v1"]);
   assert.ok(pixelRounds.every((r) => r.guard_pass === true && r.kept === true));
   assert.equal(summary.pixel.kept, true);
   assert.equal(summary.pixelSlice.kept, true);
-  assert.equal(summary.summary.kept, 2);
+  assert.equal(summary.pixelSextet.kept, true);
+  assert.equal(summary.summary.kept, 3);
   assert.equal(summary.summary.rejected, 1);
   assert.equal(summary.summary.guardFailures, 1);
   assert.equal(summary.best.strategy, "baseline");
@@ -143,16 +165,17 @@ test("CLI bad-cache candidate is rejected by mutation guard while both pixel rou
   const summary = JSON.parse(run.stdout);
   assert.equal(summary.ok, false);
   assert.equal(summary.error.code, "E_GUARD");
-  assert.equal(summary.rounds.length, 3);
+  assert.equal(summary.rounds.length, 4);
   const colorRound = summary.rounds.find((r) => r.target === "color");
   assert.equal(colorRound.guard_pass, false);
   assert.equal(colorRound.kept, false);
   assert.equal(colorRound.reason, "guard_failed");
   assert.ok(colorRound.guard_errors.some((e) => /mutation|formatAll/i.test(e)));
   const pixelRounds = summary.rounds.filter((r) => r.target === "pixel");
-  assert.deepEqual(pixelRounds.map((r) => r.candidate), ["pixel-cache-v1", "pixel-slice-v1"]);
+  assert.deepEqual(pixelRounds.map((r) => r.candidate), ["pixel-cache-v1", "pixel-slice-v1", "pixel-sextet-v1"]);
   assert.ok(pixelRounds.every((r) => r.guard_pass === true && r.kept === true));
-  assert.equal(summary.summary.kept, 2);
+  assert.equal(summary.pixelSextet.kept, true);
+  assert.equal(summary.summary.kept, 3);
   assert.equal(summary.summary.rejected, 1);
   assert.equal(summary.summary.guardFailures, 1);
   assert.equal(summary.best.strategy, "baseline");
@@ -195,6 +218,10 @@ test("CLI usage and fixture errors exit 4", () => {
   assert.equal(badIterations.status, EXIT_USAGE);
   assert.equal(JSON.parse(badIterations.stderr).error.code, "E_ARGUMENT");
 
+  const badRounds = runCli(["--out", out, "--rounds", "5"]);
+  assert.equal(badRounds.status, EXIT_USAGE);
+  assert.equal(JSON.parse(badRounds.stderr).error.code, "E_ARGUMENT");
+
   const missingCandidate = runCli(["--out", tempOut("missing"), "--candidate", path.join(candidates, "does-not-exist.mjs")]);
   assert.equal(missingCandidate.status, EXIT_USAGE, missingCandidate.stderr);
   assert.equal(JSON.parse(missingCandidate.stdout).error.code, "E_FIXTURE");
@@ -229,6 +256,7 @@ test("CLI --selftest runs all host and engine adversarial checks", () => {
   const cleanCheck = selftest.checks.find((check) => check.id === "clean_good_candidate_keeps");
   assert.ok(cleanCheck);
   assert.match(cleanCheck.detail, /slice/);
+  assert.match(cleanCheck.detail, /sextet/);
   assert.ok(fs.existsSync(path.join(out, "selftest.json")));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "selftest.json"), "utf8")), selftest);
 });
