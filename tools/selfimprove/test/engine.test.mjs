@@ -8,6 +8,12 @@ import { fileURLToPath } from "node:url";
 import * as engine from "../../../web/self-improve/engine.mjs";
 import * as color from "../../../app/src/main/assets/rosebuttonxxt/src/color/index.js";
 import { decodePngBytes } from "../png.mjs";
+import {
+  createSlicePixelSampler,
+  createBaselinePixelSampler,
+  createCachedPixelSampler,
+  samplePixel,
+} from "../protocol.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..", "..", "..");
@@ -41,7 +47,7 @@ const tinyColorFixtures = {
   color: { colors: ["#ff0000", "rgb(0 128 255)", "notacolor"], rgba8: [[255, 0, 0, 255]] },
 };
 
-test("engine exposes exactly the four finalized exports and both strategy descriptors", () => {
+test("engine exposes exactly the four finalized exports and three strategy descriptors", () => {
   assert.deepEqual(Object.keys(engine).sort(), [
     "ENGINE_VERSION",
     "adversarialSelfTest",
@@ -50,10 +56,11 @@ test("engine exposes exactly the four finalized exports and both strategy descri
   ]);
   assert.equal(engine.ENGINE_VERSION, "rosebutton.selfimprove.v1");
   const list = engine.listStrategies();
-  assert.equal(list.length, 2);
+  assert.equal(list.length, 3);
   assert.deepEqual(list.map((s) => [s.id, s.target]), [
     ["color-memo-v1", "color"],
     ["pixel-cache-v1", "pixel"],
+    ["pixel-slice-v1", "pixel"],
   ]);
   for (const strategy of list) {
     assert.deepEqual(Object.keys(strategy).sort(), ["description", "id", "label", "target"]);
@@ -118,21 +125,107 @@ test("engine golden digest matches the committed host golden and rejects a wrong
   assert.equal(bad.summary.speedup, null);
 });
 
-test("pixel target validates golden points and invalid coordinates and keeps cached sampling", async () => {
+test("pixel target validates golden points and invalid coordinates and keeps cached and slice sampling", async () => {
   const fixture = samplePixelFixture();
   const result = await engine.runSelfImprove({ color, fixtures: { pixel: fixture } });
   assert.equal(result.ok, true, JSON.stringify(result.error));
-  assert.equal(result.rounds.length, 2);
-  const pixelRound = result.rounds.find((round) => round.target === "pixel");
-  assert.ok(pixelRound);
-  assert.equal(pixelRound.candidate, "pixel-cache-v1");
-  assert.equal(pixelRound.guard_pass, true);
-  assert.deepEqual(pixelRound.guard_errors, []);
-  assert.equal(pixelRound.kept, true);
-  assert.equal(pixelRound.reason, "kept");
-  assert.ok(pixelRound.candidate_ms < pixelRound.baseline_ms);
-  assert.equal(result.summary.kept, 2);
-  assert.equal(result.history.length, 2);
+  assert.equal(result.rounds.length, 3);
+  assert.deepEqual(result.rounds.map((round) => [round.round, round.target, round.candidate]), [
+    [1, "color", "color-memo-v1"],
+    [2, "pixel", "pixel-cache-v1"],
+    [3, "pixel", "pixel-slice-v1"],
+  ]);
+  const cacheRound = result.rounds.find((round) => round.candidate === "pixel-cache-v1");
+  const sliceRound = result.rounds.find((round) => round.candidate === "pixel-slice-v1");
+  for (const round of [cacheRound, sliceRound]) {
+    assert.equal(round.guard_pass, true);
+    assert.deepEqual(round.guard_errors, []);
+    assert.equal(round.kept, true);
+    assert.equal(round.reason, "kept");
+    assert.ok(round.candidate_ms < round.baseline_ms);
+    assert.equal(round.best_ms, round.candidate_ms);
+  }
+  assert.ok(sliceRound.candidate_ms < cacheRound.candidate_ms);
+  assert.equal(result.summary.kept, 3);
+  assert.equal(result.summary.rejected, 0);
+  assert.equal(result.summary.guardFailures, 0);
+  assert.equal(result.history.length, 3);
+});
+
+test("pixel rounds select color, pixel-cache-v1 and pixel-slice-v1 without exceeding the cap", async () => {
+  const fixture = samplePixelFixture();
+  const one = await engine.runSelfImprove({ color, fixtures: { pixel: fixture }, rounds: 1, iterations: 2, now: stepClock() });
+  assert.equal(one.ok, true, JSON.stringify(one.error));
+  assert.deepEqual(one.rounds.map((round) => round.candidate), ["color-memo-v1"]);
+  assert.equal(one.summary.kept, 0);
+  assert.equal(one.summary.rejected, 1);
+
+  const two = await engine.runSelfImprove({ color, fixtures: { pixel: fixture }, rounds: 2, iterations: 2, now: stepClock() });
+  assert.equal(two.ok, true, JSON.stringify(two.error));
+  assert.deepEqual(two.rounds.map((round) => [round.round, round.target, round.candidate]), [
+    [1, "color", "color-memo-v1"],
+    [2, "pixel", "pixel-cache-v1"],
+  ]);
+  assert.ok(two.rounds.every((round) => round.guard_pass && !round.kept && round.reason === "no_improvement"));
+  assert.equal(two.history.length, 2);
+
+  const three = await engine.runSelfImprove({ color, fixtures: { pixel: fixture }, rounds: 3, iterations: 2, now: stepClock() });
+  assert.equal(three.ok, true, JSON.stringify(three.error));
+  assert.deepEqual(three.rounds.map((round) => round.candidate), ["color-memo-v1", "pixel-cache-v1", "pixel-slice-v1"]);
+  assert.ok(three.rounds.every((round) => round.guard_pass && !round.kept && round.reason === "no_improvement"));
+  assert.equal(three.history.length, 3);
+});
+
+test("protocol slice sampler matches full decode for every residue, raw fixtures, invalid probes and mutation", () => {
+  const fixture = samplePixelFixture();
+  const slice = createSlicePixelSampler(fixture);
+  const cached = createCachedPixelSampler(fixture);
+  for (const point of fixture.points) {
+    assert.deepEqual(slice.sample(point.x, point.y), cached.sample(point.x, point.y));
+    assert.deepEqual(slice.sample(point.x, point.y).rgba, point.rgba);
+  }
+  for (const entry of fixture.invalid) {
+    assert.deepEqual(slice.sample(entry.x, entry.y), cached.sample(entry.x, entry.y));
+  }
+  for (const probe of [NaN, Infinity, "0", undefined, null, -0, 0.5, 1000]) {
+    assert.deepEqual(slice.sample(probe, 0), cached.sample(probe, 0));
+    assert.deepEqual(slice.sample(0, probe), cached.sample(0, probe));
+  }
+  const mutated = slice.sample(fixture.points[0].x, fixture.points[0].y);
+  mutated.rgba[0] = (mutated.rgba[0] + 1) % 256;
+  mutated.rgba.push(99);
+  assert.deepEqual(slice.sample(fixture.points[0].x, fixture.points[0].y).rgba, fixture.points[0].rgba);
+
+  const sizes = [[1, 1], [2, 1], [2, 2], [3, 1], [5, 3], [7, 2], [199, 1]];
+  for (const [width, height] of sizes) {
+    const bytes = new Array(width * height * 4);
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = (i * 37 + 11) & 255;
+    const encoded = {
+      width,
+      height,
+      encodedRgba: Buffer.from(bytes).toString("base64"),
+    };
+    const encodedBytes = Buffer.from(encoded.encodedRgba, "base64");
+    const encodedSlice = createSlicePixelSampler(encoded);
+    const rawSlice = createSlicePixelSampler({ width, height, rgba: bytes });
+    const baseline = createBaselinePixelSampler(encoded);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const expected = samplePixel(encodedBytes, width, height, x, y);
+        assert.deepEqual(encodedSlice.sample(x, y), baseline.sample(x, y));
+        assert.deepEqual(encodedSlice.sample(x, y), expected);
+        assert.deepEqual(rawSlice.sample(x, y), expected);
+      }
+    }
+  }
+
+  assert.throws(() => createSlicePixelSampler({ ...fixture, encodedRgba: fixture.encodedRgba.slice(0, -4) }));
+  assert.throws(() => createSlicePixelSampler({ width: 2, height: 2, rgba: [1, 2, 3] }));
+  assert.throws(() => createSlicePixelSampler({ width: 2, height: 2 }));
+  const badChar = { width: 1, height: 1, encodedRgba: "!!!!!!!!" };
+  assert.throws(() => createSlicePixelSampler(badChar).sample(0, 0), /base64/);
+  const badPadding = { width: 1, height: 1, encodedRgba: "AAECAw=A" };
+  assert.throws(() => createSlicePixelSampler(badPadding).sample(0, 0), /padding/);
 });
 
 test("pixel fixture tampering (wrong golden pixel, bad base64) fails closed", async () => {
@@ -270,11 +363,13 @@ test("adversarialSelfTest passes with and without a pixel fixture and reports ch
     assert.equal(typeof check.id, "string");
     assert.equal(typeof check.detail, "string");
   }
-  assert.ok(withPixel.checks.some((c) => c.id === "pixel_guard_and_invalid_coordinates" && !/skipped/.test(c.detail)));
+  const pixelCheck = withPixel.checks.find((c) => c.id === "pixel_guard_and_invalid_coordinates");
+  assert.ok(pixelCheck && !/skipped/.test(pixelCheck.detail));
+  assert.match(pixelCheck.detail, /slice/);
 
   const withoutPixel = await engine.adversarialSelfTest({ color });
   assert.equal(withoutPixel.ok, true, JSON.stringify(withoutPixel.checks.filter((c) => !c.ok)));
-  const pixelCheck = withoutPixel.checks.find((c) => c.id === "pixel_guard_and_invalid_coordinates");
-  assert.equal(pixelCheck.ok, true);
-  assert.match(pixelCheck.detail, /skipped/);
+  const skippedPixelCheck = withoutPixel.checks.find((c) => c.id === "pixel_guard_and_invalid_coordinates");
+  assert.equal(skippedPixelCheck.ok, true);
+  assert.match(skippedPixelCheck.detail, /skipped/);
 });
