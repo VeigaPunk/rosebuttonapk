@@ -217,6 +217,7 @@ function copyXxtSnapshot(destDir) {
   // Repository-owned Android page and bundled sample image.
   copyFile(join(REPO_ROOT, "web", "xxt-android.html"), join(destDir, "index.html"));
   copyFile(join(REPO_ROOT, "web", "xxt-android.js"), join(destDir, "xxt-android.js"));
+  copyFile(join(REPO_ROOT, "web", "xxt-png.mjs"), join(destDir, "xxt-png.mjs"));
   const sampleSrc = join(XXT_DIR, "tools", "e2e", "fixtures", "quad.png");
   copyFile(sampleSrc, join(destDir, "sample.png"));
   const sample = readFileSync(sampleSrc);
@@ -233,7 +234,7 @@ function copyXxtSnapshot(destDir) {
     `- Source commit: \`${commit}\` (${short})`,
     `- Source commit date: ${date}`,
     "- Snapshot (Android-reachable whitelist): `icons/icon32.png`, `src/color/`, `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).",
-    "- Android page: `web/xxt-android.html` -> `index.html`, `web/xxt-android.js` -> `xxt-android.js` (repository-owned; uses the real ES modules under `./src/` with no `chrome.*` APIs).",
+    "- Android page: `web/xxt-android.html` -> `index.html`, `web/xxt-android.js` -> `xxt-android.js`, `web/xxt-png.mjs` -> `xxt-png.mjs` (repository-owned; uses the real ES modules under `./src/` with no `chrome.*` APIs).",
     `- Sample image: \`tools/e2e/fixtures/quad.png\` -> \`sample.png\` (${sample.length} bytes, sha256 \`${sha256(sample)}\`).`,
   ];
   writeFileSync(join(destDir, "PROVENANCE.md"), `${lines.join("\n")}\n`);

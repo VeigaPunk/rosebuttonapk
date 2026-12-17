@@ -201,12 +201,15 @@ storage (`saveSelfImproveHistory`/`selfImproveHistory`).
 
 ### Spatial from the DualSense
 
-`/spatial` returns the exact `rb_spatial` snapshot for the current window: `window_ms`,
-`transport`, `rate_hz`, `reports`, `pose` (`pitch_deg`, `roll_deg`, `tilt`), `nav`, `sticks`,
-`dpad`, `touches`, plus JSON-only `extensions.yaw_delta_deg` and
-`extensions.orientation_quaternion`. `/spatial.text`/`RosebuttonNative.spatial()` returns the
-bounded one-line text format. Simple BT reports lacking IMU are excluded from windows; a live
-USB capture verified 250 reports at 250.1 Hz against the host reference.
+`/spatial` returns `{ok:true,text,spatial}` (or `{ok:false,code:"E_NO_DATA",...}` before usable
+IMU frames arrive). `spatial` is the exact `rb_spatial` snapshot for the current window:
+`window_ms`, `transport`, `rate_hz`, `reports`, `pose` (`pitch_deg`, `roll_deg`, `tilt`), `nav`,
+`sticks`, `dpad`, `touches`, plus JSON-only `extensions` (`tilt_from_flat_deg`,
+`yaw_delta_deg`, `orientation_quaternion`, `motion_magnitude_g`, `rotation_magnitude_deg`).
+`RosebuttonNative.spatial()` / `spatialWindow(ms)` return the same JSON envelope, whose `text`
+field is the bounded one-line `rb_spatial` format (there is no `/spatial.text` route). Simple BT
+reports lacking IMU are excluded from windows; a live USB capture verified 250 reports at
+250.1 Hz against the host reference.
 
 ## Android bridge API
 

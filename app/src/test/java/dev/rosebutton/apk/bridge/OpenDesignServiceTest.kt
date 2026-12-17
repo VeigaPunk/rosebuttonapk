@@ -113,6 +113,7 @@ class OpenDesignServiceTest {
         network: Boolean = true,
         exportOps: ImageExportOps? = null,
         externalOps: ExternalOpenOps? = null,
+        probeClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     ): OpenDesignService = OpenDesignService(
         settingsStore = SettingsStore(backend),
         bundledCatalogLoader = { bundledJson() },
@@ -125,6 +126,7 @@ class OpenDesignServiceTest {
         loopbackProbe = { Json.obj("configured" to true, "ok" to true, "status" to 200, "latency_ms" to 0L) },
         nowIso = { "2026-12-16T00:00:00Z" },
         pollSleeper = {},
+        probeClockMs = probeClockMs,
     )
 
     private fun obj(text: String): JSONObject = JSONObject(text)
@@ -526,5 +528,79 @@ class OpenDesignServiceTest {
         assertEquals(0, offlineTransport.requests.size)
         assertEquals(true, obj(offlineText).getBoolean("ok"))
         assertEquals(true, obj(offlineText).getJSONObject("services").getJSONObject("loopbackBridge").getBoolean("ok"))
+    }
+
+    @Test
+    fun probeServicesStopsAtTotalBudgetAndReportsETimeout() {
+        val transport = FakeTransport()
+        var now = 0L
+        val svc = service(transport, probeClockMs = { now })
+        assertTrue(
+            obj(
+                svc.saveSettingsJson(
+                    """
+                    {"openDesign":{"baseUrl":"http://127.0.0.1:9000/api/v1/media","apiKey":"sk-canary-budget-secret-123456"},
+                     "hostRelay":{"url":"http://127.0.0.1:9001","token":"relay-canary-budget-123456"},
+                     "localModel":{"url":"http://127.0.0.1:9002"},
+                     "probeTimeoutMs":5000}
+                    """.trimIndent(),
+                ),
+            ).getBoolean("ok"),
+        )
+        transport.handler = { req ->
+            // Worst case: connect and read each burn the full phase timeout.
+            now += req.connectTimeoutMs.toLong() * 2L
+            OpenDesignHttpResponse(200, "{}".toByteArray())
+        }
+        val text = svc.probeServicesJson()
+        assertFalse(text.contains("sk-canary-budget-secret-123456"))
+        assertFalse(text.contains("relay-canary-budget-123456"))
+        val services = obj(text).getJSONObject("services")
+        assertEquals(2, transport.requests.size)
+        assertEquals(5000, transport.requests[0].connectTimeoutMs)
+        assertEquals(5000, transport.requests[1].connectTimeoutMs)
+        assertEquals(true, services.getJSONObject("openDesign").getBoolean("ok"))
+        assertEquals(true, services.getJSONObject("publicCatalog").getBoolean("ok"))
+        for (name in listOf("hostRelay", "localModel")) {
+            val entry = services.getJSONObject(name)
+            assertEquals(true, entry.getBoolean("configured"))
+            assertEquals(false, entry.getBoolean("ok"))
+            assertEquals("E_TIMEOUT", entry.getString("error"))
+            assertEquals(0, entry.getLong("latency_ms"))
+        }
+        assertTrue(now <= OpenDesignService.PROBE_TOTAL_BUDGET_MS)
+        assertEquals(OpenDesignService.PROBE_TOTAL_BUDGET_MS, now)
+    }
+
+    @Test
+    fun probeServicesShrinksPhaseTimeoutToRemainingBudget() {
+        val transport = FakeTransport()
+        var now = 0L
+        val svc = service(transport, probeClockMs = { now })
+        assertTrue(
+            obj(
+                svc.saveSettingsJson(
+                    """
+                    {"openDesign":{"baseUrl":"http://127.0.0.1:9000/api/v1/media","apiKey":"sk-canary-shrink-secret-123456"},
+                     "hostRelay":{"url":"http://127.0.0.1:9001","token":"relay-canary-shrink-123456"},
+                     "localModel":{"url":"http://127.0.0.1:9002"},
+                     "probeTimeoutMs":5000}
+                    """.trimIndent(),
+                ),
+            ).getBoolean("ok"),
+        )
+        transport.handler = {
+            now += 4000L
+            OpenDesignHttpResponse(200, "{}".toByteArray())
+        }
+        val services = obj(svc.probeServicesJson()).getJSONObject("services")
+        assertEquals(4, transport.requests.size)
+        assertEquals(listOf(5000, 5000, 5000, 4000), transport.requests.map { it.connectTimeoutMs })
+        assertEquals(listOf(5000, 5000, 5000, 4000), transport.requests.map { it.readTimeoutMs })
+        for (name in listOf("openDesign", "publicCatalog", "hostRelay", "localModel")) {
+            assertEquals(true, services.getJSONObject(name).getBoolean("ok"))
+        }
+        assertEquals(16000L, now)
+        assertTrue(now <= OpenDesignService.PROBE_TOTAL_BUDGET_MS)
     }
 }

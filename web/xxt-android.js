@@ -5,6 +5,7 @@ import * as color from "./src/color/index.js";
 import * as font from "./src/font/index.js";
 import { renderFamilies, renderResult } from "./src/ui/render.js";
 import { copyButton, node } from "./src/ui/dom.js";
+import { decodePngStraight } from "./xxt-png.mjs";
 
 const core = {
   formatAll: color.formatAll,
@@ -237,6 +238,26 @@ function validateImageDimensions(width, height, name) {
   }
 }
 
+// PNGs decode straight from bytes so alpha is never premultiplied by a canvas. Unsupported
+// PNGs (interlaced) and corrupt files fall back to the browser decoder below.
+async function decodePngExact(bytes, name) {
+  let decoded;
+  try {
+    decoded = await decodePngStraight(bytes, { maxPixels: MAX_PIXELS });
+  } catch (error) {
+    if (error && error.code === "PNG_TOO_LARGE") {
+      throw new Error(`Cannot decode ${name}: ${error.width}×${error.height} is too large. The maximum supported size is 2048×2048 pixels (${MAX_PIXELS} pixels).`);
+    }
+    return null;
+  }
+  if (!decoded) return null;
+  validateImageDimensions(decoded.width, decoded.height, name);
+  if (!decoded.rgba || decoded.rgba.length !== decoded.width * decoded.height * 4) {
+    throw new Error(`Cannot decode ${name}: the image pixels could not be read.`);
+  }
+  return { width: decoded.width, height: decoded.height, rgba: decoded.rgba, decoder: "png-straight" };
+}
+
 function readRgbaPixels(source, width, height, name) {
   let context = null;
   if (typeof OffscreenCanvas === "function") {
@@ -298,7 +319,11 @@ function decodeWithImageElement(url, name) {
   });
 }
 
-async function decodeImageBlob(blob, name, previewUrl) {
+async function decodeImageBlob(blob, name, previewUrl, bytes, format) {
+  if (format === "png" && bytes) {
+    const exact = await decodePngExact(bytes, name);
+    if (exact) return exact;
+  }
   if (typeof createImageBitmap !== "function") {
     return decodeWithImageElement(previewUrl, name);
   }
@@ -309,7 +334,7 @@ async function decodeImageBlob(blob, name, previewUrl) {
       premultiplyAlpha: "none",
     });
   } catch {
-    throw new Error(`Cannot decode ${name}: the image could not be read.`);
+    return decodeWithImageElement(previewUrl, name);
   }
   try {
     const width = bitmap?.width;
@@ -523,7 +548,7 @@ async function onPixelFileChange() {
   }
   let decoded;
   try {
-    decoded = await decodeImageBlob(blob, name, previewUrl);
+    decoded = await decodeImageBlob(blob, name, previewUrl, bytes, format);
   } catch (error) {
     URL.revokeObjectURL(previewUrl);
     if (revision === fileReadRevision) showPixelError(messageOf(error));

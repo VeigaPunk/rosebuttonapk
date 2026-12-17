@@ -898,6 +898,84 @@ async function checkColorParity({ root, golden, evidence }) {
   return { detail: `registry=43 exact order; ${colorResults.length} RGBA rows x 43 rows checked (${rowAssertions} golden text assertions); ${parseResults.length} parse cases; #40924d80 -> ${hex8Text}; alpha 128/255 -> ${alphaRgb}` };
 }
 
+async function checkXxtPngStraightAlpha({ root, golden, evidence }) {
+  const decoderPath = join(root, 'app/src/main/assets/rosebuttonxxt/xxt-png.mjs');
+  if (!existsSync(decoderPath)) throw new Error(`xxt PNG decoder missing at ${decoderPath}`);
+  const mod = await import(pathToFileURL(decoderPath).href);
+  if (typeof mod.decodePngStraight !== 'function') {
+    throw new Error('xxt-png.mjs does not export decodePngStraight');
+  }
+  const fixturesDir = join(root, 'fixtures/image');
+  const problems = [];
+  const fixtures = [];
+  let transparentChecked = 0;
+  for (const [name, spec] of Object.entries(golden.fixtures || {})) {
+    const file = join(fixturesDir, name);
+    if (!existsSync(file)) {
+      problems.push(`fixture missing: ${name}`);
+      continue;
+    }
+    const bytes = new Uint8Array(readFileSync(file));
+    if (spec.reject === 'interlaced') {
+      const decoded = await mod.decodePngStraight(bytes);
+      if (decoded !== null) problems.push(`${name}: interlaced PNG must return null for canvas fallback`);
+      fixtures.push({ name, fallback: decoded === null, ok: decoded === null });
+      continue;
+    }
+    const decoded = await mod.decodePngStraight(bytes, { maxPixels: 4 * 1024 * 1024 });
+    if (!decoded) {
+      problems.push(`${name}: decodePngStraight returned null`);
+      fixtures.push({ name, ok: false });
+      continue;
+    }
+    if (decoded.width !== spec.width || decoded.height !== spec.height) {
+      problems.push(`${name}: decoded ${decoded.width}x${decoded.height}, expected ${spec.width}x${spec.height}`);
+    }
+    let checked = 0;
+    let ok = true;
+    for (const point of spec.points || []) {
+      const off = (point.y * decoded.width + point.x) * 4;
+      const got = [decoded.rgba[off], decoded.rgba[off + 1], decoded.rgba[off + 2], decoded.rgba[off + 3]];
+      checked += 1;
+      if (!arraysEqual(got, point.rgba)) {
+        ok = false;
+        problems.push(`${name} (${point.x},${point.y}): expected rgba[${point.rgba.join(',')}] got rgba[${got.join(',')}]`);
+      }
+      if (point.rgba[3] === 0) transparentChecked += 1;
+    }
+    fixtures.push({ name, width: decoded.width, height: decoded.height, points_checked: checked, ok });
+  }
+  if (golden.sample?.path && existsSync(join(root, golden.sample.path))) {
+    const decoded = await mod.decodePngStraight(new Uint8Array(readFileSync(join(root, golden.sample.path))), { maxPixels: 4 * 1024 * 1024 });
+    if (!decoded) {
+      problems.push('sample.png: decodePngStraight returned null');
+    } else {
+      let checked = 0;
+      let ok = true;
+      for (const point of golden.sample.points || []) {
+        const off = (point.y * decoded.width + point.x) * 4;
+        const got = [decoded.rgba[off], decoded.rgba[off + 1], decoded.rgba[off + 2], decoded.rgba[off + 3]];
+        checked += 1;
+        if (!arraysEqual(got, point.rgba)) {
+          ok = false;
+          problems.push(`sample.png (${point.x},${point.y}): expected rgba[${point.rgba.join(',')}] got rgba[${got.join(',')}]`);
+        }
+      }
+      fixtures.push({ name: 'sample.png', width: decoded.width, height: decoded.height, points_checked: checked, ok });
+    }
+  } else {
+    problems.push('sample.png missing');
+  }
+  evidence.xxt_png_straight_alpha = {
+    decoder: decoderPath,
+    fixtures,
+    transparent_points_checked: transparentChecked,
+    ok: problems.length === 0,
+  };
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  return { detail: `straight-alpha PNG decode verified across ${fixtures.length} fixtures (${transparentChecked} transparent point(s), no canvas premultiply; interlaced falls back)` };
+}
+
 async function checkSyntheticGeneratedContract({ golden, evidence }) {
   const spec = golden.synthetic_red;
   const size = spec.size;
@@ -1584,10 +1662,12 @@ async function main() {
   if (golden) {
     await runCheck('sampleDecodeGolden', () => checkSampleDecodeGolden({ root, golden, evidence }));
     await runCheck('colorParity', () => checkColorParity({ root, golden, evidence }));
+    await runCheck('xxtPngStraightAlpha', () => checkXxtPngStraightAlpha({ root, golden, evidence }));
     await runCheck('syntheticGeneratedContract', () => checkSyntheticGeneratedContract({ golden, evidence }));
   } else {
     addCheck('sampleDecodeGolden', 'FAIL', 'golden.json unavailable');
     addCheck('colorParity', 'FAIL', 'golden.json unavailable');
+    addCheck('xxtPngStraightAlpha', 'FAIL', 'golden.json unavailable');
     addCheck('syntheticGeneratedContract', 'FAIL', 'golden.json unavailable');
   }
   await runCheck('mockAmr', () => checkMockAmr({ fixturesDir, evidence }));

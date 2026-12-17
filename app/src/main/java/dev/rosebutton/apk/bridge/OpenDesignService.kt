@@ -92,6 +92,7 @@ class OpenDesignService(
     },
     private val nowIso: () -> String = { OpenDesignSidecar.utcNow() },
     private val pollSleeper: (Long) -> Unit = { ms -> if (ms > 0) Thread.sleep(ms) },
+    private val probeClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val generatedStore = GeneratedImageStore(generatedRoot)
 
@@ -116,6 +117,8 @@ class OpenDesignService(
     // ------------------------------------------------------------------ settings
 
     fun settingsJson(): String = runJson { settingsStore.response() }
+
+    internal fun settingsValues(): SettingsValues = settingsStore.load()
 
     fun saveSettingsJson(json: String?): String = runJson {
         val result = settingsStore.save(json)
@@ -317,59 +320,69 @@ class OpenDesignService(
     fun probeServicesJson(): String = runJson {
         val values = settingsStore.load()
         val timeout = values.probeTimeoutMs.coerceIn(Settings.MIN_PROBE_TIMEOUT_MS, Settings.MAX_PROBE_TIMEOUT_MS)
+        val deadlineMs = probeClockMs() + PROBE_TOTAL_BUDGET_MS
         val services = LinkedHashMap<String, Any?>()
 
-        services["openDesign"] = if (values.hasApiKey && networkEnabled) {
-            probeHttp(
-                url = values.openDesignBaseUrl + OpenDesignWire.MODELS_QUERY,
-                authenticate = true,
-                baseUrl = values.openDesignBaseUrl,
-                apiKey = values.openDesignApiKey,
-                timeoutMs = timeout,
-                expectJson = false,
+        fun remainingBudgetMs(): Long = deadlineMs - probeClockMs()
+        fun probeOrTimeout(
+            configured: Boolean,
+            authenticate: Boolean,
+            url: String,
+            baseUrl: String,
+            apiKey: String?,
+            expectJson: Boolean,
+        ): LinkedHashMap<String, Any?> {
+            if (!configured || !networkEnabled) return noProbe(configured = configured)
+            val remaining = remainingBudgetMs()
+            if (remaining <= 0L) return probeBudgetExhausted()
+            // Connect and read can each consume a full timeout; half the remaining budget per phase
+            // keeps the sequential probes (1-4 HTTP requests) inside PROBE_TOTAL_BUDGET_MS.
+            val phaseTimeout = minOf(timeout.toLong(), maxOf(1L, remaining / 2L)).toInt()
+            return probeHttp(
+                url = url,
+                authenticate = authenticate,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                timeoutMs = phaseTimeout,
+                expectJson = expectJson,
             )
-        } else {
-            noProbe(configured = values.hasApiKey)
         }
 
-        services["publicCatalog"] = if (networkEnabled) {
-            probeHttp(
-                url = OpenDesignUrls.DEFAULT_PUBLIC_CATALOG_URL,
-                authenticate = false,
-                baseUrl = OpenDesignUrls.DEFAULT_MEDIA_BASE_URL,
-                apiKey = null,
-                timeoutMs = timeout,
-                expectJson = false,
-            )
-        } else {
-            noProbe(configured = true)
-        }
+        services["openDesign"] = probeOrTimeout(
+            configured = values.hasApiKey,
+            authenticate = true,
+            url = values.openDesignBaseUrl + OpenDesignWire.MODELS_QUERY,
+            baseUrl = values.openDesignBaseUrl,
+            apiKey = values.openDesignApiKey,
+            expectJson = false,
+        )
 
-        services["hostRelay"] = if (values.hostRelayUrl.isNotEmpty() && networkEnabled) {
-            probeHttp(
-                url = values.hostRelayUrl.trimEnd('/') + "/health",
-                authenticate = values.hasRelayToken,
-                baseUrl = values.hostRelayUrl,
-                apiKey = values.hostRelayToken.ifEmpty { null },
-                timeoutMs = timeout,
-                expectJson = true,
-            )
-        } else {
-            noProbe(configured = values.hostRelayUrl.isNotEmpty())
-        }
+        services["publicCatalog"] = probeOrTimeout(
+            configured = true,
+            authenticate = false,
+            url = OpenDesignUrls.DEFAULT_PUBLIC_CATALOG_URL,
+            baseUrl = OpenDesignUrls.DEFAULT_MEDIA_BASE_URL,
+            apiKey = null,
+            expectJson = false,
+        )
 
-        services["localModel"] = if (values.localModelUrl.isNotEmpty() && networkEnabled) {
-            probeHttp(
-                url = values.localModelUrl.trimEnd('/') + "/health",
-                authenticate = false,
-                baseUrl = values.localModelUrl,
-                apiKey = null,
-                timeoutMs = timeout,
-                expectJson = false,
-            )
-        } else {
-            noProbe(configured = values.localModelUrl.isNotEmpty())
-        }
+        services["hostRelay"] = probeOrTimeout(
+            configured = values.hostRelayUrl.isNotEmpty(),
+            authenticate = values.hasRelayToken,
+            url = values.hostRelayUrl.trimEnd('/') + "/health",
+            baseUrl = values.hostRelayUrl,
+            apiKey = values.hostRelayToken.ifEmpty { null },
+            expectJson = true,
+        )
+
+        services["localModel"] = probeOrTimeout(
+            configured = values.localModelUrl.isNotEmpty(),
+            authenticate = false,
+            url = values.localModelUrl.trimEnd('/') + "/health",
+            baseUrl = values.localModelUrl,
+            apiKey = null,
+            expectJson = false,
+        )
 
         services["loopbackBridge"] = try {
             sanitizeServiceEntry(loopbackProbe())
@@ -725,6 +738,9 @@ class OpenDesignService(
     private fun noProbe(configured: Boolean): LinkedHashMap<String, Any?> =
         Json.obj("configured" to configured, "ok" to false, "latency_ms" to 0L, "error" to "E_OFFLINE")
 
+    private fun probeBudgetExhausted(): LinkedHashMap<String, Any?> =
+        Json.obj("configured" to true, "ok" to false, "latency_ms" to 0L, "error" to "E_TIMEOUT")
+
     private fun probeHttp(
         url: String,
         authenticate: Boolean,
@@ -862,6 +878,7 @@ class OpenDesignService(
 
     companion object {
         private const val PROBE_MAX_BYTES = 4L * 1024 * 1024
+        const val PROBE_TOTAL_BUDGET_MS = 20_000L
 
         fun classpathBundledCatalog(): String? = try {
             OpenDesignService::class.java.classLoader?.getResourceAsStream("opendesign/models.json")

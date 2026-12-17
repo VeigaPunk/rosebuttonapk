@@ -1,0 +1,144 @@
+package dev.rosebutton.apk
+
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.BufferedReader
+import java.io.Closeable
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CopyOnWriteArrayList
+
+class BridgeSyncHostTest {
+    private class StubHost(
+        private val requiredAuthorization: String? = null,
+        private val statusOverride: Int? = null,
+    ) : Closeable {
+        private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val port: Int get() = server.localPort
+        val requestLines = CopyOnWriteArrayList<String>()
+        val authorizations = CopyOnWriteArrayList<String?>()
+        private val thread = Thread {
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
+                        val requestLine = reader.readLine()
+                        if (requestLine != null) {
+                            var auth: String? = null
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                if (line.startsWith("Authorization:", ignoreCase = true)) {
+                                    auth = line.substringAfter(':').trim()
+                                }
+                            }
+                            requestLines.add(requestLine)
+                            authorizations.add(auth)
+                            val status = statusOverride
+                                ?: if (requiredAuthorization == null || auth == requiredAuthorization) 200 else 401
+                            val body = if (status in 200..299) {
+                                """{"schema":"stub.host.v1","value":7}"""
+                            } else {
+                                """{"ok":false,"code":"E_UNAUTHORIZED"}"""
+                            }
+                            val bytes = body.toByteArray(Charsets.UTF_8)
+                            val reason = if (status in 200..299) "OK" else "Unauthorized"
+                            val head = "HTTP/1.1 $status $reason\r\n" +
+                                "Content-Type: application/json\r\n" +
+                                "Content-Length: ${bytes.size}\r\n" +
+                                "Connection: close\r\n\r\n"
+                            val out = socket.getOutputStream()
+                            out.write(head.toByteArray(Charsets.US_ASCII))
+                            out.write(bytes)
+                            out.flush()
+                        }
+                    }
+                } catch (_: Throwable) {
+                    if (server.isClosed) break
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        override fun close() {
+            runCatching { server.close() }
+            thread.join(2000)
+        }
+    }
+
+    @Before
+    fun setUp() {
+        BridgeRuntime.resetForTests()
+    }
+
+    @After
+    fun tearDown() {
+        BridgeRuntime.resetForTests()
+    }
+
+    @Test
+    fun syncHostSendsBearerTokenConfiguredForMatchingHostRelayOrigin() {
+        val token = "relay-canary-token-123456"
+        StubHost("Bearer $token").use { stub ->
+            val save = BridgeRuntime.saveSettingsJson(
+                """{"hostRelay":{"url":"http://127.0.0.1:${stub.port}","token":"$token"}}""",
+            )
+            assertEquals(true, JSONObject(save).getBoolean("ok"))
+            val raw = BridgeRuntime.syncHostJson("http://127.0.0.1:${stub.port}")
+            assertFalse(raw.contains(token))
+            assertEquals(true, JSONObject(raw).getBoolean("ok"))
+            assertEquals(listOf("GET /state HTTP/1.1"), stub.requestLines)
+            assertEquals(listOf("Bearer $token"), stub.authorizations)
+            val state = JSONObject(BridgeRuntime.stateJson())
+            assertEquals("stub.host.v1", state.getJSONObject("host_state").getString("schema"))
+            assertEquals(7, state.getJSONObject("host_state").getInt("value"))
+        }
+    }
+
+    @Test
+    fun syncHostOmitsTokenForDifferentOriginAndWhenTokenCleared() {
+        val token = "relay-canary-token-654321"
+        StubHost().use { stub ->
+            // Token stored for the default hostRelay.url (10.0.2.2:5189), not this loopback stub.
+            val save = BridgeRuntime.saveSettingsJson("""{"hostRelay":{"token":"$token"}}""")
+            assertEquals(true, JSONObject(save).getBoolean("ok"))
+            assertEquals(true, JSONObject(BridgeRuntime.syncHostJson("http://127.0.0.1:${stub.port}")).getBoolean("ok"))
+            assertEquals(listOf<String?>(null), stub.authorizations)
+
+            // Origin matches, but the token is cleared: still no Authorization header.
+            val cleared = BridgeRuntime.saveSettingsJson(
+                """{"hostRelay":{"url":"http://127.0.0.1:${stub.port}","token":""}}""",
+            )
+            assertEquals(true, JSONObject(cleared).getBoolean("ok"))
+            assertEquals(true, JSONObject(BridgeRuntime.syncHostJson("http://127.0.0.1:${stub.port}")).getBoolean("ok"))
+            assertEquals(listOf<String?>(null, null), stub.authorizations)
+        }
+    }
+
+    @Test
+    fun syncHostWithWrongTokenReportsEHostWithoutEchoingToken() {
+        val token = "relay-canary-wrong-123456"
+        StubHost("Bearer expected-other-token").use { stub ->
+            val save = BridgeRuntime.saveSettingsJson(
+                """{"hostRelay":{"url":"http://127.0.0.1:${stub.port}","token":"$token"}}""",
+            )
+            assertEquals(true, JSONObject(save).getBoolean("ok"))
+            val raw = BridgeRuntime.syncHostJson("http://127.0.0.1:${stub.port}")
+            assertFalse(raw.contains(token))
+            val json = JSONObject(raw)
+            assertEquals(false, json.getBoolean("ok"))
+            assertEquals("E_HOST", json.getString("code"))
+            assertTrue(json.getString("message").contains("HTTP 401"))
+            assertEquals(listOf("Bearer $token"), stub.authorizations)
+        }
+    }
+}

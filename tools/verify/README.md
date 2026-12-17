@@ -99,6 +99,10 @@ Offline checks:
   order, `fromRgba8`/`formatAll` selected rows exact text for golden pixels (including
   alpha `0.502`, alpha 0 palette entry), and `parseColor` cases (hex/named/oklch/empty/
   invalid);
+- `xxtPngStraightAlpha`: imports the bundled
+  `app/src/main/assets/rosebuttonxxt/xxt-png.mjs` decoder and checks exact straight-alpha
+  RGBA on golden PNG fixtures (including `[68,85,102,128]` and `[0,0,255,0]`) plus
+  `sample.png`, and that interlaced PNGs return `null` for the canvas fallback;
 - `syntheticGeneratedContract`: decodes an in-memory 1024×1024 synthetic red PNG,
   checks center exact and the semantic tolerance helper (generated red center delta
   6 <= 32 passes; `#00ff00` delta 255 fails);

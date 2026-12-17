@@ -560,7 +560,7 @@ details.raw > pre { margin-bottom: 10px; }
 
 <section id="section-host" class="card span-2" data-testid="section-host" aria-labelledby="heading-host">
   <h2 id="heading-host">Host sync</h2>
-  <p class="hint">Pull <code>GET &lt;url&gt;/state</code> from the host bridge into <code>state().host_state</code> (loopback loop, e.g. <code>http://10.0.2.2:5189</code>).</p>
+  <p class="hint">Pull <code>GET &lt;url&gt;/state</code> from the host bridge into <code>state().host_state</code> (loopback loop, e.g. <code>http://10.0.2.2:5189</code>); sends <code>hostRelay.token</code> as a bearer token when the URL matches the configured host relay origin.</p>
   <div class="controls">
     <div class="field grow">
       <label for="sync-url">Host bridge URL</label>

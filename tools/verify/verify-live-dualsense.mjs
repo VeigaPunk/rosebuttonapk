@@ -47,7 +47,7 @@ function usage() {
 
 Optional read-only live DualSense relay verification (Node 24 ESM, zero dependencies).
 Captures 64-byte USB 0x01 reports from a Sony DualSense hidraw node, POSTs calibration and
-reports to the APK loopback bridge, then checks /state, /spatial and /spatial.text against
+reports to the APK loopback bridge, then checks /state and /spatial (text + snapshot) against
 an independent reference computation.
 
 Options:

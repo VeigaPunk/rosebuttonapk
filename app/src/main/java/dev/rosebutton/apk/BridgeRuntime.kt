@@ -501,7 +501,7 @@ object BridgeRuntime {
             return Json.stringify(error("E_ARGUMENT", "syncHost url must be a non-empty http:// or https:// URL"))
         }
         // Send the stored relay token only to the configured relay origin, never to an arbitrary URL.
-        val token = if (base == configuredBase) relay.second else ""
+        val token = if (relay.second.isNotEmpty() && sameOrigin(base, configuredBase)) relay.second else ""
         val fetched = try {
             val conn = (URL("$base/state").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -526,6 +526,18 @@ object BridgeRuntime {
             touch()
         }
         return Json.stringify(Json.obj("ok" to true))
+    }
+
+    private fun sameOrigin(first: String, second: String): Boolean = try {
+        val a = URL(first)
+        val b = URL(second)
+        val portA = if (a.port == -1) a.defaultPort else a.port
+        val portB = if (b.port == -1) b.defaultPort else b.port
+        a.protocol.equals(b.protocol, ignoreCase = true)
+            && a.host.equals(b.host, ignoreCase = true)
+            && portA == portB
+    } catch (_: Throwable) {
+        false
     }
 
     @Synchronized
