@@ -367,7 +367,7 @@ Measured on the merged tree and signed release APK (2026-12-17):
 | Self-improve adversarial self-test | 17/17 checks pass (fails closed on tamper/clock/metric/history cases) |
 | Host self-improve driver (`run.mjs --require-isolation`, bwrap) | ok, kept=3, guardFailures=0: color 5.710→1.749 ms (3.26×), pixel-cache-v1 and pixel-slice-v1 rounds both kept (slice ~0.05 ms) |
 | `profiles/test/profile-check.test.mjs` | 20 pass; profile checker ok, 3 profiles, 21 buttons each, 0 warnings |
-| `tools/sync-assets.mjs --check` | clean, 59 files / 2,469,973 bytes |
+| `tools/sync-assets.mjs --check` | clean, 58 files / 2,469,308 bytes |
 | `./gradlew :app:testDebugUnitTest` | 125 tests, 0 failures (16 suites) |
 | `verify-host.mjs` (debug) | PASS 15/15 + 4 release-SKIP |
 | `verify-host.mjs` (`REQUIRE_RELEASE=1`, signed APK) | PASS **19/19** incl. signature v3, zipalign, badging |

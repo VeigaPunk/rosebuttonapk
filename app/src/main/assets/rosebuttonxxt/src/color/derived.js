@@ -1,14 +1,42 @@
 // Group 6 — derived facts, format-only: WCAG 2 relative luminance, contrast against black and
 // white, nearest CSS named color. Computed on the displayed (gamut-mapped) sRGB color.
-import { colorsNamed, differenceEuclidean, nearest, wcagLuminance } from "./vendor/culori.mjs";
+import { colorsNamed, converter, wcagLuminance } from "./vendor/culori.mjs";
 import { displayRgb } from "./convert.js";
 import { num } from "./format.js";
 
 const FAMILY = "Derived";
 const FAMILY_ID = "derived";
 const NAMES = Object.keys(colorsNamed);
-/** Nearest by Euclidean distance in OKLab (perceptual); ties keep alphabetical order. */
-const nearestName = nearest(NAMES, differenceEuclidean("oklab"));
+const toOklab = converter("oklab");
+/** Each CSS named color's OKLab coordinates, converted once at load instead of 148 parses per call. */
+const NAMED_OKLAB = NAMES.map((name) => {
+  const { l, a, b } = toOklab(name);
+  return { name, l, a, b };
+});
+
+/**
+ * Nearest CSS named color by Euclidean distance in OKLab (perceptual); exact ties keep
+ * alphabetical order regardless of call history (Culori's `nearest` sorts its captured array
+ * in place, so its ties depend on previous calls). The distance is Culori's
+ * `differenceEuclidean("oklab")` with its alpha weight 0: the same `Math.pow` terms added left
+ * to right keep the ordering bit-identical.
+ */
+function nearestName(color) {
+  const [r, g, b] = displayRgb(color);
+  const query = toOklab({ mode: "rgb", r, g, b });
+  let best;
+  let bestDistance = Infinity;
+  for (const entry of NAMED_OKLAB) {
+    const distance = Math.sqrt(
+      Math.pow(query.l - entry.l, 2) + Math.pow(query.a - entry.a, 2) + Math.pow(query.b - entry.b, 2),
+    );
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = entry.name;
+    }
+  }
+  return best;
+}
 
 /** A WCAG 2 contrast ratio, truncated to two decimals (never rounded up to a threshold). */
 function ratio(lighter, darker) {
@@ -30,8 +58,5 @@ export const derivedEntries = [
   { id: "contrast-white", label: "Contrast against white (WCAG 2; translucent colors composited over white)", family: FAMILY, familyId: FAMILY_ID, gamut: "rgb",
     format: (color) => ratio(1, luminanceOver(color, 1)) },
   { id: "nearest-name", label: "Nearest CSS named color (OKLab distance)", family: FAMILY, familyId: FAMILY_ID, gamut: "rgb",
-    format: (color) => {
-      const [r, g, b] = displayRgb(color);
-      return nearestName({ mode: "rgb", r, g, b }, 1)[0];
-    } },
+    format: (color) => nearestName(color) },
 ];
