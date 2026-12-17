@@ -1,0 +1,31 @@
+{
+  "text": "space 250 Hz, 50 reports | pose pitch -10.12 roll -0.08 deg | tilt flat face up | nav none | sticks L none 0.01 (-0.01,0.00) R none 0.01 (-0.01,0.01) | dpad none | touch none",
+  "details": {
+    "window_ms": 200,
+    "transport": "usb",
+    "rate_hz": 250.06591873708206,
+    "reports": 50,
+    "pose": {
+      "pitch_deg": -10.116399065177276,
+      "roll_deg": -0.0818523747964794,
+      "tilt": "flat face up"
+    },
+    "nav": "none",
+    "sticks": {
+      "left": {
+        "dir": "none",
+        "magnitude": 0.0078125,
+        "x": -0.0078125,
+        "y": 0
+      },
+      "right": {
+        "dir": "none",
+        "magnitude": 0.011048543456039806,
+        "x": -0.0078125,
+        "y": 0.0078125
+      }
+    },
+    "dpad": "none",
+    "touches": []
+  }
+}
