@@ -636,6 +636,8 @@ function onFormChanged() {
   state.lastDryRunKey = null;
   const dryOut = $("gen-dryrun-output");
   if (dryOut) clear(dryOut);
+  const confirmBox = $("gen-confirm");
+  if (confirmBox) confirmBox.checked = false;
   updateGenerateButton();
 }
 
@@ -842,6 +844,10 @@ function shouldPollStatus(res) {
 
 function schedulePoll(delay) {
   if (!state.pollTaskId) return;
+  if (state.pollTimer) {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+  }
   state.pollTimer = setTimeout(() => {
     state.pollTimer = null;
     void pollTaskOnce();
