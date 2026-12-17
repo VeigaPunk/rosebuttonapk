@@ -768,13 +768,13 @@ export function decodeInputReport(reportId, payloadInput, options = {}) {
 	const payload = asBytes(payloadInput, "payload");
 	const productId = options.productId ?? PID_DUALSENSE;
 	const calibration = options.calibration ?? null;
-	if (reportId === 0x01 && payload.length >= 63) {
+	if (reportId === 0x01 && payload.length === 63) {
 		return decodeCommon(payload.subarray(0, 63), { productId, calibration, bt: false });
 	}
-	if (reportId === 0x01 && payload.length >= 9) {
+	if (reportId === 0x01 && payload.length === 9) {
 		return decodeSimple(payload, { productId });
 	}
-	if (reportId === 0x31 && payload.length >= 77) {
+	if (reportId === 0x31 && payload.length === 77) {
 		const crc = checkCrc32(PS_INPUT_CRC_SEED, Uint8Array.of(0x31, ...payload.subarray(0, 77)));
 		if (!crc.ok) throw new Error("DualSense Bluetooth 0x31 payload: CRC mismatch");
 		const header = payload[0];

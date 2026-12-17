@@ -50,6 +50,9 @@ class RuntimeSpatialTest {
         repeat(5000) { window.add(sample) }
         assertEquals(PhysicsWindow.MAX_SAMPLES, window.count())
         assertEquals(4096, PhysicsWindow.MAX_SAMPLES)
+        assertEquals(20, Physics.view(listOf(sample), 5)["window_ms"])
+        assertEquals(2000, Physics.view(listOf(sample), 5000)["window_ms"])
+        assertEquals(200, Physics.view(listOf(sample), 200)["window_ms"])
     }
 
     @Test
@@ -85,6 +88,40 @@ class RuntimeSpatialTest {
         assertTrue(windowed.getJSONObject("spatial").getInt("reports") < 10)
         val clamped = JSONObject(BridgeRuntime.spatialWindowJson(1e20))
         assertEquals(2000, clamped.getJSONObject("spatial").getInt("window_ms"))
+    }
+
+    @Test
+    fun spatialWindowWidensPastDefaultPhysicsWindow() {
+        val baseWire = Fixtures.lines("rest.hex").first()
+        for (i in 0 until 100) {
+            val wire = baseWire.copyOf()
+            val ticks = 12000L * (i + 1)
+            wire[28] = (ticks and 0xff).toByte()
+            wire[29] = ((ticks ushr 8) and 0xff).toByte()
+            wire[30] = ((ticks ushr 16) and 0xff).toByte()
+            wire[31] = ((ticks ushr 24) and 0xff).toByte()
+            val result = JSONObject(BridgeRuntime.feedFrameJson(Hex.encode(wire)))
+            assertEquals(true, result.getBoolean("ok"))
+        }
+        val defaultSpatial = JSONObject(BridgeRuntime.spatialJson())
+        assertEquals(true, defaultSpatial.getBoolean("ok"))
+        assertEquals(51, defaultSpatial.getJSONObject("spatial").getInt("reports"))
+        val state = JSONObject(BridgeRuntime.stateJson())
+        assertEquals(51, state.getJSONObject("spatial").getInt("reports"))
+
+        val expanded = JSONObject(BridgeRuntime.spatialWindowJson(400.0))
+        assertEquals(true, expanded.getBoolean("ok"))
+        assertEquals(400, expanded.getJSONObject("spatial").getInt("window_ms"))
+        assertEquals(100, expanded.getJSONObject("spatial").getInt("reports"))
+        assertEquals(250.0, expanded.getJSONObject("spatial").getDouble("rate_hz"), 1e-9)
+
+        val clamped = JSONObject(BridgeRuntime.spatialWindowJson(5000.0))
+        assertEquals(2000, clamped.getJSONObject("spatial").getInt("window_ms"))
+        assertEquals(100, clamped.getJSONObject("spatial").getInt("reports"))
+
+        val narrow = JSONObject(BridgeRuntime.spatialWindowJson(20.0))
+        assertEquals(20, narrow.getJSONObject("spatial").getInt("window_ms"))
+        assertEquals(6, narrow.getJSONObject("spatial").getInt("reports"))
     }
 
     @Test

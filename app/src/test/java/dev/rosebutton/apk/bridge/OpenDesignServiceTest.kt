@@ -603,4 +603,34 @@ class OpenDesignServiceTest {
         assertEquals(16000L, now)
         assertTrue(now <= OpenDesignService.PROBE_TOTAL_BUDGET_MS)
     }
+
+    @Test
+    fun probeServicesReportsETimeoutWhenProbeCompletesAfterDeadline() {
+        val transport = FakeTransport()
+        var now = 0L
+        val svc = service(transport, probeClockMs = { now })
+        assertTrue(
+            obj(
+                svc.saveSettingsJson(
+                    """{"openDesign":{"baseUrl":"http://127.0.0.1:9000/api/v1/media","apiKey":"sk-canary-late-secret-123456"},"probeTimeoutMs":5000}""",
+                ),
+            ).getBoolean("ok"),
+        )
+        transport.handler = {
+            now += OpenDesignService.PROBE_TOTAL_BUDGET_MS + 500L
+            OpenDesignHttpResponse(200, "{}".toByteArray())
+        }
+        val text = svc.probeServicesJson()
+        assertFalse(text.contains("sk-canary-late-secret-123456"))
+        val services = obj(text).getJSONObject("services")
+        assertEquals(1, transport.requests.size)
+        val openDesign = services.getJSONObject("openDesign")
+        assertEquals(true, openDesign.getBoolean("configured"))
+        assertEquals(false, openDesign.getBoolean("ok"))
+        assertEquals("E_TIMEOUT", openDesign.getString("error"))
+        assertEquals(false, services.getJSONObject("publicCatalog").getBoolean("ok"))
+        assertEquals("E_TIMEOUT", services.getJSONObject("publicCatalog").getString("error"))
+        val budget = transport.requests[0].maxDurationMs
+        assertTrue(budget != null && budget > 0L && budget <= OpenDesignService.PROBE_TOTAL_BUDGET_MS)
+    }
 }

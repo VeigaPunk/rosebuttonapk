@@ -273,6 +273,14 @@ class BridgeHttpTest {
         val badWindow = request("GET", "/spatial?window_ms=abc")
         assertEquals(400, badWindow.status)
         assertEquals("E_ARGUMENT", JSONObject(badWindow.body).getString("code"))
+        for (bad in listOf("", "%20", "NaN", "Infinity", "-Infinity", "0", "-1", "abc")) {
+            val res = request("GET", "/spatial?window_ms=$bad")
+            assertEquals("window_ms=$bad", 400, res.status)
+            assertEquals("window_ms=$bad", "E_ARGUMENT", JSONObject(res.body).getString("code"))
+        }
+        val aliasWindow = request("GET", "/spatial?windowMs=20.5")
+        assertEquals(200, aliasWindow.status)
+        assertEquals(21, JSONObject(aliasWindow.body).getJSONObject("spatial").getInt("window_ms"))
 
         val settings = request("GET", "/settings")
         assertEquals(200, settings.status)
@@ -321,7 +329,7 @@ class BridgeHttpTest {
         assertEquals("bundled", catalogJson.getString("source"))
         assertEquals("gpt-image-2.6-flare", catalogJson.getString("defaultModel"))
         assertTrue(catalogJson.getString("catalog_version").isNotEmpty())
-        assertTrue(catalogJson.getJSONArray("models").length() > 0)
+        assertEquals(11, catalogJson.getJSONArray("models").length())
 
         val improve = request("GET", "/self-improve")
         assertEquals(200, improve.status)
@@ -532,5 +540,16 @@ class BridgeHttpTest {
             assertEquals("face.bottom", releaseData.getString("control"))
             assertEquals(0, releaseData.getInt("value"))
         }
+    }
+
+    @Test
+    fun commandReportsSendFailureWhenConnectedWithoutUsbTransport() {
+        val offline = JSONObject(BridgeRuntime.commandJson("rumble 200 120 100"))
+        assertEquals(true, offline.getBoolean("ok"))
+        BridgeRuntime.updateUsbStatus(true, "connected", 0x054c, 0x0ce6)
+        val failed = JSONObject(BridgeRuntime.commandJson("rumble 200 120 100"))
+        assertEquals(false, failed.getBoolean("ok"))
+        assertEquals("E_SEND", failed.getString("code"))
+        assertEquals("DualSense USB output write failed", failed.getString("message"))
     }
 }

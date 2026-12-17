@@ -8,6 +8,7 @@ import { defaultProfile, ProfileSession, profileSummary } from "./profile.mjs";
 
 export const BRIDGE_SCHEMA = "rosebutton.bridge.v1";
 export const BRIDGE_VERSION = "0.1.0";
+const MAX_RAW_FRAMES = 512;
 
 export const COMPONENT_DEFINITIONS = Object.freeze([
 	{
@@ -61,6 +62,7 @@ export class BridgeState {
 		this.profileSession = new ProfileSession(this.profile);
 		this.input = null;
 		this.physics = null;
+		this.rawFrames = [];
 		this.touchpad = { contacts: [], click: false };
 		this.correlation = null;
 		this.hostState = null;
@@ -86,7 +88,22 @@ export class BridgeState {
 	}
 
 	setCalibration(input) {
-		this.calibration = parseCalibration(input);
+		const calibration = parseCalibration(input);
+		this.calibration = calibration;
+		// Rebuild the rolling window from bounded raw frames so samples calibrated with the old
+		// unit never mix with the new one (matches BridgeRuntime.applyCalibrationLocked).
+		this.window.clear();
+		this.physics = null;
+		for (const frame of this.rawFrames) {
+			try {
+				const decoded = decodeInputWire(frame.wire, { calibration, productId: frame.productId });
+				const sample = sampleFromInput(decoded);
+				if (sample && sample.sensorTicks !== 0) this.window.add(sample);
+			} catch {
+				// frame no longer decodes under the new calibration
+			}
+		}
+		if (this.window.count > 0) this.physics = this.window.physics(this.windowMs);
 		this._emit();
 		return this.calibration;
 	}
@@ -97,11 +114,15 @@ export class BridgeState {
 		this._emit();
 	}
 
-	_applyInput(input) {
+	_applyInput(input, raw = null) {
 		this.input = input;
 		const sample = sampleFromInput(input);
 		if (sample) {
 			this.window.add(sample);
+			if (raw && sample.sensorTicks !== 0) {
+				this.rawFrames.push({ wire: raw.wire, productId: raw.productId });
+				if (this.rawFrames.length > MAX_RAW_FRAMES) this.rawFrames.shift();
+			}
 			this.physics = this.window.physics(this.windowMs);
 		} else if (this.window.count > 0) {
 			this.physics = this.window.physics(this.windowMs);
@@ -118,12 +139,13 @@ export class BridgeState {
 
 	ingestWire(wire, { productId } = {}) {
 		const input = decodeInputWire(wire, { calibration: this.calibration, productId });
-		return this._applyInput(input);
+		return this._applyInput(input, { wire: Uint8Array.from(wire), productId });
 	}
 
 	ingestReport(reportId, payload, { productId } = {}) {
 		const input = decodeInputReport(reportId, payload, { calibration: this.calibration, productId });
-		return this._applyInput(input);
+		const wire = Uint8Array.of(reportId & 0xff, ...payload);
+		return this._applyInput(input, { wire, productId });
 	}
 
 	applyCommand(line) {

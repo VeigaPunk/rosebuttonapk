@@ -33,11 +33,16 @@ class CorrelationTest {
     fun motionAndAudioEnvelopesComputeMetrics() {
         val schedule = RumbleSchedule(200, 120, 2, 300, 300)
         val drive = CorrelationEngine.driveEnvelope(schedule)
+        val level = (200 + 120) / 510.0
         assertEquals(60, drive.size) // 1200 ms / 20 ms hop
-        assertEquals(1.0, drive[0], 1e-12)
+        assertEquals(level, drive[0], 1e-12)
         assertEquals(0.0, drive[15], 1e-12)
-        assertEquals(1.0, drive[30], 1e-12)
-        assertEquals(30, drive.count { it != 0.0 })
+        assertEquals(level, drive[30], 1e-12)
+        assertEquals(32, drive.count { it != 0.0 })
+        // Zero motors short-circuit and short-pulse windows are time-weighted.
+        assertEquals(0.0, CorrelationEngine.driveAt(RumbleSchedule(0, 0, 1, 100, 100), 0.0), 0.0)
+        val short = RumbleSchedule(200, 120, 10, 5, 15)
+        assertEquals((15.0 / 50.0) * level, CorrelationEngine.driveWindowAverage(short, 0.0, 50.0), 1e-12)
 
         val samples = ArrayList<MotionSample>()
         for (i in 0..300) {
@@ -88,7 +93,7 @@ class CorrelationTest {
         assertEquals(300, rumble["off_ms"])
 
         val motion = a["motion"] as Map<*, *>
-        assertEquals(301, motion["samples"])
+        assertEquals(300, motion["samples"])
         val motionComponents = motion["components"] as Map<*, *>
         assertEquals(
             setOf("accel_magnitude_g", "accel_variance_g2", "gyro_magnitude_dps", "pitch_deg", "roll_deg"),
@@ -132,6 +137,7 @@ class CorrelationTest {
         }
         val notes = a["notes"] as List<*>
         assertTrue(notes.isNotEmpty())
+        assertTrue(notes.contains(CorrelationEngine.DRIVE_CONVENTION_NOTE))
     }
 
     @Test
@@ -147,7 +153,15 @@ class CorrelationTest {
         assertEquals(0, audio["sample_rate"])
         assertEquals(0, audio["frames"])
         assertEquals(0.0, (audio["stereo_balance"] as Number).toDouble(), 1e-12)
-        assertTrue((audio["components"] as Map<*, *>).isEmpty())
+        val audioComponents = audio["components"] as Map<*, *>
+        assertEquals(CorrelationEngine.AUDIO_COMPONENTS.toSet(), audioComponents.keys)
+        for (axis in CorrelationEngine.AUDIO_COMPONENTS) {
+            val c = audioComponents[axis] as Map<*, *>
+            assertEquals(0.0, (c["r"] as Number).toDouble(), 0.0)
+            assertEquals(0, c["lag_ms"])
+            assertEquals(0.0, (c["pulse_mean"] as Number).toDouble(), 0.0)
+            assertEquals(0.0, (c["baseline_mean"] as Number).toDouble(), 0.0)
+        }
         assertTrue((report["derived_axes"] as Map<*, *>).isEmpty())
         assertNull(audio["media"])
         val motion = report["motion"] as Map<*, *>

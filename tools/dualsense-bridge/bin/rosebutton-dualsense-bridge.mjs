@@ -11,7 +11,7 @@ import {
 	parseFixtureText,
 } from "../src/reports.mjs";
 import { computePhysics, sampleFromInput } from "../src/physics.mjs";
-import { buildSnapshot, response as spatialResponse } from "../src/spatial.mjs";
+import { buildSnapshot, isUsableInput, response as spatialResponse } from "../src/spatial.mjs";
 import { ForceState, parseOutputReport as parseOut } from "../src/force.mjs";
 import { parseProfileToml, profileCheckSummary } from "../src/profile.mjs";
 import { measureCorrelate } from "../src/correlate.mjs";
@@ -186,7 +186,8 @@ function cmdSpatial(args) {
 	if (parsed.values.input === undefined) throw new UsageError("spatial requires --input <file|@hex>");
 	let requestedWindowMs;
 	if (parsed.values["window-ms"] !== undefined) {
-		const n = Number(parsed.values["window-ms"]);
+		const raw = String(parsed.values["window-ms"]).trim();
+		const n = raw === "" ? Number.NaN : Number(raw);
 		if (!Number.isFinite(n)) throw new UsageError("--window-ms must be a finite number");
 		requestedWindowMs = n;
 	}
@@ -198,7 +199,7 @@ function cmdSpatial(args) {
 	let simpleCount = 0;
 	for (const input of inputs) {
 		const sample = sampleFromInput(input);
-		if (sample) {
+		if (sample && isUsableInput(input)) {
 			samples.push(sample);
 			latestInput = input;
 		} else if (input.decoder === "dualsense-bt-simple-0x01") {

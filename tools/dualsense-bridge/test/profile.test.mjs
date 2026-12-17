@@ -130,6 +130,8 @@ test("TOML-subset parser and profile defaults", () => {
 	assert.equal(resolveControlMapping(def, "ps", 0).base.action.kind, "next");
 	const psEmpty = parseProfileToml("[buttons]\nps = \"\"\n").profile;
 	assert.equal(resolveControlMapping(psEmpty, "ps", 0).base.action, null);
+	const psLongOnly = parseProfileToml("profiles = 2\n[buttons]\nps_long = \"android:key:escape\"\n").profile;
+	assert.equal(resolveControlMapping(psLongOnly, "ps", 0).base.action.kind, "next");
 
 	const summary = profileCheckSummary(p);
 	assert.equal(summary.ok, undefined);
@@ -237,19 +239,22 @@ test("action grammar resolution produces contract action JSON", () => {
 		resolveAction(p, "android:am:start -n pkg.$x/act").android_command,
 		"am start -n 'pkg.$x/act'",
 	);
-	// empty quoted macro text is accepted; unknown macro keys are rejected
+	// empty quoted macro text and single-line text violations are rejected; unknown macro keys too
 	const emptyText = resolveAction(p, 'macro:+enter "" -enter');
-	assert.equal(emptyText.ok, true);
-	assert.deepEqual(emptyText.action.steps[1], { type: "text", text: "" });
+	assert.equal(emptyText.ok, false);
+	assert.match(emptyText.error, /empty quoted text/);
+	assert.equal(resolveAction(p, "android:text:a\nb").ok, false);
+	assert.equal(resolveAction(p, "text:a\nb").ok, false);
+	assert.equal(resolveAction(p, "line:a\nb").ok, false);
 	assert.equal(resolveAction(p, "macro:+nope").ok, false);
 	assert.equal(resolveAction(p, "macro:+constructor").ok, false);
 	assert.equal(resolveAction(p, "android:key:toString").ok, false);
 	assert.equal(resolveAction(p, "constructor").ok, false);
-	// rumble ms=0 clamps bridge duration and reports it
+	// rumble ms=0 maps to stop, matching the checker and Android resolver
 	const r0 = resolveAction(p, "rumble:10,20,0");
 	assert.equal(r0.ok, true);
-	assert.equal(r0.bridge_command, "rumble 10 20 1");
-	assert.equal(r0.action.duration_ms, 1);
+	assert.equal(r0.bridge_command, "rumble stop");
+	assert.equal(r0.action.duration_ms, 0);
 	// seq exposes structured steps for non-android elements
 	const seqMouse = resolveAction(p, "seq:mouse:left mouse:right");
 	assert.equal(seqMouse.ok, true);
@@ -275,6 +280,9 @@ test("invalid profiles are rejected with errors", () => {
 		["bad long profile", "[buttons]\ncross = \"text:a\"\ncross_long = \"profile:next\"\n", /_long cannot be/],
 		["bad long repeat", "[buttons]\ncross = \"text:a\"\ncross_long = \"repeat:android:key:enter\"\n", /_long cannot be/],
 		["bad long hold", "[buttons]\ncross = \"text:a\"\ncross_long = \"hold:mouse:left\"\n", /_long cannot be/],
+		["bad long seq profile", "[buttons]\ncross = \"text:a\"\ncross_long = \"seq:android:key:enter profile:next\"\n", /_long cannot be/],
+		["bad long seq repeat", "[buttons]\ncross = \"text:a\"\ncross_long = \"seq:android:key:enter repeat:android:key:tab\"\n", /_long cannot be/],
+		["newline android text", "[buttons]\ncircle = \"android:text:a\\nb\"\n", /single-line/],
 		["unsafe am", "[buttons]\nl1 = \"android:am:start -n pkg/act;rm\"\n", /unsafe|target/],
 		["empty android text", "[buttons]\ncircle = \"android:text:\"\n", /non-empty/],
 		["swipe zero duration", "[buttons]\nshare = \"android:swipe:1,2,3,4,0\"\n", /swipe/],
@@ -357,19 +365,27 @@ test("ProfileSession long press, short release, repeat and hold state machines",
 	const rp = repeatSession.press("mute", 0);
 	assert.equal(rp.fired, false);
 	assert.equal(rp.repeat_pending, true);
-	const first = repeatSession.update(4);
+	// The second frame only confirms the press; the first repeat fires at 300 ms.
+	assert.deepEqual(repeatSession.update(4), []);
+	assert.deepEqual(repeatSession.update(200), []);
+	const first = repeatSession.update(300);
 	assert.equal(first.length, 1);
 	assert.equal(first[0].event, "repeat");
 	assert.equal(first[0].action.keycode, 24);
-	assert.deepEqual(repeatSession.update(200), []);
-	const second = repeatSession.update(300);
-	assert.equal(second.length, 1);
 	assert.deepEqual(repeatSession.update(350), []);
-	const third = repeatSession.update(400);
-	assert.equal(third.length, 1);
-	const rr = repeatSession.release("mute", 420);
+	const second = repeatSession.update(400);
+	assert.equal(second.length, 1);
+	assert.deepEqual(repeatSession.update(420), []);
+	const rr = repeatSession.release("mute", 430);
 	assert.equal(rr.repeat_release, true);
 	assert.equal(rr.fired, false);
+
+	// Late confirmation at >= 300 ms fires once and then obeys the 100 ms interval.
+	const lateRepeat = new ProfileSession(p);
+	lateRepeat.press("mute", 0);
+	assert.equal(lateRepeat.update(400).length, 1);
+	assert.deepEqual(lateRepeat.update(404), []);
+	assert.equal(lateRepeat.update(500).length, 1);
 
 	const holdSession = new ProfileSession(p);
 	const hp = holdSession.press("touchpad", 0);
@@ -518,6 +534,20 @@ test("stateless resolvePress mirrors long-press decisions", () => {
 	assert.equal(unmapped.ok, true);
 	assert.equal(unmapped.unmapped, true);
 	assert.equal(unmapped.action, null);
+	// Profile-switch base with _long arms the long threshold and fires base on short release.
+	const psProfile = parseProfileToml(
+		'profiles = 2\n[buttons]\nps = "profile:next"\nps_long = "android:key:escape"\n',
+	).profile;
+	const psShort = resolvePress(psProfile, "ps", "press", 100);
+	assert.equal(psShort.action.kind, "next");
+	assert.equal(psShort.fires_on_release, true);
+	assert.equal(psShort.pending_long, true);
+	const psLong = resolvePress(psProfile, "ps", "press", 800);
+	assert.equal(psLong.action.keycode, 111);
+	assert.equal(psLong.long, true);
+	const psRel = resolvePress(psProfile, "ps", "release", 100);
+	assert.equal(psRel.action.kind, "next");
+	assert.equal(psRel.fired_on_release, true);
 	const badEvent = resolvePress(p, "cross", "tap", 0);
 	assert.equal(badEvent.ok, false);
 	assert.equal(badEvent.code, "E_ARGUMENT");
