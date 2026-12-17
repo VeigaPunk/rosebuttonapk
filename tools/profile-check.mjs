@@ -499,6 +499,14 @@ export function validateBridgeCommand(line) {
     return { ok: true, command: { name: "stop-all", args: {} } };
   }
 
+  if (head === "mic") {
+    if (toks.length !== 2) return fail("syntax", "mic requires toggle|mute|unmute");
+    if (toks[1] !== "toggle" && toks[1] !== "mute" && toks[1] !== "unmute") {
+      return fail("syntax", `mic action must be toggle|mute|unmute, got ${toks[1]}`);
+    }
+    return { ok: true, command: { name: "mic", args: { action: toks[1] } } };
+  }
+
   return fail("syntax", `unknown bridge command: ${head}`);
 }
 
@@ -603,9 +611,9 @@ function parseAndroidAction(rest) {
   if (rest.startsWith("tap:")) {
     const parts = rest.slice(4).split(",");
     if (parts.length !== 2) return actionFail("E_ACTION", "android:tap requires <x>,<y>");
-    const x = checkIntRange(parts[0], 0, 10000, "tap x");
+    const x = checkIntRange(parts[0], 0, 100000, "tap x");
     if (!x.ok) return actionFail(x.code, x.message);
-    const y = checkIntRange(parts[1], 0, 10000, "tap y");
+    const y = checkIntRange(parts[1], 0, 100000, "tap y");
     if (!y.ok) return actionFail(y.code, y.message);
     return { ok: true, action: { type: "android", kind: "tap", x: x.value, y: y.value } };
   }
@@ -615,7 +623,7 @@ function parseAndroidAction(rest) {
     const names = ["x1", "y1", "x2", "y2"];
     const vals = [];
     for (let i = 0; i < 4; i++) {
-      const r = checkIntRange(parts[i], 0, 10000, `swipe ${names[i]}`);
+      const r = checkIntRange(parts[i], 0, 100000, `swipe ${names[i]}`);
       if (!r.ok) return actionFail(r.code, r.message);
       vals.push(r.value);
     }
@@ -1143,6 +1151,9 @@ function resolveParsedAction(action) {
       break;
     case "bridge":
       if (action.kind === "command") bridge_command = action.command;
+      break;
+    case "mic":
+      bridge_command = "mic toggle";
       break;
     case "rumble":
       // Bridge grammar requires duration_ms 1..65535; omegag shorthand allows ms=0,

@@ -5,9 +5,10 @@
 //   - rosebutton       -> fresh production build in a scratch copy (sibling dist/ is stale)
 //   - rosebuttonxxt    -> package snapshot + bundled Android page + sample PNG
 //   - web/xxt-android.* and web/bridge/* -> WebView pages owned by this repository
+//   - profiles/android.toml -> bundled single-source-of-truth shortcut profile
 //
 // Usage:
-//   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge}
+//   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,profiles}
 //   node tools/sync-assets.mjs --check   build the expected tree and fail if assets differ
 //
 // Node 24 ESM, zero dependencies.
@@ -31,13 +32,13 @@ const RUN_DIR = join(SCRATCH_DIR, `run-${process.pid}`);
 const BUILD_DIR = join(RUN_DIR, "rosebutton-build");
 const STAGE_DIR = join(RUN_DIR, "stage");
 
-const MANAGED_DIRS = ["rosebutton", "rosebuttonxxt", "bridge"];
+const MANAGED_DIRS = ["rosebutton", "rosebuttonxxt", "bridge", "profiles"];
 
 function usage() {
   return [
     "Usage: node tools/sync-assets.mjs [--check]",
     "",
-    "  (no flags)  rebuild/sync app/src/main/assets/{rosebutton,rosebuttonxxt,bridge}",
+    "  (no flags)  rebuild/sync app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,profiles}",
     "  --check     fail (exit 1) if synced assets differ from sources/pages",
     "",
     "Environment: RB_ROSEBUTTON_DIR, RB_ROSEBUTTONXXT_DIR, RBAPK_TMP",
@@ -239,12 +240,17 @@ function copyBridgePage(destDir) {
   copyDirFiltered(srcDir, destDir, () => true);
 }
 
+function copyProfileAsset(destDir) {
+  copyFile(join(REPO_ROOT, "profiles", "android.toml"), join(destDir, "android.toml"));
+}
+
 function buildStage() {
   rmSync(STAGE_DIR, { recursive: true, force: true });
   mkdirSync(STAGE_DIR, { recursive: true });
   copyFreshRosebuttonDist(join(STAGE_DIR, "rosebutton"));
   copyXxtSnapshot(join(STAGE_DIR, "rosebuttonxxt"));
   copyBridgePage(join(STAGE_DIR, "bridge"));
+  copyProfileAsset(join(STAGE_DIR, "profiles"));
 }
 
 function treeStats(files) {

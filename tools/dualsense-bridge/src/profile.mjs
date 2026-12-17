@@ -918,7 +918,7 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 		);
 	}
 	if (raw === "mic:toggle") {
-		return make({ type: "bridge", kind: "mic-toggle" }, { bridge_command: "mic:toggle" });
+		return make({ type: "bridge", kind: "mic-toggle" }, { bridge_command: "mic toggle" });
 	}
 	// Bare Android aliases (key names).
 	if (Object.hasOwn(ANDROID_KEYCODES, raw)) {

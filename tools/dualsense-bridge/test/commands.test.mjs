@@ -30,6 +30,9 @@ test("valid command grammar cases", () => {
 		["audio speaker-volume 255", { name: "audio", args: { target: "speaker-volume", value: 255 } }],
 		["audio headphone-volume 127", { name: "audio", args: { target: "headphone-volume", value: 127 } }],
 		["audio preamp 7", { name: "audio", args: { target: "preamp", gain: 7 } }],
+		["mic toggle", { name: "mic", args: { action: "toggle" } }],
+		["mic mute", { name: "mic", args: { action: "mute" } }],
+		["mic unmute", { name: "mic", args: { action: "unmute" } }],
 		["stop-all", { name: "stop-all", args: {} }],
 	];
 	for (const [line, expected] of cases) {
@@ -87,6 +90,11 @@ test("invalid command grammar cases and error codes", () => {
 		["audio headphone-volume 128", "E_RANGE"],
 		["audio preamp 8", "E_RANGE"],
 		["audio eq 1", "E_UNKNOWN"],
+		["mic", "E_SYNTAX"],
+		["mic toggle now", "E_SYNTAX"],
+		["mic hold", "E_ARGUMENT"],
+		["mic:toggle", "E_UNKNOWN"],
+		["MIC toggle", "E_UNKNOWN"],
 		["stop-all extra", "E_SYNTAX"],
 		["unknown", "E_UNKNOWN"],
 		["RUMBLE 0 0 100", "E_UNKNOWN"],

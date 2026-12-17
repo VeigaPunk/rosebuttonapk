@@ -205,8 +205,12 @@ test("action grammar resolution produces contract action JSON", () => {
 	assert.equal(macro.android_command, "input keyevent 66; sleep 0.100; input text hi%sthere; input keyevent 66");
 	assert.equal(resolve("dpad_left").android_command, "input text abc%sdef");
 	assert.equal(resolve("dpad_right").android_command, "input text xyz; sleep 0.016; input keyevent 66");
-	assert.equal(resolve("share").bridge_command, "mic:toggle");
+	assert.equal(resolve("share").bridge_command, "mic toggle");
 	assert.equal(resolve("share").action.kind, "mic-toggle");
+	// bridge:mic toggle is accepted by the strict bridge command grammar
+	const micBridge = resolveAction(p, "bridge:mic toggle");
+	assert.equal(micBridge.ok, true);
+	assert.equal(micBridge.bridge_command, "mic toggle");
 	assert.equal(resolve("options").action.keycode, 66);
 	assert.equal(resolve("options").action.name, null);
 	assert.equal(resolve("l2_full").action.kind, "prev");

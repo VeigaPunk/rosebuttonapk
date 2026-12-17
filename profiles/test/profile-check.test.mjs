@@ -146,7 +146,8 @@ test("malformed actions are rejected with E_ACTION / E_RANGE / E_LAUNCHER", () =
     ['cross = "android:key:enter"', 'cross = "android:keycode:abc"', "E_ACTION"],
     ['cross = "android:key:enter"', 'cross = "android:text:"', "E_ACTION"],
     ['cross = "android:key:enter"', 'cross = "android:tap:10"', "E_ACTION"],
-    ['cross = "android:key:enter"', 'cross = "android:tap:10,20000"', "E_RANGE"],
+    ['cross = "android:key:enter"', 'cross = "android:tap:10,100001"', "E_RANGE"],
+    ['cross = "android:key:enter"', 'cross = "android:swipe:1,2,3,100001,100"', "E_RANGE"],
     ['cross = "android:key:enter"', 'cross = "android:swipe:1,2,3,4,0"', "E_RANGE"],
     ['cross = "android:key:enter"', 'cross = "rumble:256,0,10"', "E_RANGE"],
     ['cross = "android:key:enter"', 'cross = "rumble:0,0,70000"', "E_RANGE"],
@@ -249,6 +250,9 @@ test("bridge command grammar valid and invalid cases", () => {
     "audio speaker-volume 255",
     "audio headphone-volume 127",
     "audio preamp 7",
+    "mic toggle",
+    "mic mute",
+    "mic unmute",
     "stop-all",
   ];
   for (const cmd of valid) assert.equal(validateBridgeCommand(cmd).ok, true, cmd);
@@ -278,6 +282,10 @@ test("bridge command grammar valid and invalid cases", () => {
     "audio speaker-volume 256",
     "audio headphone-volume 128",
     "audio preamp 8",
+    "mic",
+    "mic hold",
+    "mic toggle extra",
+    "mic:toggle",
     "stop-all 1",
     "unknown 1",
   ];
@@ -293,7 +301,9 @@ test("valid full action grammar coverage", () => {
     'android:keycode:360',
     'android:text:hello world',
     'android:tap:0,0',
+    'android:tap:100000,100000',
     'android:swipe:540,1500,540,600,250',
+    'android:swipe:0,0,100000,100000,60000',
     'android:am:start -n com.android.settings/.Settings',
     'android:am:broadcast dev.rosebutton.apk.PROFILE',
     'bridge:trigger r2 simple-weapon 0 9 5',
@@ -446,6 +456,11 @@ test("dry-run resolver produces CONTRACT-shaped commands", () => {
   assert.equal(cross.press.android_command, "input keyevent 66");
   assert.equal(cross.press.bridge_command, null);
   assert.equal(cross.long.bridge_command, "trigger r2 feedback 512 4");
+
+  const mic = resolveControl(validText, "mute", 1);
+  assert.equal(mic.ok, true);
+  assert.equal(mic.press.action.type, "mic");
+  assert.equal(mic.press.bridge_command, "mic toggle");
 
   const touchpad = resolveControl(validText, "touchpad", 1);
   assert.equal(touchpad.press.android_command, null);

@@ -31,6 +31,7 @@ Usage:
                                     [--fixture FILE] [--token-file PATH] [--calibration <hex|@file>]
                                     [--profile <toml>]
   rosebutton-dualsense-bridge measure correlate --left N --right N --cycles N --on-ms N --off-ms N
+                                    [--device auto|PATH] [--pre-ms N] [--post-ms N]
                                     [--audio <media>] [--reports <hexfile>] [--simulate] [--json]
   rosebutton-dualsense-bridge aft status [--json]
 `;
@@ -256,7 +257,21 @@ function cmdMeasure(args) {
 	if (args[0] !== "correlate") throw new UsageError("measure requires subcommand: measure correlate ...");
 	const parsed = parseArgs(args.slice(1), {
 		flags: ["simulate", "json"],
-		values: ["left", "right", "cycles", "on-ms", "off-ms", "audio", "reports", "calibration", "tmp-root", "aft-bin"],
+		values: [
+			"left",
+			"right",
+			"cycles",
+			"on-ms",
+			"off-ms",
+			"device",
+			"pre-ms",
+			"post-ms",
+			"audio",
+			"reports",
+			"calibration",
+			"tmp-root",
+			"aft-bin",
+		],
 	});
 	if (parsed.positional.length > 0) throw new UsageError(`unexpected argument "${parsed.positional[0]}"`);
 	const num = (name, fallback) => {
@@ -271,6 +286,9 @@ function cmdMeasure(args) {
 		cycles: num("cycles", 2),
 		on_ms: num("on-ms", 300),
 		off_ms: num("off-ms", 300),
+		device: parsed.values.device ?? "auto",
+		pre_ms: num("pre-ms", 1000),
+		post_ms: num("post-ms", 1000),
 		audio: parsed.values.audio,
 		reports: parsed.values.reports,
 		simulate: Boolean(parsed.flags.simulate),
@@ -296,6 +314,7 @@ function cmdMeasure(args) {
 			);
 		}
 		process.stdout.write(`  audio via=${report.audio.via} media=${report.audio.media ?? "-"} balance=${report.audio.stereo_balance.toFixed(4)}\n`);
+		for (const note of report.notes) process.stdout.write(`  note: ${note}\n`);
 	}
 }
 

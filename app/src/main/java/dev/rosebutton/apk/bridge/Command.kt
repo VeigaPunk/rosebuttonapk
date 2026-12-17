@@ -11,6 +11,7 @@ sealed class BridgeCommand {
     data class AudioSpeakerVolume(val volume: Int) : BridgeCommand()
     data class AudioHeadphoneVolume(val volume: Int) : BridgeCommand()
     data class AudioPreamp(val gain: Int) : BridgeCommand()
+    data class Mic(val action: String) : BridgeCommand()
     data class StopAll(val unused: Int = 0) : BridgeCommand()
 }
 
@@ -33,6 +34,7 @@ object CommandParser {
             "player-leds" -> parsePlayerLeds(tokens)
             "haptic-power" -> parseHapticPower(tokens)
             "audio" -> parseAudio(tokens)
+            "mic" -> parseMic(tokens)
             "stop-all" -> {
                 if (tokens.size != 1) CommandParseResult.Err("E_SYNTAX", "stop-all takes no arguments")
                 else CommandParseResult.Ok(BridgeCommand.StopAll())
@@ -152,6 +154,15 @@ object CommandParser {
         if (tokens.size != 2) return CommandParseResult.Err("E_SYNTAX", "usage: haptic-power <level>")
         val level = parseInt(tokens[1], "level", 0, 7).also { err(it)?.let { return it } } as Int
         return CommandParseResult.Ok(BridgeCommand.HapticPower(level))
+    }
+
+    private fun parseMic(tokens: List<String>): CommandParseResult {
+        if (tokens.size != 2) return CommandParseResult.Err("E_SYNTAX", "usage: mic <toggle|mute|unmute>")
+        val action = tokens[1]
+        if (action != "toggle" && action != "mute" && action != "unmute") {
+            return CommandParseResult.Err("E_ARGUMENT", "mic action must be toggle, mute or unmute, got \"$action\"")
+        }
+        return CommandParseResult.Ok(BridgeCommand.Mic(action))
     }
 
     private fun parseAudio(tokens: List<String>): CommandParseResult {
@@ -320,6 +331,16 @@ object ForceController {
                 state.applyPreamp(command.gain)
                 detail["preamp_gain"] = command.gain
                 summary = "audio preamp gain ${command.gain}"
+            }
+            is BridgeCommand.Mic -> {
+                name = "mic"
+                kind = "mic"
+                args["action"] = command.action
+                val muted = state.applyMic(command.action)
+                detail["action"] = command.action
+                detail["muted"] = muted
+                detail["mic_volume"] = state.micVolume()
+                summary = "mic ${if (muted) "muted" else "unmuted"} (mic_volume=${state.micVolume()})"
             }
             is BridgeCommand.StopAll -> {
                 name = "stop-all"
