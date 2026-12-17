@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -82,7 +83,8 @@ function usage() {
 
 Verifies app/src/main/assets for the rosebuttonapk APK WebView:
   - required pages rosebutton/index.html, rosebuttonxxt/index.html, bridge/index.html, studio/index.html
-  - local script/import/stylesheet references exist; xxt page uses a real local JS module
+  - local script/import/stylesheet/inline-style references exist; xxt page uses a real local JS module
+  - no byte-identical duplicate asset files (shared fonts/licenses live once)
   - no external https?:// hosts (allowed: appassets.androidplatform.net, 127.0.0.1,
     localhost, 10.0.2.2, www.w3.org)
   - JS syntax (CommonJS/script first, ES module fallback)
@@ -496,6 +498,31 @@ function buildPageGraph(pageRel, assetsDir) {
     graph.missing.push({ from, ref, resolved });
   };
 
+  function recordCssRefs(css, fromRel) {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '));
+    const cssRefs = [];
+    const urlRe = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+    let cm;
+    while ((cm = urlRe.exec(stripped))) cssRefs.push(cm[2].trim());
+    const importRe = /@import\s+(?:url\(\s*)?['"]([^'"]+)['"]/gi;
+    while ((cm = importRe.exec(stripped))) cssRefs.push(cm[1].trim());
+    const cssDir = dirOfRel(fromRel);
+    for (const ref of cssRefs) {
+      const res = resolveLocalRef(ref, cssDir, { bareIsLocal: false });
+      if (!res.local) continue;
+      if (res.outside) {
+        addMissing(fromRel, ref, `${res.relPath || '..'} (outside assets)`);
+        continue;
+      }
+      const target = res.relPath;
+      if (!target) continue;
+      const exists = isFile(relAbs(assetsDir, target));
+      const prev = graph.localAssets.get(target);
+      graph.localAssets.set(target, Boolean(prev) || exists);
+      if (!exists) addMissing(fromRel, ref, target);
+    }
+  }
+
   const recordScriptFile = (rel, exists) => {
     const prev = graph.localScripts.get(rel);
     graph.localScripts.set(rel, Boolean(prev) || exists);
@@ -578,29 +605,13 @@ function buildPageGraph(pageRel, assetsDir) {
     } catch {
       continue;
     }
-    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '));
-    const cssRefs = [];
-    const urlRe = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
-    let cm;
-    while ((cm = urlRe.exec(stripped))) cssRefs.push(cm[2].trim());
-    const importRe = /@import\s+(?:url\(\s*)?['"]([^'"]+)['"]/gi;
-    while ((cm = importRe.exec(stripped))) cssRefs.push(cm[1].trim());
-    const cssDir = dirOfRel(rel);
-    for (const ref of cssRefs) {
-      const res = resolveLocalRef(ref, cssDir, { bareIsLocal: false });
-      if (!res.local) continue;
-      if (res.outside) {
-        addMissing(rel, ref, `${res.relPath || '..'} (outside assets)`);
-        continue;
-      }
-      const target = res.relPath;
-      if (!target) continue;
-      const exists = isFile(relAbs(assetsDir, target));
-      const prev = graph.localAssets.get(target);
-      graph.localAssets.set(target, Boolean(prev) || exists);
-      if (!exists) addMissing(rel, ref, target);
-    }
+    recordCssRefs(css, rel);
   }
+
+  // Inline <style> blocks reference assets relative to the page (e.g. @font-face URLs).
+  const styleBlockRe = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+  let styleMatch;
+  while ((styleMatch = styleBlockRe.exec(html))) recordCssRefs(styleMatch[1], pageRel);
 
   for (const body of inlineScripts) {
     for (const spec of extractImportSpecifiers(body)) handleImport(spec, pageRel, pageDir);
@@ -1060,6 +1071,37 @@ async function runVerification({ assetsDir, checks }) {
     id: 'assets.present',
     status: 'PASS',
     detail: `assets directory found (${files.length} files, ${totalAssetBytes} bytes)`,
+  });
+
+  // 1b) No byte-identical files: shared fonts/licenses must be referenced from one copy.
+  const byDigest = new Map();
+  const duplicateProblems = [];
+  for (const f of files) {
+    let data;
+    try {
+      data = fs.readFileSync(f.abs);
+    } catch (err) {
+      duplicateProblems.push(`${f.rel}: unreadable (${clip(err.message, 120)})`);
+      continue;
+    }
+    if (data.length === 0) continue;
+    const digest = createHash('sha256').update(data).digest('hex');
+    const prev = byDigest.get(digest);
+    if (prev) {
+      duplicateProblems.push(`${f.rel} is byte-identical to ${prev} (sha256 ${digest.slice(0, 12)})`);
+    } else {
+      byDigest.set(digest, f.rel);
+    }
+  }
+  checks.push({
+    id: 'packaging.no_duplicate_files',
+    status: duplicateProblems.length === 0 ? 'PASS' : 'FAIL',
+    detail:
+      duplicateProblems.length === 0
+        ? `no byte-identical duplicate files among ${files.length} assets`
+        : `${duplicateProblems.length} duplicate asset(s): ${duplicateProblems
+            .slice(0, 10)
+            .join('; ')}${duplicateProblems.length > 10 ? `; (+${duplicateProblems.length - 10} more)` : ''}`,
   });
 
   // 1) Required pages exist and are non-empty.

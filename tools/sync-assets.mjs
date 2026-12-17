@@ -36,6 +36,15 @@ const STAGE_DIR = join(RUN_DIR, "stage");
 
 const BASE_MANAGED_DIRS = ["rosebutton", "rosebuttonxxt", "bridge", "studio", "profiles"];
 const OPTIONAL_MANAGED_DIRS = ["self-improve"];
+const SHARED_FONT_WEIGHTS = ["Regular", "SemiBold", "Bold"];
+const ROSE_PWA_PRUNED = [
+  "favicon.svg",
+  "manifest.webmanifest",
+  "icons/apple-touch-icon.png",
+  "icons/icon-192.png",
+  "icons/icon-512.png",
+  "icons/icon-maskable-512.png",
+];
 
 function usage() {
   return [
@@ -117,6 +126,95 @@ function copyFile(src, dest) {
   cpSync(src, dest);
 }
 
+function pruneEmptyDirs(dir) {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) pruneEmptyDirs(join(dir, entry.name));
+  }
+  if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
+}
+
+// Drop inert <link> tags for PWA shell assets from a Vite-built index.html: WebView tabs use
+// native UI and launcher icons come from res/mipmap, so favicons/manifests do nothing there.
+function stripInertHeadLinks(html, relNames) {
+  const wanted = new Set(relNames);
+  return html.replace(/^[ \t]*<link\b[^>]*>[ \t]*\r?\n?/gim, (tag) => {
+    const match = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(tag);
+    if (!match) return tag;
+    const tokens = (match[1] ?? match[2] ?? match[3] ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    return tokens.some((token) => wanted.has(token)) ? "" : tag;
+  });
+}
+
+function pruneRosebuttonPwaAssets(destDir) {
+  const indexPath = join(destDir, "index.html");
+  const html = readFileSync(indexPath, "utf8");
+  const stripped = stripInertHeadLinks(html, ["icon", "apple-touch-icon", "manifest"]);
+  if (stripped !== html) writeFileSync(indexPath, stripped);
+  for (const rel of ROSE_PWA_PRUNED) rmSync(join(destDir, rel), { force: true });
+  pruneEmptyDirs(destDir);
+  for (const rel of walk(destDir)) {
+    if (!/\.(?:html|js|mjs|css|json|svg|webmanifest)$/.test(rel)) continue;
+    const text = readFileSync(join(destDir, rel), "utf8");
+    for (const pruned of ROSE_PWA_PRUNED) {
+      if (text.includes(pruned)) fail(`rosebutton build still references pruned PWA asset ${pruned} in ${rel}`);
+    }
+  }
+}
+
+function sharedRosebuttonFonts(rosebuttonDir) {
+  const assetsDir = join(rosebuttonDir, "assets");
+  const found = new Map();
+  for (const name of readdirSync(assetsDir)) {
+    const match = /^JetBrainsMonoNLNerdFontMono-(Regular|SemiBold|Bold)-[A-Za-z0-9_-]+\.woff2$/.exec(name);
+    if (!match) continue;
+    if (found.has(match[1])) {
+      fail(`rosebutton build has multiple hashed ${match[1]} text fonts: ${found.get(match[1])}, ${name}`);
+    }
+    found.set(match[1], name);
+  }
+  return found;
+}
+
+// The three text weights and OFL.txt are byte-identical between rosebutton and
+// rosebuttonxxt. Resolve rosebutton's hashed build names once and verify identity against
+// the rosebuttonxxt sources so every page can share the single rosebutton copy.
+function resolveSharedFonts(rosebuttonStageDir) {
+  const xxtFontsDir = join(XXT_DIR, "src", "assets", "fonts");
+  const roseFonts = sharedRosebuttonFonts(rosebuttonStageDir);
+  const targets = new Map();
+  for (const weight of SHARED_FONT_WEIGHTS) {
+    const xxtFont = join(xxtFontsDir, `JetBrainsMonoNLNerdFontMono-${weight}.woff2`);
+    if (!existsSync(xxtFont)) fail(`rosebuttonxxt missing src/assets/fonts/JetBrainsMonoNLNerdFontMono-${weight}.woff2 at ${XXT_DIR}`);
+    const hashed = roseFonts.get(weight);
+    if (!hashed) fail(`rosebutton build has no hashed ${weight} text font to share with rosebuttonxxt under ${join(rosebuttonStageDir, "assets")}`);
+    const xxtHash = sha256(readFileSync(xxtFont));
+    const roseHash = sha256(readFileSync(join(rosebuttonStageDir, "assets", hashed)));
+    if (xxtHash !== roseHash) {
+      fail(`rosebuttonxxt ${weight} font (${xxtHash.slice(0, 12)}) differs from rosebutton build font ${hashed} (${roseHash.slice(0, 12)}); refusing to alias non-identical fonts`);
+    }
+    targets.set(weight, hashed);
+  }
+  const xxtOfl = join(xxtFontsDir, "OFL.txt");
+  const roseOfl = join(rosebuttonStageDir, "licenses", "JetBrainsMono-OFL.txt");
+  if (!existsSync(xxtOfl)) fail(`rosebuttonxxt missing src/assets/fonts/OFL.txt at ${XXT_DIR}`);
+  if (!existsSync(roseOfl)) fail(`rosebutton build missing licenses/JetBrainsMono-OFL.txt under ${rosebuttonStageDir}`);
+  if (sha256(readFileSync(xxtOfl)) !== sha256(readFileSync(roseOfl))) {
+    fail("rosebuttonxxt src/assets/fonts/OFL.txt differs from rosebutton build licenses/JetBrainsMono-OFL.txt; refusing to share");
+  }
+  return targets;
+}
+
+function rewriteSharedFontRefs(text, fromPrefix, toPrefix, fontTargets, label) {
+  let out = text;
+  for (const weight of SHARED_FONT_WEIGHTS) {
+    const from = `${fromPrefix}JetBrainsMonoNLNerdFontMono-${weight}.woff2`;
+    if (!out.includes(from)) fail(`${label} no longer references ${from}; update the sync-assets font-sharing rewrite`);
+    out = out.split(from).join(`${toPrefix}${fontTargets.get(weight)}`);
+  }
+  return out;
+}
+
 function copyFreshRosebuttonDist(destDir) {
   if (!existsSync(join(ROSEBUTTON_DIR, "src"))) fail(`rosebutton source not found at ${ROSEBUTTON_DIR}`);
   for (const [pkg, rel] of [["vite", "vite/bin/vite.js"], ["typescript", "typescript/bin/tsc"]]) {
@@ -151,6 +249,7 @@ function copyFreshRosebuttonDist(destDir) {
   const distDir = join(BUILD_DIR, "dist");
   if (!existsSync(join(distDir, "index.html"))) fail(`rosebutton build produced no dist/index.html in ${BUILD_DIR}`);
   copyDirFiltered(distDir, destDir, (from) => !from.endsWith(".map") && !basename(from).startsWith(".DS_Store"));
+  pruneRosebuttonPwaAssets(destDir);
 
   const commit = gitField(ROSEBUTTON_DIR, ["rev-parse", "HEAD"]) || "unknown";
   const short = commit === "unknown" ? commit : commit.slice(0, 7);
@@ -175,6 +274,7 @@ function copyFreshRosebuttonDist(destDir) {
     `- Toolchain: Node ${process.version}, vite ${packageVersion(ROSEBUTTON_DIR, "vite")}, typescript ${packageVersion(ROSEBUTTON_DIR, "typescript")}`,
     "- Build method: fresh copy of the source tree built in temporary scratch under `$RBAPK_TMP/web-assets` without writing to the sibling checkout; the sibling `dist/` is not used because it predates the current source.",
     "- Excluded: `*.map` source maps (the JS keeps its sourceMappingURL comment; devtools simply misses the map).",
+    "- Pruned for the Android WebView shell: PWA shell assets (`favicon.svg`, `icons/*.png`, `manifest.webmanifest`) and their `<link>` tags in `index.html`; launcher icons are native `res/mipmap` resources and WebView does not consume PWA manifests.",
     "- Served by Android WebView at `https://appassets.androidplatform.net/rosebutton/index.html` (assets mapped 1:1 to `app/src/main/assets/<path>` via `shouldInterceptRequest`/`WebViewAssetLoader`; `file://` fails module/CSS/font CORS checks).",
     `- Bundle files: ${files.length}, ${totalBytes} bytes (excluding this PROVENANCE.md)`,
     "",
@@ -190,13 +290,14 @@ function copyFreshRosebuttonDist(destDir) {
   writeFileSync(join(destDir, "PROVENANCE.md"), `${lines.join("\n")}\n`);
 }
 
-function copyXxtSnapshot(destDir) {
+function copyXxtSnapshot(destDir, fontTargets) {
   if (!existsSync(join(XXT_DIR, "src"))) fail(`rosebuttonxxt source not found at ${XXT_DIR}`);
   // Copy only the modules reachable from the Android page (color/font core, renderer DOM
-  // helpers, shared fonts, panel.css, favicon and sample.png). Extension-only files
-  // (manifest, panel/background/content scripts, browser-api, lib/pixel.js which only
-  // background.js imports, icons other than 32px) are deliberately excluded so the APK
-  // carries no dead extension assets.
+  // helpers, panel.css, favicon and sample.png). Extension-only files (manifest,
+  // panel/background/content scripts, browser-api, lib/pixel.js which only background.js
+  // imports, icons other than 32px) are deliberately excluded so the APK carries no dead
+  // extension assets. Text fonts and OFL.txt are byte-identical to rosebutton's hashed
+  // bundle copies, so they are shared from there instead of duplicated in the APK.
   const requiredXxt = [
     "icons/icon32.png", "src/color", "src/font", "src/ui/render.js",
     "src/ui/dom.js", "src/assets", "src/panel.css", "tools/e2e/fixtures/quad.png",
@@ -207,12 +308,30 @@ function copyXxtSnapshot(destDir) {
   mkdirSync(destDir, { recursive: true });
 
   copyFile(join(XXT_DIR, "icons", "icon32.png"), join(destDir, "icons", "icon32.png"));
-  for (const dir of ["color", "font", "assets"]) {
+  for (const dir of ["color", "font"]) {
     copyDirFiltered(join(XXT_DIR, "src", dir), join(destDir, "src", dir), () => true);
   }
+  const sharedFontFiles = new Set([
+    ...SHARED_FONT_WEIGHTS.map((weight) => `JetBrainsMonoNLNerdFontMono-${weight}.woff2`),
+    "OFL.txt",
+  ]);
+  copyDirFiltered(join(XXT_DIR, "src", "assets"), join(destDir, "src", "assets"), (from, entry) =>
+    !(entry.isFile() && sharedFontFiles.has(basename(from))));
+  pruneEmptyDirs(join(destDir, "src", "assets"));
   for (const file of ["ui/render.js", "ui/dom.js", "panel.css"]) {
     copyFile(join(XXT_DIR, "src", file), join(destDir, "src", file));
   }
+
+  const panelCssPath = join(destDir, "src", "panel.css");
+  let panelCss = rewriteSharedFontRefs(
+    readFileSync(panelCssPath, "utf8"), "./assets/fonts/", "../../rosebutton/assets/", fontTargets, "rosebuttonxxt src/panel.css",
+  );
+  if (!panelCss.includes("./assets/fonts/OFL.txt")) fail("rosebuttonxxt panel.css no longer references ./assets/fonts/OFL.txt; update the sync-assets font-sharing rewrite");
+  panelCss = panelCss.replace("./assets/fonts/OFL.txt", "../../rosebutton/licenses/JetBrainsMono-OFL.txt");
+  const packageNote = "URLs point at this package.";
+  if (!panelCss.includes(packageNote)) fail("rosebuttonxxt panel.css header note changed; update the sync-assets font-sharing rewrite");
+  panelCss = panelCss.replace(packageNote, "URLs are rewritten at sync time to rosebutton's shared hashed copies.");
+  writeFileSync(panelCssPath, panelCss);
 
   // Repository-owned Android page and bundled sample image.
   copyFile(join(REPO_ROOT, "web", "xxt-android.html"), join(destDir, "index.html"));
@@ -225,6 +344,9 @@ function copyXxtSnapshot(destDir) {
   const commit = gitField(XXT_DIR, ["rev-parse", "HEAD"]) || "unknown";
   const short = commit === "unknown" ? commit : commit.slice(0, 7);
   const date = gitField(XXT_DIR, ["show", "-s", "--format=%cI", "HEAD"]) || "unknown";
+  const sharedSummary = SHARED_FONT_WEIGHTS
+    .map((weight) => `${weight} -> \`rosebutton/assets/${fontTargets.get(weight)}\``)
+    .join(", ");
 
   const lines = [
     "# rosebuttonxxt asset provenance",
@@ -233,19 +355,27 @@ function copyXxtSnapshot(destDir) {
     "",
     `- Source commit: \`${commit}\` (${short})`,
     `- Source commit date: ${date}`,
-    "- Snapshot (Android-reachable whitelist): `icons/icon32.png`, `src/color/`, `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).",
+    "- Source snapshot whitelist: `icons/icon32.png`, `src/color/`, `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).",
+    `- Shared fonts (not duplicated here): ${sharedSummary}; \`OFL.txt\` -> \`rosebutton/licenses/JetBrainsMono-OFL.txt\`. Each was sha256-verified identical to its rosebuttonxxt source at sync time and \`src/panel.css\` URLs were rewritten to those hashed paths.`,
     "- Android page: `web/xxt-android.html` -> `index.html`, `web/xxt-android.js` -> `xxt-android.js`, `web/xxt-png.mjs` -> `xxt-png.mjs` (repository-owned; uses the real ES modules under `./src/` with no `chrome.*` APIs).",
     `- Sample image: \`tools/e2e/fixtures/quad.png\` -> \`sample.png\` (${sample.length} bytes, sha256 \`${sha256(sample)}\`).`,
   ];
   writeFileSync(join(destDir, "PROVENANCE.md"), `${lines.join("\n")}\n`);
 }
 
-function copyBridgePage(destDir) {
+function copyBridgePage(destDir, fontTargets) {
   const srcDir = join(REPO_ROOT, "web", "bridge");
   for (const required of ["index.html", "bridge.js"]) {
     if (!existsSync(join(srcDir, required))) throw new Error(`missing web/bridge/${required}`);
   }
   copyDirFiltered(srcDir, destDir, () => true);
+  const indexPath = join(destDir, "index.html");
+  const html = stripInertHeadLinks(readFileSync(indexPath, "utf8"), ["icon"]);
+  if (html.includes("../rosebutton/favicon.svg")) fail("bridge/index.html: favicon <link> tag was not stripped; update stripInertHeadLinks");
+  const refsRewritten = rewriteSharedFontRefs(
+    html, "../rosebuttonxxt/src/assets/fonts/", "../rosebutton/assets/", fontTargets, "bridge/index.html",
+  );
+  writeFileSync(indexPath, refsRewritten);
 }
 
 function copyOwnedPage(srcRel, destDir, requiredFiles) {
@@ -256,10 +386,15 @@ function copyOwnedPage(srcRel, destDir, requiredFiles) {
   copyDirFiltered(srcDir, destDir, (from) => !from.endsWith(".map") && !basename(from).startsWith(".DS_Store"));
 }
 
-function copyStudioPage(destDir) {
+function copyStudioPage(destDir, fontTargets) {
   copyOwnedPage("web/studio", destDir, ["index.html", "studio.js", "studio.css", "models.json", "inspector.js"]);
-  // CSP connect-src 'none' blocks fetch() and JSON module imports in WebView, so expose the
-  // bundled compact catalog as a static ES module generated deterministically from models.json.
+  const cssPath = join(destDir, "studio.css");
+  writeFileSync(cssPath, rewriteSharedFontRefs(
+    readFileSync(cssPath, "utf8"), "../rosebuttonxxt/src/assets/fonts/", "../rosebutton/assets/", fontTargets, "studio/studio.css",
+  ));
+  // CSP connect-src 'none' blocks both fetch() and JSON module imports (measured in Chromium),
+  // so the page cannot import models.json directly; expose the same catalog as a static ES
+  // module generated deterministically from models.json (the native loader's copy).
   const models = JSON.parse(readFileSync(join(destDir, "models.json"), "utf8"));
   const moduleText = [
     "// Generated from models.json by tools/sync-assets.mjs; do not hand-edit.",
@@ -288,9 +423,10 @@ function buildStage() {
   rmSync(STAGE_DIR, { recursive: true, force: true });
   mkdirSync(STAGE_DIR, { recursive: true });
   copyFreshRosebuttonDist(join(STAGE_DIR, "rosebutton"));
-  copyXxtSnapshot(join(STAGE_DIR, "rosebuttonxxt"));
-  copyBridgePage(join(STAGE_DIR, "bridge"));
-  copyStudioPage(join(STAGE_DIR, "studio"));
+  const fontTargets = resolveSharedFonts(join(STAGE_DIR, "rosebutton"));
+  copyXxtSnapshot(join(STAGE_DIR, "rosebuttonxxt"), fontTargets);
+  copyBridgePage(join(STAGE_DIR, "bridge"), fontTargets);
+  copyStudioPage(join(STAGE_DIR, "studio"), fontTargets);
   copyOptionalSelfImprove(join(STAGE_DIR, "self-improve"));
   copyProfileAsset(join(STAGE_DIR, "profiles"));
 }
