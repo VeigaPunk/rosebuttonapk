@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 
-import { PngError, crc32, decodePngBytes, pngSize, readPng } from "../png.mjs";
+import { PngError, crc32, decodePngBytes, pngSize, readPng, readPngPixel } from "../png.mjs";
 
 const SAMPLE_URL = new URL(
   "../../../app/src/main/assets/rosebuttonxxt/sample.png",
@@ -1130,4 +1130,318 @@ test("guards zlib inflate against extra data, trailing junk, corruption and bomb
     idatParts: [deflateSync(Buffer.from([5, 0, 0, 0, 0]))],
   });
   assertPngError(() => readPng(badFilter), "ERR_PNG_FILTER", /filter type: 5/);
+});
+
+test("readPngPixel matches readPng across formats, filters and fixtures", () => {
+  const width = 4;
+  const height = 5;
+  const filters = [0, 1, 2, 3, 4];
+  const cases = [];
+
+  for (const bitDepth of [1, 2, 4, 8, 16]) {
+    const maximum = (1 << bitDepth) - 1;
+    const rows = Array.from({ length: height }, (_, y) => {
+      if (bitDepth < 8) {
+        return packSamples(
+          Array.from({ length: width }, (_, x) => (x + y) % (maximum + 1)),
+          bitDepth,
+        );
+      }
+      if (bitDepth === 8) {
+        return Buffer.from(Array.from({ length: width }, (_, x) => (x * 47 + y * 29 + 3) & 0xff));
+      }
+      return wideRow(
+        Array.from(
+          { length: width },
+          (_, x) =>
+            ((((x * 47 + y * 29 + 3) & 0xff) << 8) | ((x * 7 + y * 11) & 0xff)) & 0xffff,
+        ),
+      );
+    });
+    const bytesPerPixel = Math.max(1, Math.ceil(bitDepth / 8));
+    cases.push([
+      `grey${bitDepth}`,
+      buildPng({
+        width,
+        height,
+        bitDepth,
+        colorType: 0,
+        raw: filteredRaw(rows, bytesPerPixel, filters),
+      }),
+    ]);
+    if (bitDepth === 8) {
+      cases.push([
+        "grey8-trns",
+        buildPng({
+          width,
+          height,
+          bitDepth,
+          colorType: 0,
+          trns: Buffer.from([0, rows[0][0]]),
+          raw: filteredRaw(rows, 1, filters),
+        }),
+      ]);
+    } else if (bitDepth === 16) {
+      cases.push([
+        "grey16-trns",
+        buildPng({
+          width,
+          height,
+          bitDepth,
+          colorType: 0,
+          trns: rows[0].subarray(0, 2),
+          raw: filteredRaw(rows, 2, filters),
+        }),
+      ]);
+    }
+  }
+
+  for (const bitDepth of [8, 16]) {
+    const bytesPerPixel = bitDepth === 8 ? 3 : 6;
+    const rows = Array.from({ length: height }, (_, y) => {
+      if (bitDepth === 8) {
+        return Buffer.from(
+          Array.from({ length: width * 3 }, (_, index) => (index * 53 + y * 71 + 5) & 0xff),
+        );
+      }
+      return wideRow(
+        Array.from(
+          { length: width * 3 },
+          (_, index) =>
+            ((((index * 13 + y * 17 + 1) & 0xff) << 8) | ((index * 3 + y * 5) & 0xff)) & 0xffff,
+        ),
+      );
+    });
+    const raw = filteredRaw(rows, bytesPerPixel, filters);
+    cases.push([`rgb${bitDepth}`, buildPng({ width, height, bitDepth, colorType: 2, raw })]);
+    const trns =
+      bitDepth === 8
+        ? Buffer.from([0, rows[0][0], 0, rows[0][1], 0, rows[0][2]])
+        : rows[0].subarray(0, 6);
+    cases.push([
+      `rgb${bitDepth}-trns`,
+      buildPng({ width, height, bitDepth, colorType: 2, trns, raw }),
+    ]);
+
+    const channels = 4;
+    const rgbaRows = Array.from({ length: height }, (_, y) => {
+      if (bitDepth === 8) {
+        return Buffer.from(
+          Array.from({ length: width * channels }, (_, index) => (index * 41 + y * 37 + 9) & 0xff),
+        );
+      }
+      return wideRow(
+        Array.from(
+          { length: width * channels },
+          (_, index) =>
+            ((((index * 19 + y * 23 + 7) & 0xff) << 8) | ((index * 5 + y * 13) & 0xff)) & 0xffff,
+        ),
+      );
+    });
+    cases.push([
+      `rgba${bitDepth}`,
+      buildPng({
+        width,
+        height,
+        bitDepth,
+        colorType: 6,
+        raw: filteredRaw(rgbaRows, bytesPerPixel, filters),
+      }),
+    ]);
+
+    const alphaChannels = 2;
+    const alphaBytesPerPixel = alphaChannels * (bitDepth / 8);
+    const alphaRows = Array.from({ length: height }, (_, y) => {
+      if (bitDepth === 8) {
+        return Buffer.from(
+          Array.from(
+            { length: width * alphaChannels },
+            (_, index) => (index * 31 + y * 43 + 11) & 0xff,
+          ),
+        );
+      }
+      return wideRow(
+        Array.from(
+          { length: width * alphaChannels },
+          (_, index) =>
+            ((((index * 23 + y * 29 + 3) & 0xff) << 8) | ((index * 7 + y * 17) & 0xff)) & 0xffff,
+        ),
+      );
+    });
+    cases.push([
+      `grey-alpha${bitDepth}`,
+      buildPng({
+        width,
+        height,
+        bitDepth,
+        colorType: 4,
+        raw: filteredRaw(alphaRows, alphaBytesPerPixel, filters),
+      }),
+    ]);
+  }
+
+  for (const bitDepth of [1, 2, 4, 8]) {
+    const entries = Math.min(1 << bitDepth, 4);
+    const palette = Buffer.from(
+      Array.from({ length: entries * 3 }, (_, index) => (index * 37 + 11) & 0xff),
+    );
+    const trns = Buffer.from(Array.from({ length: entries }, (_, index) => (index * 90) & 0xff));
+    const rows = Array.from({ length: height }, (_, y) => {
+      const indices = Array.from({ length: width }, (_, x) => (x + y) % entries);
+      return bitDepth === 8 ? Buffer.from(indices) : packSamples(indices, bitDepth);
+    });
+    cases.push([
+      `palette${bitDepth}`,
+      buildPng({
+        width,
+        height,
+        bitDepth,
+        colorType: 3,
+        plte: palette,
+        trns,
+        raw: filteredRaw(rows, 1, filters),
+      }),
+    ]);
+  }
+
+  for (const [name, png] of cases) {
+    const image = readPng(png);
+    for (let y = 0; y < image.height; y += 1) {
+      for (let x = 0; x < image.width; x += 1) {
+        assert.deepEqual(
+          readPngPixel(png, x, y),
+          { width: image.width, height: image.height, rgba: pixelAt(image, x, y) },
+          `${name} pixel ${x},${y}`,
+        );
+      }
+    }
+  }
+
+  const COMMITTED_PNGS = [
+    "../../../app/src/main/assets/rosebuttonxxt/sample.png",
+    "../../../app/src/main/assets/rosebuttonxxt/icons/icon32.png",
+    "../../../fixtures/image/small-rgba.png",
+    "../../../fixtures/image/small-rgb16.png",
+    "../../../fixtures/image/small-palette-trns.png",
+  ];
+  for (const relative of COMMITTED_PNGS) {
+    const bytes = readFileSync(new URL(relative, import.meta.url));
+    const image = readPng(bytes);
+    const points = [
+      [0, 0],
+      [image.width - 1, 0],
+      [0, image.height - 1],
+      [image.width - 1, image.height - 1],
+      [image.width >> 1, image.height >> 1],
+    ];
+    for (const [x, y] of points) {
+      assert.deepEqual(
+        readPngPixel(bytes, x, y),
+        { width: image.width, height: image.height, rgba: pixelAt(image, x, y) },
+        `${relative} pixel ${x},${y}`,
+      );
+    }
+  }
+});
+
+test("readPngPixel rejects invalid coordinates and keeps strict validation semantics", () => {
+  const width = 2;
+  const height = 2;
+  const rows = [Buffer.alloc(8, 1), Buffer.alloc(8, 2)];
+  const valid = buildPng({
+    width,
+    height,
+    bitDepth: 8,
+    colorType: 6,
+    raw: filteredRaw(rows, 4, [0, 1]),
+  });
+  for (const [x, y] of [
+    [-1, 0],
+    [0, -1],
+    [width, 0],
+    [0, height],
+    [200, 0],
+    [0.5, 0],
+    [0, 1.5],
+    [NaN, 0],
+    [0, Infinity],
+    ["0", 0],
+    [null, 0],
+    [undefined, undefined],
+  ]) {
+    assertPngError(() => readPngPixel(valid, x, y), "ERR_PNG_COORDS", /invalid PNG pixel coordinates/);
+  }
+
+  const interlaced = buildPng({
+    width: 1,
+    height: 1,
+    bitDepth: 8,
+    colorType: 6,
+    interlace: 1,
+    raw: filteredRaw([Buffer.alloc(4)], 4, [0]),
+  });
+  assertPngError(() => readPngPixel(interlaced, 0, 0), "ERR_PNG_INTERLACE", /interlaced/);
+  assertPngError(() => readPngPixel(Buffer.alloc(0), 0, 0), "ERR_PNG_SIGNATURE", /not a PNG/);
+  assertPngError(() => readPngPixel(valid.subarray(0, 20), 0, 0), "ERR_PNG_TRUNCATED");
+
+  const badCrc = Buffer.from(valid);
+  badCrc[badCrc.length - 1] ^= 0xff;
+  assertPngError(() => readPngPixel(badCrc, 0, 0), "ERR_PNG_CRC", /CRC mismatch/);
+
+  // Strict decoder semantics: a bad CRC on an ignored ancillary chunk is rejected.
+  const badAncillaryCrc = buildPng({
+    width,
+    height,
+    bitDepth: 8,
+    colorType: 6,
+    raw: filteredRaw(rows, 4, [0, 1]),
+    beforeIdat: [{ type: "tEXt", data: Buffer.from("x"), crc: 0 }],
+  });
+  assertPngError(() => readPngPixel(badAncillaryCrc, 0, 0), "ERR_PNG_CRC", /tEXt/);
+
+  const noIend = valid.subarray(0, valid.length - 12);
+  assertPngError(() => readPngPixel(noIend, 0, 0), "ERR_PNG_NO_IEND");
+
+  const trailing = Buffer.concat([valid, Buffer.from([0])]);
+  assertPngError(() => readPngPixel(trailing, 0, 0), "ERR_PNG_TRAILING");
+
+  const badFilterLater = buildPng({
+    width: 1,
+    height: 2,
+    bitDepth: 8,
+    colorType: 6,
+    idatParts: [deflateSync(Buffer.from([0, 1, 2, 3, 4, 5, 0, 0, 0, 0]))],
+  });
+  assertPngError(() => readPngPixel(badFilterLater, 0, 0), "ERR_PNG_FILTER", /filter type: 5/);
+
+  const palette = Buffer.from([1, 2, 3]);
+  const badPaletteLater = buildPng({
+    width: 2,
+    height: 2,
+    bitDepth: 8,
+    colorType: 3,
+    plte: palette,
+    idatParts: [deflateSync(Buffer.from([0, 0, 0, 0, 0, 1]))],
+  });
+  assertPngError(() => readPngPixel(badPaletteLater, 0, 0), "ERR_PNG_PALETTE", /out of range/);
+
+  const extraScanline = buildPng({
+    width: 1,
+    height: 1,
+    bitDepth: 8,
+    colorType: 6,
+    idatParts: [deflateSync(Buffer.from([0, 1, 2, 3, 4, 0, 0, 0, 0]))],
+  });
+  assertPngError(() => readPngPixel(extraScanline, 0, 0), "ERR_PNG_IDAT", /extra PNG pixel data/);
+
+  const emptyPaletteTrns = buildPng({
+    width: 1,
+    height: 1,
+    bitDepth: 8,
+    colorType: 3,
+    plte: palette,
+    trns: Buffer.alloc(0),
+    idatParts: [deflateSync(Buffer.from([0, 0]))],
+  });
+  assertPngError(() => readPngPixel(emptyPaletteTrns, 0, 0), "ERR_PNG_TRNS");
 });

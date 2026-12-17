@@ -11,14 +11,24 @@
 // Interlaced (Adam7) images and unsupported formats are rejected with a
 // PngError carrying a stable `code`.
 //
+// Decoding writes pixels straight into a typed-array output buffer and
+// `readPngPixel` stops unfiltering at the target row while still validating
+// the complete file (chunk framing, CRCs, palette indices and every scanline
+// filter byte). This differs deliberately from rosebuttonxxt/tools/png.mjs,
+// which skips CRC validation of ignored ancillary chunks and uses
+// ERR_PNG_NO_IHDR / ERR_PNG_PIXEL_DATA_TOO_LARGE for two cases: this decoder
+// keeps strict CRC checks and its own stable error codes.
+//
 // Exports:
-//   decodePngBytes(bytes) -> { width, height, rgba: Uint8Array }
-//   readPng(bytes)        -> same (alias)
-//   pngSize(bytes)        -> { width, height } (validates PNG signature + IHDR)
-//   crc32(bytes)          -> unsigned 32-bit CRC-32 (uses node:zlib crc32 when available)
-//   PngError              -> Error subclass { name: "PngError", code: "ERR_PNG_*" }
+//   decodePngBytes(bytes)      -> { width, height, rgba: Uint8Array }
+//   readPng(bytes)             -> same (alias)
+//   readPngPixel(bytes, x, y)  -> { width, height, rgba: [r, g, b, a] }
+//   pngSize(bytes)             -> { width, height } (validates PNG signature + IHDR)
+//   crc32(bytes)               -> unsigned 32-bit CRC-32 (uses node:zlib crc32 when available)
+//   PngError                   -> Error subclass { name: "PngError", code: "ERR_PNG_*" }
 //
 // Stable error codes:
+//   ERR_PNG_COORDS         invalid pixel coordinates for readPngPixel
 //   ERR_PNG_SIGNATURE      missing/invalid 8-byte signature or non-byte input
 //   ERR_PNG_TRUNCATED      truncated file/chunk or truncated inflated pixel data
 //   ERR_PNG_CRC            chunk CRC mismatch
@@ -45,6 +55,7 @@ import * as zlib from "node:zlib";
 
 const { inflateSync } = zlib;
 const nativeCrc32 = typeof zlib.crc32 === "function" ? zlib.crc32 : null;
+const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 const SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const COLOR_CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
@@ -355,98 +366,231 @@ function parseChunks(header) {
 function unfilterRow(raw, rowStart, previousStart, stride, bytesPerPixel) {
   const filter = raw[rowStart];
   if (filter === 0) return;
-  const lineStart = rowStart + 1;
+  const line = raw.subarray(rowStart + 1, rowStart + 1 + stride);
   const first = Math.min(bytesPerPixel, stride);
-
   if (filter === 1) {
-    for (let index = first; index < stride; index += 1) {
-      raw[lineStart + index] =
-        (raw[lineStart + index] + raw[lineStart + index - bytesPerPixel]) & 0xff;
+    for (let x = first; x < stride; x += 1) {
+      line[x] = (line[x] + line[x - bytesPerPixel]) & 0xff;
     }
     return;
   }
-
   if (filter === 2) {
     if (previousStart < 0) return;
-    const previousLine = previousStart + 1;
-    for (let index = 0; index < stride; index += 1) {
-      raw[lineStart + index] = (raw[lineStart + index] + raw[previousLine + index]) & 0xff;
+    const previous = raw.subarray(previousStart + 1, previousStart + 1 + stride);
+    for (let x = 0; x < stride; x += 1) {
+      line[x] = (line[x] + previous[x]) & 0xff;
     }
     return;
   }
-
   if (filter === 3) {
     if (previousStart < 0) {
-      for (let index = first; index < stride; index += 1) {
-        raw[lineStart + index] =
-          (raw[lineStart + index] + (raw[lineStart + index - bytesPerPixel] >> 1)) & 0xff;
+      for (let x = first; x < stride; x += 1) {
+        line[x] = (line[x] + (line[x - bytesPerPixel] >> 1)) & 0xff;
       }
       return;
     }
-    const previousLine = previousStart + 1;
-    for (let index = 0; index < first; index += 1) {
-      raw[lineStart + index] = (raw[lineStart + index] + (raw[previousLine + index] >> 1)) & 0xff;
+    const previous = raw.subarray(previousStart + 1, previousStart + 1 + stride);
+    for (let x = 0; x < first; x += 1) {
+      line[x] = (line[x] + (previous[x] >> 1)) & 0xff;
     }
-    for (let index = first; index < stride; index += 1) {
-      raw[lineStart + index] =
-        (raw[lineStart + index] +
-          ((raw[lineStart + index - bytesPerPixel] + raw[previousLine + index]) >> 1)) &
-        0xff;
+    for (let x = first; x < stride; x += 1) {
+      line[x] = (line[x] + ((line[x - bytesPerPixel] + previous[x]) >> 1)) & 0xff;
     }
     return;
   }
-
   if (filter === 4) {
     if (previousStart < 0) {
-      for (let index = first; index < stride; index += 1) {
-        raw[lineStart + index] =
-          (raw[lineStart + index] + raw[lineStart + index - bytesPerPixel]) & 0xff;
+      for (let x = first; x < stride; x += 1) {
+        line[x] = (line[x] + line[x - bytesPerPixel]) & 0xff;
       }
       return;
     }
-    const previousLine = previousStart + 1;
-    for (let index = 0; index < first; index += 1) {
-      raw[lineStart + index] = (raw[lineStart + index] + raw[previousLine + index]) & 0xff;
+    const previous = raw.subarray(previousStart + 1, previousStart + 1 + stride);
+    for (let x = 0; x < first; x += 1) {
+      line[x] = (line[x] + previous[x]) & 0xff;
     }
-    for (let index = first; index < stride; index += 1) {
-      const left = raw[lineStart + index - bytesPerPixel];
-      const above = raw[previousLine + index];
-      const aboveLeft = raw[previousLine + index - bytesPerPixel];
-      const estimate = left + above - aboveLeft;
-      const distanceLeft = Math.abs(estimate - left);
-      const distanceAbove = Math.abs(estimate - above);
-      const distanceAboveLeft = Math.abs(estimate - aboveLeft);
-      let predictor = aboveLeft;
-      if (distanceLeft <= distanceAbove && distanceLeft <= distanceAboveLeft) predictor = left;
-      else if (distanceAbove <= distanceAboveLeft) predictor = above;
-      raw[lineStart + index] = (raw[lineStart + index] + predictor) & 0xff;
+    for (let x = first; x < stride; x += 1) {
+      const left = line[x - bytesPerPixel];
+      const above = previous[x];
+      const aboveLeft = previous[x - bytesPerPixel];
+      // Select the Paeth predictor branchlessly to avoid data-dependent branches.
+      const d1 = above - aboveLeft;
+      const d2 = left - aboveLeft;
+      const pa = Math.abs(d1);
+      const pb = Math.abs(d2);
+      const pc = Math.abs(d1 + d2);
+      const pickLeft = (pa <= pb) & (pa <= pc);
+      const pickAbove = pb <= pc;
+      const maskLeft = -pickLeft;
+      const maskAbove = -(pickAbove & (1 - pickLeft));
+      const maskC = ~(maskLeft | maskAbove);
+      const predictor = (left & maskLeft) | (above & maskAbove) | (aboveLeft & maskC);
+      line[x] = (line[x] + predictor) & 0xff;
     }
     return;
   }
-
   throw new PngError(`unsupported PNG filter type: ${filter}`, "ERR_PNG_FILTER");
 }
 
-function decodeRows(parsed) {
-  const { width, height, bitDepth, colorType, raw, plte, trns } = parsed;
+function paletteIndexOutOfRange() {
+  return new PngError("PNG palette index out of range", "ERR_PNG_PALETTE");
+}
+
+function pixelFromLine({ raw, bitDepth, colorType, plte, trns }, lineStart, x) {
+  if (colorType === 6) {
+    if (bitDepth === 8) {
+      const source = lineStart + x * 4;
+      return [raw[source], raw[source + 1], raw[source + 2], raw[source + 3]];
+    }
+    const source = lineStart + x * 8;
+    return [raw[source], raw[source + 2], raw[source + 4], raw[source + 6]];
+  }
+  if (colorType === 2) {
+    if (bitDepth === 8) {
+      const source = lineStart + x * 3;
+      const red = raw[source];
+      const green = raw[source + 1];
+      const blue = raw[source + 2];
+      const alpha =
+        trns !== null && red === trns.red && green === trns.green && blue === trns.blue ? 0 : 255;
+      return [red, green, blue, alpha];
+    }
+    const source = lineStart + x * 6;
+    const red16 = (raw[source] << 8) | raw[source + 1];
+    const green16 = (raw[source + 2] << 8) | raw[source + 3];
+    const blue16 = (raw[source + 4] << 8) | raw[source + 5];
+    const alpha =
+      trns !== null && red16 === trns.red && green16 === trns.green && blue16 === trns.blue
+        ? 0
+        : 255;
+    return [raw[source], raw[source + 2], raw[source + 4], alpha];
+  }
+  if (colorType === 0) {
+    if (bitDepth === 8) {
+      const sample = raw[lineStart + x];
+      const alpha = trns !== null && sample === trns.grey ? 0 : 255;
+      return [sample, sample, sample, alpha];
+    }
+    if (bitDepth === 16) {
+      const source = lineStart + x * 2;
+      const sample = (raw[source] << 8) | raw[source + 1];
+      const grey = raw[source];
+      const alpha = trns !== null && sample === trns.grey ? 0 : 255;
+      return [grey, grey, grey, alpha];
+    }
+    const bitOffset = x * bitDepth;
+    const sampleMaximum = (1 << bitDepth) - 1;
+    const sample = (raw[lineStart + (bitOffset >>> 3)] >>> (8 - bitDepth - (bitOffset & 7))) & sampleMaximum;
+    const grey = Math.round((sample * 255) / sampleMaximum);
+    const alpha = trns !== null && sample === trns.grey ? 0 : 255;
+    return [grey, grey, grey, alpha];
+  }
+  if (colorType === 4) {
+    if (bitDepth === 8) {
+      const source = lineStart + x * 2;
+      const grey = raw[source];
+      return [grey, grey, grey, raw[source + 1]];
+    }
+    const source = lineStart + x * 4;
+    const grey = raw[source];
+    return [grey, grey, grey, raw[source + 2]];
+  }
+  // Palette image: translate indices through PLTE (and optional tRNS alpha).
+  const entries = plte.length / 3;
+  const paletteAlpha = trns === null ? null : trns.palette;
+  let index;
+  if (bitDepth === 8) {
+    index = raw[lineStart + x];
+  } else {
+    const bitOffset = x * bitDepth;
+    const sampleMaximum = (1 << bitDepth) - 1;
+    index = (raw[lineStart + (bitOffset >>> 3)] >>> (8 - bitDepth - (bitOffset & 7))) & sampleMaximum;
+  }
+  if (index >= entries) throw paletteIndexOutOfRange();
+  const source = index * 3;
+  const alpha = paletteAlpha !== null && index < paletteAlpha.length ? paletteAlpha[index] : 255;
+  return [plte[source], plte[source + 1], plte[source + 2], alpha];
+}
+
+function validatePaletteRow(raw, lineStart, width, bitDepth, entries) {
+  if (bitDepth === 8) {
+    for (let x = 0; x < width; x += 1) {
+      if (raw[lineStart + x] >= entries) throw paletteIndexOutOfRange();
+    }
+    return;
+  }
+  const sampleMaximum = (1 << bitDepth) - 1;
+  for (let x = 0; x < width; x += 1) {
+    const bitOffset = x * bitDepth;
+    const index =
+      (raw[lineStart + (bitOffset >>> 3)] >>> (8 - bitDepth - (bitOffset & 7))) & sampleMaximum;
+    if (index >= entries) throw paletteIndexOutOfRange();
+  }
+}
+
+function decodeRowsPortable(parsed) {
+  const { width, height, bitDepth, colorType, raw } = parsed;
   const channels = COLOR_CHANNELS[colorType];
   const bitsPerPixel = channels * bitDepth;
   const stride = Math.ceil((width * bitsPerPixel) / 8);
   const bytesPerPixel = Math.max(1, Math.ceil(bitsPerPixel / 8));
   const rowLength = stride + 1;
   const rgba = new Uint8Array(width * height * 4);
-  const paletteEntries = colorType === 3 ? plte.length / 3 : 0;
-  const paletteAlpha = colorType === 3 && trns !== null ? trns.palette : null;
-  const greyLut = colorType === 0 ? GREY_LUTS[bitDepth] : null;
-  const sampleMask = bitDepth < 8 ? (1 << bitDepth) - 1 : 0;
   let previousStart = -1;
-
   for (let y = 0; y < height; y += 1) {
     const start = y * rowLength;
     unfilterRow(raw, start, previousStart, stride, bytesPerPixel);
     previousStart = start;
     const lineStart = start + 1;
     const targetRow = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      const pixel = pixelFromLine(parsed, lineStart, x);
+      const target = targetRow + x * 4;
+      rgba[target] = pixel[0];
+      rgba[target + 1] = pixel[1];
+      rgba[target + 2] = pixel[2];
+      rgba[target + 3] = pixel[3];
+    }
+  }
+  return rgba;
+}
+
+function decodeRows(parsed) {
+  if (!HOST_LITTLE_ENDIAN) return decodeRowsPortable(parsed);
+  const { width, height, bitDepth, colorType, raw, plte, trns } = parsed;
+  const channels = COLOR_CHANNELS[colorType];
+  const bitsPerPixel = channels * bitDepth;
+  const stride = Math.ceil((width * bitsPerPixel) / 8);
+  const bytesPerPixel = Math.max(1, Math.ceil(bitsPerPixel / 8));
+  const rowLength = stride + 1;
+  const length = width * height * 4;
+  let rgba =
+    typeof Buffer.allocUnsafeSlow === "function" ? Buffer.allocUnsafeSlow(length) : Buffer.alloc(length);
+  if ((rgba.byteOffset & 3) !== 0) rgba = Buffer.from(new ArrayBuffer(length));
+  const out32 = new Uint32Array(rgba.buffer, rgba.byteOffset, width * height);
+  const sampleMaximum = (1 << bitDepth) - 1;
+  const greyLut = GREY_LUTS[bitDepth];
+  const entries = colorType === 3 ? plte.length / 3 : 0;
+  const paletteAlpha = trns !== null && colorType === 3 ? trns.palette : null;
+  let paletteLut = null;
+  if (colorType === 3) {
+    paletteLut = new Uint32Array(entries);
+    for (let index = 0; index < entries; index += 1) {
+      const source = index * 3;
+      const alpha = paletteAlpha !== null && index < paletteAlpha.length ? paletteAlpha[index] : 255;
+      paletteLut[index] =
+        (alpha << 24) | (plte[source + 2] << 16) | (plte[source + 1] << 8) | plte[source];
+    }
+  }
+
+  let previousStart = -1;
+  for (let y = 0; y < height; y += 1) {
+    const start = y * rowLength;
+    unfilterRow(raw, start, previousStart, stride, bytesPerPixel);
+    previousStart = start;
+    const lineStart = start + 1;
+    const targetRow = y * width * 4;
+    const out = y * width;
 
     if (colorType === 6) {
       if (bitDepth === 8) {
@@ -454,11 +598,11 @@ function decodeRows(parsed) {
       } else {
         for (let x = 0; x < width; x += 1) {
           const source = lineStart + x * 8;
-          const target = targetRow + x * 4;
-          rgba[target] = raw[source];
-          rgba[target + 1] = raw[source + 2];
-          rgba[target + 2] = raw[source + 4];
-          rgba[target + 3] = raw[source + 6];
+          out32[out + x] =
+            (raw[source + 6] << 24) |
+            (raw[source + 4] << 16) |
+            (raw[source + 2] << 8) |
+            raw[source];
         }
       }
     } else if (colorType === 2) {
@@ -466,75 +610,64 @@ function decodeRows(parsed) {
         if (trns === null) {
           for (let x = 0; x < width; x += 1) {
             const source = lineStart + x * 3;
-            const target = targetRow + x * 4;
-            rgba[target] = raw[source];
-            rgba[target + 1] = raw[source + 1];
-            rgba[target + 2] = raw[source + 2];
-            rgba[target + 3] = 255;
+            out32[out + x] =
+              0xff000000 | (raw[source + 2] << 16) | (raw[source + 1] << 8) | raw[source];
           }
         } else {
           const { red, green, blue } = trns;
           for (let x = 0; x < width; x += 1) {
             const source = lineStart + x * 3;
-            const target = targetRow + x * 4;
             const r = raw[source];
             const g = raw[source + 1];
             const b = raw[source + 2];
-            rgba[target] = r;
-            rgba[target + 1] = g;
-            rgba[target + 2] = b;
-            rgba[target + 3] = r === red && g === green && b === blue ? 0 : 255;
+            const alpha = r === red && g === green && b === blue ? 0 : 0xff000000;
+            out32[out + x] = alpha | (b << 16) | (g << 8) | r;
           }
         }
-      } else {
-        const { red, green, blue } = trns ?? { red: -1, green: -1, blue: -1 };
+      } else if (trns === null) {
         for (let x = 0; x < width; x += 1) {
           const source = lineStart + x * 6;
-          const target = targetRow + x * 4;
-          const r16 = (raw[source] << 8) | raw[source + 1];
-          const g16 = (raw[source + 2] << 8) | raw[source + 3];
-          const b16 = (raw[source + 4] << 8) | raw[source + 5];
-          rgba[target] = raw[source];
-          rgba[target + 1] = raw[source + 2];
-          rgba[target + 2] = raw[source + 4];
-          rgba[target + 3] = trns !== null && r16 === red && g16 === green && b16 === blue ? 0 : 255;
+          out32[out + x] =
+            0xff000000 | (raw[source + 4] << 16) | (raw[source + 2] << 8) | raw[source];
+        }
+      } else {
+        const { red, green, blue } = trns;
+        for (let x = 0; x < width; x += 1) {
+          const source = lineStart + x * 6;
+          const red16 = (raw[source] << 8) | raw[source + 1];
+          const green16 = (raw[source + 2] << 8) | raw[source + 3];
+          const blue16 = (raw[source + 4] << 8) | raw[source + 5];
+          const alpha = red16 === red && green16 === green && blue16 === blue ? 0 : 0xff000000;
+          out32[out + x] =
+            alpha | (raw[source + 4] << 16) | (raw[source + 2] << 8) | raw[source];
         }
       }
     } else if (colorType === 0) {
       if (bitDepth === 8) {
-        const transparent = trns === null ? -1 : trns.grey;
+        const tr = trns === null ? -1 : trns.grey;
         for (let x = 0; x < width; x += 1) {
           const sample = raw[lineStart + x];
-          const target = targetRow + x * 4;
-          rgba[target] = sample;
-          rgba[target + 1] = sample;
-          rgba[target + 2] = sample;
-          rgba[target + 3] = sample === transparent ? 0 : 255;
+          const alpha = sample === tr ? 0 : 0xff000000;
+          out32[out + x] = alpha | (sample << 16) | (sample << 8) | sample;
         }
       } else if (bitDepth === 16) {
-        const transparent = trns === null ? -1 : trns.grey;
+        const tr = trns === null ? -1 : trns.grey;
         for (let x = 0; x < width; x += 1) {
           const source = lineStart + x * 2;
           const sample = (raw[source] << 8) | raw[source + 1];
           const grey = raw[source];
-          const target = targetRow + x * 4;
-          rgba[target] = grey;
-          rgba[target + 1] = grey;
-          rgba[target + 2] = grey;
-          rgba[target + 3] = sample === transparent ? 0 : 255;
+          const alpha = sample === tr ? 0 : 0xff000000;
+          out32[out + x] = alpha | (grey << 16) | (grey << 8) | grey;
         }
       } else {
-        const transparent = trns === null ? -1 : trns.grey;
+        const tr = trns === null ? -1 : trns.grey;
         for (let x = 0; x < width; x += 1) {
           const bitOffset = x * bitDepth;
           const sample =
-            (raw[lineStart + (bitOffset >>> 3)] >>> (8 - bitDepth - (bitOffset & 7))) & sampleMask;
+            (raw[lineStart + (bitOffset >>> 3)] >>> (8 - bitDepth - (bitOffset & 7))) & sampleMaximum;
           const grey = greyLut[sample];
-          const target = targetRow + x * 4;
-          rgba[target] = grey;
-          rgba[target + 1] = grey;
-          rgba[target + 2] = grey;
-          rgba[target + 3] = sample === transparent ? 0 : 255;
+          const alpha = sample === tr ? 0 : 0xff000000;
+          out32[out + x] = alpha | (grey << 16) | (grey << 8) | grey;
         }
       }
     } else if (colorType === 4) {
@@ -542,55 +675,30 @@ function decodeRows(parsed) {
         for (let x = 0; x < width; x += 1) {
           const source = lineStart + x * 2;
           const grey = raw[source];
-          const target = targetRow + x * 4;
-          rgba[target] = grey;
-          rgba[target + 1] = grey;
-          rgba[target + 2] = grey;
-          rgba[target + 3] = raw[source + 1];
+          const alpha = raw[source + 1];
+          out32[out + x] = (alpha << 24) | (grey << 16) | (grey << 8) | grey;
         }
       } else {
         for (let x = 0; x < width; x += 1) {
           const source = lineStart + x * 4;
           const grey = raw[source];
-          const target = targetRow + x * 4;
-          rgba[target] = grey;
-          rgba[target + 1] = grey;
-          rgba[target + 2] = grey;
-          rgba[target + 3] = raw[source + 2];
+          const alpha = raw[source + 2];
+          out32[out + x] = (alpha << 24) | (grey << 16) | (grey << 8) | grey;
         }
       }
+    } else if (bitDepth === 8) {
+      for (let x = 0; x < width; x += 1) {
+        const index = raw[lineStart + x];
+        if (index >= entries) throw paletteIndexOutOfRange();
+        out32[out + x] = paletteLut[index];
+      }
     } else {
-      // Palette image.
-      if (bitDepth === 8) {
-        for (let x = 0; x < width; x += 1) {
-          const index = raw[lineStart + x];
-          if (index >= paletteEntries) {
-            throw new PngError("PNG palette index out of range", "ERR_PNG_PALETTE");
-          }
-          const source = index * 3;
-          const target = targetRow + x * 4;
-          rgba[target] = plte[source];
-          rgba[target + 1] = plte[source + 1];
-          rgba[target + 2] = plte[source + 2];
-          rgba[target + 3] =
-            paletteAlpha !== null && index < paletteAlpha.length ? paletteAlpha[index] : 255;
-        }
-      } else {
-        for (let x = 0; x < width; x += 1) {
-          const bitOffset = x * bitDepth;
-          const index =
-            (raw[lineStart + (bitOffset >>> 3)] >>> (8 - bitDepth - (bitOffset & 7))) & sampleMask;
-          if (index >= paletteEntries) {
-            throw new PngError("PNG palette index out of range", "ERR_PNG_PALETTE");
-          }
-          const source = index * 3;
-          const target = targetRow + x * 4;
-          rgba[target] = plte[source];
-          rgba[target + 1] = plte[source + 1];
-          rgba[target + 2] = plte[source + 2];
-          rgba[target + 3] =
-            paletteAlpha !== null && index < paletteAlpha.length ? paletteAlpha[index] : 255;
-        }
+      for (let x = 0; x < width; x += 1) {
+        const bitOffset = x * bitDepth;
+        const index =
+          (raw[lineStart + (bitOffset >>> 3)] >>> (8 - bitDepth - (bitOffset & 7))) & sampleMaximum;
+        if (index >= entries) throw paletteIndexOutOfRange();
+        out32[out + x] = paletteLut[index];
       }
     }
   }
@@ -618,6 +726,59 @@ export function readPng(bytes) {
   return decodePngBytes(bytes);
 }
 
+/**
+ * Decodes one pixel from a non-interlaced PNG while still validating the whole
+ * file (chunks, strict CRCs, palette indices, filters and limits). Only rows
+ * up to `y` are unfiltered; scanlines after `y` only have their filter byte
+ * checked, except palette images where every row's indices are validated.
+ *
+ * @returns {{ width: number, height: number, rgba: [number, number, number, number] }}
+ */
+export function readPngPixel(input, x, y) {
+  const header = readHeader(input);
+  validateFormat(header);
+  const { width, height } = header;
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height) {
+    throw new PngError(`invalid PNG pixel coordinates: ${x},${y}`, "ERR_PNG_COORDS");
+  }
+  const parsed = parseChunks(header);
+  return { width, height, rgba: decodePixel(parsed, x, y) };
+}
+
+function decodePixel(parsed, x, y) {
+  const { width, height, bitDepth, colorType, raw, plte } = parsed;
+  const channels = COLOR_CHANNELS[colorType];
+  const bitsPerPixel = channels * bitDepth;
+  const stride = Math.ceil((width * bitsPerPixel) / 8);
+  const bytesPerPixel = Math.max(1, Math.ceil(bitsPerPixel / 8));
+  const rowLength = stride + 1;
+  const entries = colorType === 3 ? plte.length / 3 : 0;
+  let previousStart = -1;
+  let pixel = null;
+  for (let row = 0; row < height; row += 1) {
+    const start = row * rowLength;
+    if (row <= y || colorType === 3) {
+      unfilterRow(raw, start, previousStart, stride, bytesPerPixel);
+      previousStart = start;
+      const lineStart = start + 1;
+      if (colorType === 3) validatePaletteRow(raw, lineStart, width, bitDepth, entries);
+      if (row === y) {
+        pixel = pixelFromLine(parsed, lineStart, x);
+        if (colorType !== 3) {
+          for (let rest = row + 1; rest < height; rest += 1) {
+            const filter = raw[rest * rowLength];
+            if (filter > 4) {
+              throw new PngError(`unsupported PNG filter type: ${filter}`, "ERR_PNG_FILTER");
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+  return pixel;
+}
+
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let index = 0; index < 256; index += 1) {
@@ -630,19 +791,16 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-function crc32Pure(view) {
-  let crc = 0xffffffff;
-  for (let index = 0; index < view.length; index += 1) {
-    crc = CRC_TABLE[(crc ^ view[index]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
 function crc32Range(buffer, start, end) {
   if (end <= start) return 0;
-  const slice = buffer.subarray(start, end);
-  if (nativeCrc32 !== null) return nativeCrc32(slice) >>> 0;
-  return crc32Pure(slice);
+  if (nativeCrc32 !== null && end - start >= 64) {
+    return nativeCrc32(buffer.subarray(start, end)) >>> 0;
+  }
+  let crc = 0xffffffff;
+  for (let index = start; index < end; index += 1) {
+    crc = CRC_TABLE[(crc ^ buffer[index]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
 /** CRC-32 (IEEE 802.3 / PNG) of the given bytes as an unsigned 32-bit number. */
