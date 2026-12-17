@@ -8,7 +8,7 @@
 
 export const ENGINE_VERSION = "rosebutton.selfimprove.v1";
 const SCHEMA = ENGINE_VERSION;
-const MAX_ROUNDS = 3;
+const MAX_ROUNDS = 4;
 const MAX_HISTORY = 64;
 const MAX_ITERATIONS = 256;
 const DEFAULT_ITERATIONS = 16;
@@ -39,6 +39,13 @@ const STRATEGIES = Object.freeze([
     label: "Lazy base64 pixel slice",
     description:
       "Validates the buffer length once and decodes only the base64 quanta covering each requested pixel, caching the four RGBA bytes per coordinate.",
+  }),
+  Object.freeze({
+    id: "pixel-sextet-v1",
+    target: "pixel",
+    label: "Direct-sextet pixel cache",
+    description:
+      "Validates the buffer length once, decodes only the two base64 quanta covering each requested pixel through a 128-entry sextet table, and caches packed RGBA words in a fixed 1024-slot direct-mapped table without a Map, per-entry array allocations or a full-buffer decode.",
   }),
 ]);
 
@@ -922,18 +929,90 @@ function pixelCoordToken(value) {
   return `${typeof value}:${String(value)}`;
 }
 
+const FP_BUFFER = new ArrayBuffer(8);
+const FP_FLOAT64 = new Float64Array(FP_BUFFER);
+const FP_UINT32 = new Uint32Array(FP_BUFFER);
+
+function fpMix(state, word) {
+  state.h1 = Math.imul(state.h1 ^ word, 0x01000193) >>> 0;
+  state.h2 = (state.h2 ^ (word + 0x9e3779b9 + (state.h2 << 6) + (state.h2 >>> 2))) >>> 0;
+}
+
+function fpFoldString(state, value) {
+  fpMix(state, value.length);
+  for (let i = 0; i < value.length; i += 1) fpMix(state, value.charCodeAt(i));
+}
+
+function fpFoldField(state, value) {
+  const kind = typeof value;
+  if (kind === "number") {
+    if (Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 && !Object.is(value, -0)) {
+      fpMix(state, 0x4e49);
+      fpMix(state, value | 0);
+    } else {
+      fpMix(state, 0x4e46);
+      FP_FLOAT64[0] = value;
+      fpMix(state, FP_UINT32[0]);
+      fpMix(state, FP_UINT32[1]);
+    }
+    return;
+  }
+  if (kind === "string") { fpMix(state, 0x5354); fpFoldString(state, value); return; }
+  if (kind === "boolean") { fpMix(state, 0x424f); fpMix(state, value ? 1 : 0); return; }
+  if (value === null) { fpMix(state, 0x4e55); return; }
+  if (value === undefined) { fpMix(state, 0x554e); return; }
+  fpMix(state, 0x4f54);
+  fpFoldString(state, String(value));
+}
+
+function foldPixelSlow(state, result) {
+  if (result.ok === true) {
+    fpMix(state, 0x5032);
+    fpFoldField(state, result.x);
+    fpFoldField(state, result.y);
+    const rgba = result.rgba;
+    if (rgba !== null && typeof rgba === "object") {
+      fpMix(state, 0x5241);
+      fpFoldField(state, rgba[0]);
+      fpFoldField(state, rgba[1]);
+      fpFoldField(state, rgba[2]);
+      fpFoldField(state, rgba[3]);
+    } else {
+      fpMix(state, 0x524f);
+    }
+  } else {
+    fpMix(state, 0x5030);
+    const error = result.error;
+    if (error !== null && typeof error === "object") {
+      fpFoldField(state, error.kind);
+      fpFoldField(state, error.message);
+    } else {
+      fpMix(state, 0x4552);
+    }
+  }
+}
+
 function foldPixelResult(state, result) {
   if (result.ok === true) {
-    fnvPair("p1", state);
-    fnvPair(coordinateKey(result.x), state);
-    fnvPair(coordinateKey(result.y), state);
+    const x = result.x;
+    const y = result.y;
     const rgba = result.rgba;
-    fnvPair(`${rgba[0]},${rgba[1]},${rgba[2]},${rgba[3]}`, state);
-  } else {
-    fnvPair("p0", state);
-    fnvPair(result.error.kind, state);
-    fnvPair(result.error.message, state);
+    if (
+      rgba !== null && typeof rgba === "object" &&
+      (x & 0x1ffffff) === x && !(x === 0 && 1 / x < 0) &&
+      (y & 0x1ffffff) === y && !(y === 0 && 1 / y < 0)
+    ) {
+      const r = rgba[0], g = rgba[1], b = rgba[2], a = rgba[3];
+      if ((r & 255) === r && (g & 255) === g && (b & 255) === b && (a & 255) === a) {
+        fpMix(state, 0x5031);
+        fpMix(state, x >>> 0);
+        fpMix(state, y >>> 0);
+        fpMix(state, ((r << 24) | (g << 16) | (b << 8) | a) >>> 0);
+        return;
+      }
+    }
   }
+  foldPixelSlow(state, result);
 }
 
 function createBaselineSampler(fixture) {
@@ -1038,6 +1117,102 @@ function createSliceSampler(fixture) {
         cache.set(key, rgba);
       }
       return { ok: true, x, y, rgba: rgba.slice() };
+    },
+  };
+}
+
+function createSextetSampler(fixture) {
+  const width = fixture.width;
+  const height = fixture.height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new GuardFailure("pixel buffer length does not match dimensions");
+  }
+  if (width * height > PIXEL_MAX_PIXELS) throw new GuardFailure("pixel buffer exceeds the size cap");
+  const byteLength = width * height * 4;
+  const hasEncoded = fixture.encodedRgba !== null && fixture.encodedRgba !== undefined;
+  let text = null;
+  let raw = null;
+  if (hasEncoded) {
+    if (typeof fixture.encodedRgba !== "string") throw new GuardFailure("encoded pixel buffer must be a base64 string");
+    text = fixture.encodedRgba;
+    if (text.length !== Math.ceil(byteLength / 3) * 4) {
+      throw new GuardFailure("pixel buffer length does not match dimensions");
+    }
+  } else {
+    raw = fixture.rgba;
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length !== byteLength) throw new GuardFailure("pixel buffer length does not match dimensions");
+  }
+  const padding = byteLength % 3 === 1 ? 2 : byteLength % 3 === 2 ? 1 : 0;
+  const lastQuadBase = text === null ? -1 : text.length - 4;
+  function decodeQuad(base) {
+    const c0 = text.charCodeAt(base), c1 = text.charCodeAt(base + 1);
+    const c2 = text.charCodeAt(base + 2), c3 = text.charCodeAt(base + 3);
+    if ((c0 | c1 | c2 | c3) > 127) throw new GuardFailure("base64 pixel buffer has invalid characters");
+    const v0 = B64_LOOKUP[c0], v1 = B64_LOOKUP[c1];
+    if (v0 < 0 || v1 < 0) throw new GuardFailure("base64 pixel buffer has invalid characters");
+    if (base === lastQuadBase) {
+      if (c2 === 61) {
+        if (padding !== 2 || c3 !== 61) throw new GuardFailure("base64 pixel buffer has misplaced padding");
+        return (v0 << 18) | (v1 << 12);
+      }
+      if (c3 === 61) {
+        if (padding !== 1) throw new GuardFailure("base64 pixel buffer has misplaced padding");
+        const v2 = B64_LOOKUP[c2];
+        if (v2 < 0) throw new GuardFailure("base64 pixel buffer has invalid characters");
+        return (v0 << 18) | (v1 << 12) | (v2 << 6);
+      }
+      if (padding !== 0) throw new GuardFailure("base64 pixel buffer has misplaced padding");
+      const v2 = B64_LOOKUP[c2], v3 = B64_LOOKUP[c3];
+      if ((v2 | v3) < 0) throw new GuardFailure("base64 pixel buffer has invalid characters");
+      return (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    }
+    if (c2 === 61 || c3 === 61) throw new GuardFailure("base64 pixel buffer has misplaced padding");
+    const v2 = B64_LOOKUP[c2], v3 = B64_LOOKUP[c3];
+    if ((v2 | v3) < 0) throw new GuardFailure("base64 pixel buffer has invalid characters");
+    return (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+  }
+  const HASH_MASK = 1023;
+  const keys = new Int32Array(1024).fill(-1);
+  const vals = new Uint32Array(1024);
+  return {
+    sample(x, y) {
+      if (
+        (x & 0x1ffffff) === x && x < width && (x !== 0 || 1 / x > 0) &&
+        (y & 0x1ffffff) === y && y < height && (y !== 0 || 1 / y > 0)
+      ) {
+        const key = y * width + x;
+        const slot = ((x * 31) ^ (y * 17)) & HASH_MASK;
+        if (keys[slot] === key) {
+          const packed = vals[slot];
+          return { ok: true, x, y, rgba: [(packed >>> 24) & 255, (packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255] };
+        }
+        const offset = key * 4;
+        let r, g, b, a;
+        if (raw !== null) {
+          r = raw[offset]; g = raw[offset + 1]; b = raw[offset + 2]; a = raw[offset + 3];
+        } else {
+          const quantum = Math.floor(offset / 3);
+          const base = quantum * 4;
+          const t0 = decodeQuad(base);
+          const t1 = decodeQuad(base + 4);
+          const rem = offset - quantum * 3;
+          if (rem === 0) {
+            r = (t0 >>> 16) & 255; g = (t0 >>> 8) & 255; b = t0 & 255; a = (t1 >>> 16) & 255;
+          } else if (rem === 1) {
+            r = (t0 >>> 8) & 255; g = t0 & 255; b = (t1 >>> 16) & 255; a = (t1 >>> 8) & 255;
+          } else {
+            r = t0 & 255; g = (t1 >>> 16) & 255; b = (t1 >>> 8) & 255; a = t1 & 255;
+          }
+        }
+        keys[slot] = key;
+        vals[slot] = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+        return { ok: true, x, y, rgba: [r, g, b, a] };
+      }
+      if (typeof x !== "number" || typeof y !== "number" || !Number.isInteger(x) || !Number.isInteger(y) || Object.is(x, -0) || Object.is(y, -0)) {
+        return { ok: false, error: { kind: "invalid_coordinate", message: "Pixel coordinates must be whole numbers." } };
+      }
+      return { ok: false, error: { kind: "out_of_bounds", message: `Pixel (${x}, ${y}) is outside the ${width}×${height} image.` } };
     },
   };
 }
@@ -1167,13 +1342,44 @@ function guardedPixelCheck(candidate, golden) {
 }
 
 function runPixelBlock(sampler, points, operations) {
-  const state = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const count = points.length;
   for (let i = 0; i < operations; i += 1) {
-    const point = points[i % points.length];
+    const point = points[i % count];
     const result = sampler.sample(point.x, point.y);
-    foldPixelResult(state, result);
+    if (result.ok === true) {
+      const x = result.x;
+      const y = result.y;
+      const rgba = result.rgba;
+      if (
+        rgba !== null && typeof rgba === "object" &&
+        (x & 0x1ffffff) === x && !(x === 0 && 1 / x < 0) &&
+        (y & 0x1ffffff) === y && !(y === 0 && 1 / y < 0)
+      ) {
+        const r = rgba[0], g = rgba[1], b = rgba[2], a = rgba[3];
+        if ((r & 255) === r && (g & 255) === g && (b & 255) === b && (a & 255) === a) {
+          const packed = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+          h1 = Math.imul(h1 ^ 0x5031, 0x01000193) >>> 0;
+          h2 = (h2 ^ (0x5031 + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2))) >>> 0;
+          const xw = x >>> 0;
+          h1 = Math.imul(h1 ^ xw, 0x01000193) >>> 0;
+          h2 = (h2 ^ (xw + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2))) >>> 0;
+          const yw = y >>> 0;
+          h1 = Math.imul(h1 ^ yw, 0x01000193) >>> 0;
+          h2 = (h2 ^ (yw + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2))) >>> 0;
+          h1 = Math.imul(h1 ^ packed, 0x01000193) >>> 0;
+          h2 = (h2 ^ (packed + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2))) >>> 0;
+          continue;
+        }
+      }
+    }
+    const state = { h1, h2 };
+    foldPixelSlow(state, result);
+    h1 = state.h1;
+    h2 = state.h2;
   }
-  return fingerprintHex(state);
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
 }
 
 // ---------------------------------------------------------------- clock + metrics
@@ -1389,10 +1595,20 @@ function evaluatePixelRound({ golden, candidate, makeCandidate, iterations, cloc
     for (const sequence of sequences) {
       if (rejected) break;
       for (const side of sequence) {
+        let sampler;
+        try {
+          sampler = side === "baseline" ? baseline : freshCandidate();
+        } catch (error) {
+          if (side === "baseline") {
+            throw new EngineFailure("E_BASELINE", `baseline pixel timed block threw: ${error?.message ?? error}`);
+          }
+          guardErrors.push(`candidate pixel timed block threw: ${error?.message ?? error}`);
+          rejected = true;
+          break;
+        }
         const t0 = clock.read();
         let fp;
         try {
-          const sampler = side === "baseline" ? baseline : freshCandidate();
           fp = runPixelBlock(sampler, points, iterations);
         } catch (error) {
           if (side === "baseline") {
@@ -1572,6 +1788,7 @@ export async function runSelfImprove(options = {}) {
     if (pixelGolden) {
       eligibleStrategies.push({ target: "pixel", candidate: "pixel-cache-v1" });
       eligibleStrategies.push({ target: "pixel", candidate: "pixel-slice-v1" });
+      eligibleStrategies.push({ target: "pixel", candidate: "pixel-sextet-v1" });
     }
     const requestedRounds = rounds === undefined ? eligibleStrategies.length : rounds;
     const roundCount = Math.min(requestedRounds, eligibleStrategies.length, MAX_ROUNDS);
@@ -1607,9 +1824,11 @@ export async function runSelfImprove(options = {}) {
         if (result.kept) keptCount += 1; else rejectedCount += 1;
         if (!result.guard_pass) guardFailures += 1;
       } else {
-        const makeSampler = strategy.candidate === "pixel-slice-v1"
-          ? () => createSliceSampler(pixelGolden.fixture)
-          : () => createCachedSampler(pixelGolden.fixture);
+        const makeSampler = strategy.candidate === "pixel-sextet-v1"
+          ? () => createSextetSampler(pixelGolden.fixture)
+          : strategy.candidate === "pixel-slice-v1"
+            ? () => createSliceSampler(pixelGolden.fixture)
+            : () => createCachedSampler(pixelGolden.fixture);
         const candidate = makeSampler();
         const result = evaluatePixelRound({
           golden: pixelGolden,
@@ -1733,15 +1952,16 @@ export async function adversarialSelfTest(options = {}) {
 
     await runCheck("strategy_catalog", () => {
       const list = listStrategies();
-      const ok = Array.isArray(list) && list.length === 3 &&
+      const ok = Array.isArray(list) && list.length === 4 &&
         list[0].id === "color-memo-v1" && list[0].target === "color" &&
         list[1].id === "pixel-cache-v1" && list[1].target === "pixel" &&
         list[2].id === "pixel-slice-v1" && list[2].target === "pixel" &&
+        list[3].id === "pixel-sextet-v1" && list[3].target === "pixel" &&
         list.every((s) => Object.keys(s).sort().join(",") === "description,id,label,target") &&
         ENGINE_VERSION === "rosebutton.selfimprove.v1";
       list[0].label = "mutated";
       const fresh = listStrategies();
-      return { ok: ok && fresh[0].label !== "mutated", detail: "three frozen strategy descriptors, fresh copies per call" };
+      return { ok: ok && fresh[0].label !== "mutated", detail: "four frozen strategy descriptors, fresh copies per call" };
     });
 
     await runCheck("canonical_json_hazards", () => {
@@ -1963,7 +2183,7 @@ export async function adversarialSelfTest(options = {}) {
     });
 
     await runCheck("options_and_fixtures_fail_closed", async () => {
-      const badRounds = await runSelfImprove({ color, fixtures: tinyFixtures, rounds: 4 });
+      const badRounds = await runSelfImprove({ color, fixtures: tinyFixtures, rounds: 5 });
       const badIter = await runSelfImprove({ color, fixtures: tinyFixtures, iterations: 0 });
       const badIterNan = await runSelfImprove({ color, fixtures: tinyFixtures, iterations: NaN });
       const badFixture = await runSelfImprove({ color, fixtures: { color: { colors: "nope" } } });
@@ -1981,16 +2201,22 @@ export async function adversarialSelfTest(options = {}) {
       const cachedOk = guardedPixelCheck(cached, pixelGolden).pass;
       const slice = createSliceSampler(pixelGolden.fixture);
       const sliceOk = guardedPixelCheck(slice, pixelGolden).pass;
+      const sextet = createSextetSampler(pixelGolden.fixture);
+      const sextetOk = guardedPixelCheck(sextet, pixelGolden).pass;
       const invalidEquiv = pixelGolden.fixture.invalid.every((entry) => {
         const expected = pixelGolden.baseline.sample(entry.x, entry.y);
-        const actual = slice.sample(entry.x, entry.y);
-        return canonicalJSON(actual) === canonicalJSON(expected);
+        return canonicalJSON(slice.sample(entry.x, entry.y)) === canonicalJSON(expected) &&
+          canonicalJSON(sextet.sample(entry.x, entry.y)) === canonicalJSON(expected);
       });
       const firstPoint = pixelGolden.fixture.points[0];
       const mutatedSample = slice.sample(firstPoint.x, firstPoint.y);
       if (mutatedSample.ok) mutatedSample.rgba[0] = (mutatedSample.rgba[0] + 1) % 256;
       const resampled = slice.sample(firstPoint.x, firstPoint.y);
       const sliceMutationOk = resampled.ok === true && resampled.rgba.join(",") === firstPoint.rgba.join(",");
+      const mutatedSextet = sextet.sample(firstPoint.x, firstPoint.y);
+      if (mutatedSextet.ok) mutatedSextet.rgba[0] = (mutatedSextet.rgba[0] + 1) % 256;
+      const resampledSextet = sextet.sample(firstPoint.x, firstPoint.y);
+      const sextetMutationOk = resampledSextet.ok === true && resampledSextet.rgba.join(",") === firstPoint.rgba.join(",");
       const wrong = {
         sample(x, y) {
           const result = cached.sample(x, y);
@@ -1999,6 +2225,14 @@ export async function adversarialSelfTest(options = {}) {
         },
       };
       const wrongRejected = !guardedPixelCheck(wrong, pixelGolden).pass;
+      const wrongSextet = {
+        sample(x, y) {
+          const result = sextet.sample(x, y);
+          if (result.ok) result.rgba[0] = (result.rgba[0] + 1) % 256;
+          return result;
+        },
+      };
+      const wrongSextetRejected = !guardedPixelCheck(wrongSextet, pixelGolden).pass;
       const round = evaluatePixelRound({
         golden: pixelGolden, candidate: createCachedSampler(pixelGolden.fixture),
         candidateName: "pixel-cache-v1",
@@ -2013,16 +2247,30 @@ export async function adversarialSelfTest(options = {}) {
       const sliceRoundOk = sliceRound.entry.candidate === "pixel-slice-v1" &&
         sliceRound.entry.guard_pass === true && !sliceRound.entry.kept &&
         sliceRound.entry.reason === "no_improvement";
+      const sextetRound = evaluatePixelRound({
+        golden: pixelGolden, candidate: createSextetSampler(pixelGolden.fixture),
+        makeCandidate: () => createSextetSampler(pixelGolden.fixture),
+        candidateName: "pixel-sextet-v1",
+        iterations: 2, clock: createClock(syntheticClock()), roundNo: 4,
+      });
+      const sextetRoundOk = sextetRound.entry.candidate === "pixel-sextet-v1" &&
+        sextetRound.entry.guard_pass === true && !sextetRound.entry.kept &&
+        sextetRound.entry.reason === "no_improvement";
       const roundsTwo = await runSelfImprove({
         color, fixtures, rounds: 2, iterations: 2, now: syntheticClock(),
       });
       const roundsThree = await runSelfImprove({
         color, fixtures, rounds: 3, iterations: 2, now: syntheticClock(),
       });
+      const roundsFour = await runSelfImprove({
+        color, fixtures, rounds: 4, iterations: 2, now: syntheticClock(),
+      });
       const roundsOk = roundsTwo.ok === true && roundsTwo.rounds.length === 2 &&
         roundsTwo.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,pixel-cache-v1" &&
         roundsThree.ok === true && roundsThree.rounds.length === 3 &&
-        roundsThree.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,pixel-cache-v1,pixel-slice-v1";
+        roundsThree.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,pixel-cache-v1,pixel-slice-v1" &&
+        roundsFour.ok === true && roundsFour.rounds.length === 4 &&
+        roundsFour.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,pixel-cache-v1,pixel-slice-v1,pixel-sextet-v1";
       const malformed = await runSelfImprove({
         color, fixtures: { ...fixtures, pixel: { ...fixtures.pixel, encodedRgba: "AAAA" } }, now: syntheticClock(),
       });
@@ -2031,15 +2279,78 @@ export async function adversarialSelfTest(options = {}) {
         color, fixtures: { ...fixtures, pixel: { ...fixtures.pixel, invalid: [] } }, now: syntheticClock(),
       });
       const emptyInvalidRejected = emptyInvalid.ok === false && emptyInvalid.error.code === "E_FIXTURE";
-      const ok = baselineOk && cachedOk && sliceOk && invalidEquiv && sliceMutationOk && wrongRejected &&
+      const ok = baselineOk && cachedOk && sliceOk && sextetOk && invalidEquiv && sliceMutationOk && sextetMutationOk &&
+        wrongRejected && wrongSextetRejected &&
         round.entry.guard_pass && !round.entry.kept && round.entry.reason === "no_improvement" &&
-        sliceRoundOk && roundsOk && badFixtureRejected && emptyInvalidRejected;
-      return { ok, detail: ok ? "pixel baseline/cache/slice guard, slice invalid equivalence + mutation safety, rounds 2/3 and malformed fixture fail closed" : JSON.stringify({ baselineOk, cachedOk, sliceOk, invalidEquiv, sliceMutationOk, wrongRejected, reason: round.entry.reason, sliceReason: sliceRound.entry.reason, roundsOk, malformed: malformed.error }) };
+        sliceRoundOk && sextetRoundOk && roundsOk && badFixtureRejected && emptyInvalidRejected;
+      return { ok, detail: ok ? "pixel baseline/cache/slice/sextet guard, slice+sextet invalid equivalence + mutation safety, rounds 2/3/4 and malformed fixture fail closed" : JSON.stringify({ baselineOk, cachedOk, sliceOk, sextetOk, invalidEquiv, sliceMutationOk, sextetMutationOk, wrongRejected, wrongSextetRejected, reason: round.entry.reason, sliceReason: sliceRound.entry.reason, sextetReason: sextetRound.entry.reason, roundsOk, malformed: malformed.error }) };
+    });
+
+    await runCheck("pixel_bad_candidate_rejected", async () => {
+      if (!pixelFixture) return { ok: true, detail: "skipped: fixtures.pixel not provided" };
+      const pixelGolden = computePixelGolden(pixelFixture);
+      if (pixelGolden.errors.length > 0) return { ok: false, detail: pixelGolden.errors.join("; ") };
+      const sextet = createSextetSampler(pixelGolden.fixture);
+      const sharedResults = new Map();
+      const shared = {
+        sample(x, y) {
+          const key = `${String(x)},${String(y)}`;
+          if (sharedResults.has(key)) return sharedResults.get(key);
+          const result = pixelGolden.baseline.sample(x, y);
+          sharedResults.set(key, result);
+          return result;
+        },
+      };
+      const wrongOutput = {
+        sample(x, y) {
+          const result = sextet.sample(x, y);
+          if (result.ok) result.rgba[0] = (result.rgba[0] + 1) % 256;
+          return result;
+        },
+      };
+      const lenientInvalid = {
+        sample(x, y) {
+          const result = pixelGolden.baseline.sample(x, y);
+          if (result.ok === false) return { ok: true, x: 0, y: 0, rgba: [0, 0, 0, 0] };
+          return result;
+        },
+      };
+      let statefulCalls = 0;
+      const makeStateful = () => ({
+        sample(x, y) {
+          statefulCalls += 1;
+          const result = sextet.sample(x, y);
+          if (statefulCalls > 20 && result.ok) {
+            return { ok: true, x: result.x, y: result.y, rgba: [(result.rgba[0] + 1) % 256, result.rgba[1], result.rgba[2], result.rgba[3]] };
+          }
+          return result;
+        },
+      });
+      const sharedRejected = !guardedPixelCheck(shared, pixelGolden).pass;
+      const wrongRejected = !guardedPixelCheck(wrongOutput, pixelGolden).pass;
+      const lenientRejected = !guardedPixelCheck(lenientInvalid, pixelGolden).pass;
+      const wrongRound = evaluatePixelRound({
+        golden: pixelGolden, candidate: wrongOutput,
+        makeCandidate: () => wrongOutput,
+        candidateName: "pixel-sextet-v1",
+        iterations: 2, clock: createClock(syntheticClock()), roundNo: 4,
+      });
+      const statefulRound = evaluatePixelRound({
+        golden: pixelGolden, candidate: makeStateful(),
+        makeCandidate: makeStateful,
+        candidateName: "pixel-sextet-v1",
+        iterations: 2, clock: createClock(syntheticClock()), roundNo: 4,
+      });
+      const ok = sharedRejected && wrongRejected && lenientRejected &&
+        wrongRound.entry.guard_pass === false && wrongRound.entry.kept === false && wrongRound.entry.reason === "guard_failed" &&
+        statefulRound.entry.guard_pass === false && statefulRound.entry.kept === false && statefulRound.entry.reason === "guard_failed" &&
+        statefulRound.entry.guard_errors.some((error) => /fingerprint/i.test(error));
+      return { ok, detail: ok ? "shared-mutable, wrong-output, lenient-invalid and stateful pixel candidates rejected fail-closed" : JSON.stringify({ sharedRejected, wrongRejected, lenientRejected, wrongReason: wrongRound.entry.reason, statefulReason: statefulRound.entry.reason, statefulErrors: statefulRound.entry.guard_errors }) };
     });
 
     await runCheck("run_rounds_bounded", async () => {
       const result = await runSelfImprove({
-        color, fixtures: tinyFixtures, rounds: 3, iterations: 2, now: syntheticClock(),
+        color, fixtures: tinyFixtures, rounds: 4, iterations: 2, now: syntheticClock(),
       });
       const ok = result.ok === true && result.rounds.length === 1 &&
         result.rounds.every((r) => r.guard_pass === true && r.reason === "no_improvement") &&

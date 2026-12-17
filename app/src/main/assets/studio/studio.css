@@ -5,7 +5,7 @@
   font-weight: 400;
   font-display: swap;
   src:
-    url("../rosebuttonxxt/src/assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.woff2") format("woff2"),
+    url("../rosebutton/assets/JetBrainsMonoNLNerdFontMono-Regular-B6RqgJTv.woff2") format("woff2"),
     local("JetBrainsMonoNL NFM Regular"),
     local("JetBrainsMonoNLNFM-Regular");
   unicode-range: U+0000-DFFF, U+F900-EFFFF;
@@ -16,7 +16,7 @@
   font-weight: 600;
   font-display: swap;
   src:
-    url("../rosebuttonxxt/src/assets/fonts/JetBrainsMonoNLNerdFontMono-SemiBold.woff2") format("woff2"),
+    url("../rosebutton/assets/JetBrainsMonoNLNerdFontMono-SemiBold-f3EQs-kV.woff2") format("woff2"),
     local("JetBrainsMonoNL NFM SemiBold"),
     local("JetBrainsMonoNLNFM-SemiBold");
   unicode-range: U+0000-DFFF, U+F900-EFFFF;
@@ -27,7 +27,7 @@
   font-weight: 700;
   font-display: swap;
   src:
-    url("../rosebuttonxxt/src/assets/fonts/JetBrainsMonoNLNerdFontMono-Bold.woff2") format("woff2"),
+    url("../rosebutton/assets/JetBrainsMonoNLNerdFontMono-Bold-DpxJsZPq.woff2") format("woff2"),
     local("JetBrainsMonoNL NFM Bold"),
     local("JetBrainsMonoNLNFM-Bold");
   unicode-range: U+0000-DFFF, U+F900-EFFFF;

@@ -2,16 +2,16 @@
    Tokens and component language come from rosebutton's src/styles/main.css and the color
    picker panel. Every dynamic color is painted on a canvas; no style attributes exist here. */
 
-/* JetBrainsMonoNL Nerd Font Mono, self-hosted (SIL OFL 1.1, see ./assets/fonts/OFL.txt).
+/* JetBrainsMonoNL Nerd Font Mono, self-hosted (SIL OFL 1.1, see ../../rosebutton/licenses/JetBrainsMono-OFL.txt).
    Text weights only: the panel uses no Nerd Font glyphs, so the Icons face is not shipped.
-   Declarations follow rosebutton's src/styles/fonts.css; URLs point at this package. */
+   Declarations follow rosebutton's src/styles/fonts.css; URLs are rewritten at sync time to rosebutton's shared hashed copies. */
 @font-face {
   font-family: "JetBrainsMonoNL Nerd Font Mono";
   font-style: normal;
   font-weight: 400;
   font-display: swap;
   src:
-    url("./assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.woff2") format("woff2"),
+    url("../../rosebutton/assets/JetBrainsMonoNLNerdFontMono-Regular-B6RqgJTv.woff2") format("woff2"),
     local("JetBrainsMonoNL NFM Regular"),
     local("JetBrainsMonoNLNFM-Regular");
   unicode-range: U+0000-DFFF, U+F900-EFFFF;
@@ -22,7 +22,7 @@
   font-weight: 600;
   font-display: swap;
   src:
-    url("./assets/fonts/JetBrainsMonoNLNerdFontMono-SemiBold.woff2") format("woff2"),
+    url("../../rosebutton/assets/JetBrainsMonoNLNerdFontMono-SemiBold-f3EQs-kV.woff2") format("woff2"),
     local("JetBrainsMonoNL NFM SemiBold"),
     local("JetBrainsMonoNLNFM-SemiBold");
   unicode-range: U+0000-DFFF, U+F900-EFFFF;
@@ -33,7 +33,7 @@
   font-weight: 700;
   font-display: swap;
   src:
-    url("./assets/fonts/JetBrainsMonoNLNerdFontMono-Bold.woff2") format("woff2"),
+    url("../../rosebutton/assets/JetBrainsMonoNLNerdFontMono-Bold-DpxJsZPq.woff2") format("woff2"),
     local("JetBrainsMonoNL NFM Bold"),
     local("JetBrainsMonoNLNFM-Bold");
   unicode-range: U+0000-DFFF, U+F900-EFFFF;
