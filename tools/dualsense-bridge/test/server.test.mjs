@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createBridgeContext, startBridgeServer } from "../src/server.mjs";
+import { BridgeState } from "../src/state.mjs";
 import { simulateCorrelation } from "../src/correlate.mjs";
-import { buildBtFullWireFromUsb, parseFixtureText, toHex } from "../src/reports.mjs";
+import { buildBtFullWireFromUsb, fromHex, parseCalibration, parseFixtureText, toHex } from "../src/reports.mjs";
 import { fixture, scratchDir } from "./helpers.mjs";
 
 const AFT_STUB = { installed: true, state: "inactive", version: "0.1.0" };
@@ -172,7 +173,47 @@ test("POST /frame raw hex and JSON payloads, CRC and vendor checks", async () =>
 
 		const badHex = await fetch(`${url}/frame`, { method: "POST", body: "zz" });
 		assert.equal(badHex.status, 400);
+
+		// JSON payload lengths must match exact 9/63-byte (0x01) or 77-byte (0x31) framing,
+		// same as raw wire hex and the Android decoder; rejected frames leave state untouched.
+		const beforeInvalid = await (await fetch(`${url}/state`)).json();
+		for (const [reportId, length] of [[1, 10], [1, 62], [1, 64], [0x31, 76], [0x31, 78]]) {
+			const payload = "00".repeat(length);
+			const res = await fetch(`${url}/frame`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ reportId, payload }),
+			});
+			assert.equal(res.status, 400, `JSON reportId=${reportId} length=${length}`);
+			const body = await res.json();
+			assert.equal(body.ok, false);
+			assert.equal(body.code, "E_FRAME");
+			const rawWire = `${reportId.toString(16).padStart(2, "0")}${payload}`;
+			const rawRes = await fetch(`${url}/frame`, { method: "POST", headers: { "content-type": "text/plain" }, body: rawWire });
+			assert.equal(rawRes.status, 400, `raw reportId=${reportId} length=${length}`);
+		}
+		const afterInvalid = await (await fetch(`${url}/state`)).json();
+		assert.equal(afterInvalid.physics?.count ?? null, beforeInvalid.physics?.count ?? null);
+		assert.deepEqual(afterInvalid.input, beforeInvalid.input);
 	});
+});
+
+test("POST /calibration rebuilds the window from raw frames under the new calibration", () => {
+	const calHex = fs.readFileSync(fixture("calibration.hex"), "utf8").trim();
+	const wires = parseFixtureText(fs.readFileSync(fixture("rest.hex"), "utf8"), "rest.hex");
+	const zeroCal = parseCalibration(fromHex(`05${"00".repeat(40)}`, "calibration"));
+	const realCal = parseCalibration(fromHex(calHex, "calibration"));
+	const changed = new BridgeState({ calibration: zeroCal });
+	changed.ingestWire(wires[0]);
+	changed.setCalibration(fromHex(calHex, "calibration"));
+	changed.ingestWire(wires[1]);
+	const fresh = new BridgeState({ calibration: realCal });
+	fresh.ingestWire(wires[0]);
+	fresh.ingestWire(wires[1]);
+	assert.equal(changed.physics.count, 2);
+	assert.ok(Math.abs(changed.physics.pitch_deg - fresh.physics.pitch_deg) < 1e-12, `${changed.physics.pitch_deg} != ${fresh.physics.pitch_deg}`);
+	assert.ok(Math.abs(changed.physics.roll_deg - fresh.physics.roll_deg) < 1e-12, `${changed.physics.roll_deg} != ${fresh.physics.roll_deg}`);
+	assert.ok(Math.abs(changed.physics.accel_g[1] - fresh.physics.accel_g[1]) < 1e-12);
 });
 
 test("POST /calibration and GET/POST /correlation", async () => {

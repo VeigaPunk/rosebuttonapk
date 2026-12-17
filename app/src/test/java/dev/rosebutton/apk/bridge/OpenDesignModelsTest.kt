@@ -118,6 +118,23 @@ class OpenDesignModelsTest {
         assertFalse(text.contains("sk-"))
     }
 
+    @Test
+    fun liveCatalogOnlySynthesizesEditsEndpointWhenImagesArePublished() {
+        val genOnly = OpenDesignCatalog.parseLive(
+            """{"models":[{"model":"gen-only","kind":"image","input_schema":{"type":"object","properties":{"prompt":{"type":"string"}}}}]}""",
+            "public",
+        )
+        val genModel = genOnly.requireModel("gen-only")
+        assertNotNull(genModel.generationEndpoint)
+        assertNull(genModel.editsEndpoint)
+        assertNull(genModel.endpoint(true))
+        val withImages = OpenDesignCatalog.parseLive(
+            """{"models":[{"model":"paired","kind":"image","input_schema":{"type":"object","properties":{"prompt":{"type":"string"},"images":{"type":"array","items":{"type":"string"}}}}}]}""",
+            "public",
+        )
+        assertNotNull(withImages.requireModel("paired").editsEndpoint)
+    }
+
     private val livePublicJson = """
         {
           "catalog_version": "live-v1",

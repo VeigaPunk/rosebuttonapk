@@ -214,11 +214,11 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
         try {
             if (outEp != null) {
                 val n = conn.bulkTransfer(outEp, frameUsb, frameUsb.size, 250)
-                if (n >= 0) return true
+                if (n == frameUsb.size) return true
             }
             val itf = iface ?: return false
             val n = conn.controlTransfer(0x21, 0x09, (0x02 shl 8) or 0x02, itf.id, frameUsb, frameUsb.size, 500)
-            return n >= 0
+            return n == frameUsb.size
         } catch (t: Throwable) {
             Log.w("Rosebutton", "USB output write failed: ${t.message}")
             return false

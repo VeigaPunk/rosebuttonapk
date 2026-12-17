@@ -194,6 +194,8 @@ class OpenDesignHttpRequest(
     val authenticate: Boolean = false,
     val connectTimeoutMs: Int = OpenDesignTransport.DEFAULT_CONNECT_TIMEOUT_MS,
     val readTimeoutMs: Int = OpenDesignTransport.DEFAULT_READ_TIMEOUT_MS,
+    /** Optional absolute wall-clock budget covering connect, headers, redirects and body reads. */
+    val maxDurationMs: Long? = null,
     val maxResponseBytes: Long = OpenDesignTransport.MAX_JSON_BYTES,
     val followSingleRedirectWithoutAuth: Boolean = false,
     val submit: Boolean = false,
@@ -394,6 +396,7 @@ class HttpUrlConnectionTransport(
         val connect = request.connectTimeoutMs.coerceIn(1, timeoutLimit)
         val read = request.readTimeoutMs.coerceIn(1, timeoutLimit)
         val maxBytes = request.maxResponseBytes.coerceIn(1L, OpenDesignTransport.MAX_JSON_BYTES)
+        val deadlineNanos = request.maxDurationMs?.let { System.nanoTime() + it.coerceAtLeast(1L) * 1_000_000L }
         return perform(
             method = method,
             url = url,
@@ -406,6 +409,7 @@ class HttpUrlConnectionTransport(
             readTimeoutMs = read,
             maxResponseBytes = maxBytes,
             submit = request.submit || method == "POST",
+            deadlineNanos = deadlineNanos,
         )
     }
 
@@ -421,14 +425,22 @@ class HttpUrlConnectionTransport(
         readTimeoutMs: Int,
         maxResponseBytes: Long,
         submit: Boolean,
+        deadlineNanos: Long? = null,
     ): OpenDesignHttpResponse {
+        fun deadlineExpired(): Boolean = deadlineNanos?.let { System.nanoTime() >= it } ?: false
+        fun remainingMs(): Long? = deadlineNanos?.let { ((it - System.nanoTime()) / 1_000_000L) }
+        fun cappedTimeout(limitMs: Int): Int {
+            val remaining = remainingMs() ?: return limitMs
+            if (remaining <= 0L) throw OpenDesignException(OpenDesignCodes.TIMEOUT, "request timed out")
+            return minOf(limitMs.toLong(), maxOf(1L, remaining)).toInt()
+        }
         var connection: HttpURLConnection? = null
         try {
             val conn = URL(url).openConnection() as HttpURLConnection
             connection = conn
             conn.instanceFollowRedirects = false
-            conn.connectTimeout = connectTimeoutMs
-            conn.readTimeout = readTimeoutMs
+            conn.connectTimeout = cappedTimeout(connectTimeoutMs)
+            conn.readTimeout = cappedTimeout(readTimeoutMs)
             conn.useCaches = false
             conn.requestMethod = method
             for ((name, value) in headers) {
@@ -448,6 +460,7 @@ class HttpUrlConnectionTransport(
             if (method == "POST" && body != null) {
                 conn.outputStream.use { it.write(body) }
             }
+            conn.readTimeout = cappedTimeout(readTimeoutMs)
             val status = conn.responseCode
             val contentType = conn.contentType
             val contentLength = conn.getHeaderField("Content-Length")?.trim()?.toLongOrNull()
@@ -467,6 +480,7 @@ class HttpUrlConnectionTransport(
                         readTimeoutMs = readTimeoutMs,
                         maxResponseBytes = maxResponseBytes,
                         submit = false,
+                        deadlineNanos = deadlineNanos,
                     )
                 }
                 return OpenDesignHttpResponse(status, ByteArray(0), contentType, contentLength, location, hops)
@@ -483,6 +497,7 @@ class HttpUrlConnectionTransport(
                     val buf = ByteArray(8192)
                     var total = 0L
                     while (true) {
+                        conn.readTimeout = cappedTimeout(readTimeoutMs)
                         val n = input.read(buf)
                         if (n <= 0) break
                         if (!success) {
@@ -506,8 +521,10 @@ class HttpUrlConnectionTransport(
         } catch (e: OpenDesignException) {
             throw e
         } catch (e: SocketTimeoutException) {
+            if (deadlineExpired()) throw OpenDesignException(OpenDesignCodes.TIMEOUT, "request timed out")
             throw OpenDesignWire.mapNetworkError(timedOut = true, submit = submit)
         } catch (e: IOException) {
+            if (deadlineExpired()) throw OpenDesignException(OpenDesignCodes.TIMEOUT, "request timed out")
             throw OpenDesignWire.mapNetworkError(timedOut = false, submit = submit)
         } catch (e: IllegalArgumentException) {
             invalid("invalid URL")

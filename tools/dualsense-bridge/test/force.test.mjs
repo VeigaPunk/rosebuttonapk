@@ -11,7 +11,7 @@ import {
 	USB_OUTPUT_BYTES,
 	BT_OUTPUT_BYTES,
 } from "../src/force.mjs";
-import { checkCrc32, fromHex, toHex, PS_OUTPUT_CRC_SEED } from "../src/reports.mjs";
+import { appendCrc32, checkCrc32, fromHex, toHex, PS_OUTPUT_CRC_SEED } from "../src/reports.mjs";
 
 test("trigger effect encoder/decoder roundtrip for all modes", () => {
 	const off = encodeTriggerEffect({ mode: "off" });
@@ -314,10 +314,23 @@ test("parseOutputReport accepts USB 48..63 and BT 78, rejects bad CRC/length", (
 	assert.equal(parsedBt.tag, 0x10);
 	assert.equal(parsedBt.crc_ok, true);
 	assert.deepEqual(parsedBt.motors, { left: 40, right: 80 });
+	assert.equal(parsedBt.framing, "kernel-sdl");
 	assert.ok(parsedBt.interpretations.some((r) => r.kind === "rumble" && r.detail.left === 40));
+
+	// DS4Windows BT header [0x02] places the common block at byte 2 instead of byte 3.
+	const lb = force.applyCommand("lightbar 255 140 0");
+	const lbCommon = fromHex(lb.wire_hex).subarray(1, 48);
+	const dw = new Uint8Array(74);
+	dw[0] = 0x31;
+	dw[1] = 0x02;
+	dw.set(lbCommon, 2);
+	const parsedDw = parseOutputReport(appendCrc32(PS_OUTPUT_CRC_SEED, dw));
+	assert.equal(parsedDw.framing, "ds4windows");
+	assert.deepEqual(parsedDw.lightbar, { red: 255, green: 140, blue: 0 });
 	const bad = fromHex(result.wire_bt_hex);
 	bad[10] ^= 0xff;
 	assert.throws(() => parseOutputReport(bad), /CRC mismatch/);
+	assert.equal(parsedDw.crc_ok, true);
 	assert.throws(() => parseOutputReport(new Uint8Array(47)), /expected 48..63/);
 	assert.throws(() => parseOutputReport(new Uint8Array(64)), /expected 48..63/);
 	const wrongId = new Uint8Array(48);

@@ -917,7 +917,7 @@ data class OpenDesignCatalog(
                 val schema = rootSchema
                 if (schema != null) {
                     val hasImages = schemaPublishes(schema, "images")
-                    if (capsEdits != false) {
+                    if (capsEdits != false && hasImages) {
                         editsEndpoint = buildLiveEndpoint(
                             row, "/images/edits", "/api/v1/media/images/edits", schema, caps,
                             capsMaxImages, maxPromptLength, edits = true,

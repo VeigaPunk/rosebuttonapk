@@ -345,6 +345,7 @@ class OpenDesignService(
                 apiKey = apiKey,
                 timeoutMs = phaseTimeout,
                 expectJson = expectJson,
+                deadlineMs = deadlineMs,
             )
         }
 
@@ -748,6 +749,7 @@ class OpenDesignService(
         apiKey: String?,
         timeoutMs: Int,
         expectJson: Boolean,
+        deadlineMs: Long,
     ): LinkedHashMap<String, Any?> {
         val started = System.nanoTime()
         fun latency(): Long = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
@@ -760,10 +762,14 @@ class OpenDesignService(
                 authenticate = authenticate,
                 connectTimeoutMs = timeoutMs,
                 readTimeoutMs = timeoutMs,
+                maxDurationMs = maxOf(1L, deadlineMs - probeClockMs()),
                 maxResponseBytes = PROBE_MAX_BYTES,
             )
             val response = transport.execute(request)
             val elapsed = latency()
+            if (probeClockMs() > deadlineMs) {
+                return Json.obj("configured" to true, "ok" to false, "latency_ms" to elapsed, "error" to "E_TIMEOUT")
+            }
             if (response.status in 200..299) {
                 if (expectJson) {
                     val body = try {

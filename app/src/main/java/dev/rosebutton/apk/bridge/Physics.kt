@@ -131,6 +131,7 @@ object Physics {
 
     /** Build the contract `physics` view from a non-empty sample window. */
     fun view(samples: List<MotionSample>, windowMs: Int = DEFAULT_WINDOW_MS): LinkedHashMap<String, Any?> {
+        val clampedWindow = clampWindow(windowMs.toDouble())
         val stats = windowStats(samples)
         val pose = pitchRollDeg(stats.accelMeanG)
         val upY = if (stats.accelMagnitudeG == 0.0) 0.0 else stats.accelMeanG[1] / stats.accelMagnitudeG
@@ -146,7 +147,7 @@ object Physics {
             "angular_energy_dps2" to stats.gyroMagnitudeDps * stats.gyroMagnitudeDps,
         )
         return Json.obj(
-            "window_ms" to windowMs,
+            "window_ms" to clampedWindow,
             "count" to stats.count,
             "rate_hz" to stats.rateHz,
             "still" to stats.still,

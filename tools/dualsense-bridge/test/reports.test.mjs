@@ -248,6 +248,13 @@ test("Edge product id exposes Fn/paddle bits", () => {
 	const payload = new Uint8Array(restWire.subarray(1));
 	payload[9] = 0x10 | 0x40; // fn1 + left paddle
 	const input = decodeInputReport(0x01, payload, { productId: 0x0df2 });
+	for (const [reportId, length] of [[0x01, 10], [0x01, 62], [0x01, 64], [0x31, 76], [0x31, 78]]) {
+		assert.throws(
+			() => decodeInputReport(reportId, new Uint8Array(length)),
+			/unsupported input report/,
+			`reportId=0x${reportId.toString(16)} length=${length}`,
+		);
+	}
 	const viaWire = decodeInputWire(Uint8Array.of(0x01, ...payload), { productId: 0x0df2 });
 	assert.equal(viaWire.model, "dualsense-edge");
 	assert.equal(viaWire.controls["edge.fn1"], 1);

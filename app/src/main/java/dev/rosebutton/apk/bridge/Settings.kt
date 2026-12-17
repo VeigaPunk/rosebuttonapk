@@ -94,6 +94,7 @@ object Settings {
 }
 
 class SettingsStore(private val backend: SettingsBackend) {
+    @Synchronized
     fun load(): SettingsValues {
         val baseUrl = safePublic(Settings.KEY_OPEN_DESIGN_BASE_URL)?.let { stored ->
             runCatching { OpenDesignUrls.validateBaseUrl(stored, "openDesign.baseUrl") }.getOrNull()
@@ -152,6 +153,7 @@ class SettingsStore(private val backend: SettingsBackend) {
      * Validates the full partial JSON before writing anything, then persists changed fields.
      * Omitted or null secrets keep the stored value; `""` clears the secret; non-empty replaces it.
      */
+    @Synchronized
     fun saveOrThrow(json: String?): SettingsValues {
         if (json == null) invalid("settings must be a JSON object")
         val root = try {
@@ -174,7 +176,7 @@ class SettingsStore(private val backend: SettingsBackend) {
         for (key in root.keys) {
             when (key) {
                 "openDesign", "hostRelay", "localModel", "probeTimeoutMs", "ok", "schema" -> Unit
-                else -> invalid("unknown settings field $key")
+                else -> invalid("unknown settings field")
             }
         }
         root["schema"]?.let { schema ->
@@ -186,7 +188,7 @@ class SettingsStore(private val backend: SettingsBackend) {
             for (key in map.keys) {
                 when (key) {
                     "baseUrl", "model", "apiKey", "hasApiKey" -> Unit
-                    else -> invalid("unknown openDesign settings field $key")
+                    else -> invalid("unknown openDesign settings field")
                 }
             }
             map["baseUrl"]?.let { v ->
@@ -202,10 +204,10 @@ class SettingsStore(private val backend: SettingsBackend) {
                 if (v != null) {
                     val s = v as? String ?: invalid("openDesign.apiKey must be a string")
                     if (s.isEmpty()) {
-                        if (apiKey.isNotEmpty()) {
-                            apiKey = ""
-                            apiKeyChanged = true
-                        }
+                        // Explicit clear must reach the backend even when the prior read failed
+                        // (unreadable secret is treated as empty), so stale ciphertext is removed.
+                        apiKey = ""
+                        apiKeyChanged = true
                     } else {
                         val validated = Settings.validateSecret(s, "openDesign.apiKey")
                         if (validated != apiKey) {
@@ -222,7 +224,7 @@ class SettingsStore(private val backend: SettingsBackend) {
             for (key in map.keys) {
                 when (key) {
                     "url", "token", "hasToken" -> Unit
-                    else -> invalid("unknown hostRelay settings field $key")
+                    else -> invalid("unknown hostRelay settings field")
                 }
             }
             map["url"]?.let { v ->
@@ -234,10 +236,8 @@ class SettingsStore(private val backend: SettingsBackend) {
                 if (v != null) {
                     val s = v as? String ?: invalid("hostRelay.token must be a string")
                     if (s.isEmpty()) {
-                        if (relayToken.isNotEmpty()) {
-                            relayToken = ""
-                            relayTokenChanged = true
-                        }
+                        relayToken = ""
+                        relayTokenChanged = true
                     } else {
                         val validated = Settings.validateSecret(s, "hostRelay.token")
                         if (validated != relayToken) {
@@ -252,7 +252,7 @@ class SettingsStore(private val backend: SettingsBackend) {
         root["localModel"]?.let { value ->
             val map = OpenDesignParse.asMap(value) ?: invalid("localModel must be an object")
             for (key in map.keys) {
-                if (key != "url") invalid("unknown localModel settings field $key")
+                if (key != "url") invalid("unknown localModel settings field")
             }
             map["url"]?.let { v ->
                 val s = v as? String ?: invalid("localModel.url must be a string")
@@ -268,24 +268,17 @@ class SettingsStore(private val backend: SettingsBackend) {
             }
         }
 
-        if (apiKey.isNotEmpty()) {
+        val forbiddenSecrets = listOf(apiKey, relayToken, current.openDesignApiKey, current.hostRelayToken)
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (forbiddenSecrets.isNotEmpty()) {
             for ((name, value) in listOf(
                 "openDesign.baseUrl" to baseUrl,
                 "openDesign.model" to model,
                 "hostRelay.url" to relayUrl,
                 "localModel.url" to localModelUrl,
             )) {
-                if (value.contains(apiKey)) invalid("$name must not contain the active credential")
-            }
-        }
-        if (relayToken.isNotEmpty()) {
-            for ((name, value) in listOf(
-                "openDesign.baseUrl" to baseUrl,
-                "openDesign.model" to model,
-                "hostRelay.url" to relayUrl,
-                "localModel.url" to localModelUrl,
-            )) {
-                if (value.contains(relayToken)) invalid("$name must not contain the active credential")
+                if (forbiddenSecrets.any { value.contains(it) }) invalid("$name must not contain the active credential")
             }
         }
 
@@ -299,15 +292,52 @@ class SettingsStore(private val backend: SettingsBackend) {
             probeTimeoutMs = probeTimeoutMs,
         )
 
+        var wroteApiKey = false
+        var wroteRelayToken = false
+        var wroteBaseUrl = false
+        var wroteModel = false
+        var wroteRelayUrl = false
+        var wroteLocalModelUrl = false
+        var wroteProbeTimeout = false
         try {
-            if (apiKeyChanged) backend.writeSecret(SettingsSecret.OPEN_DESIGN_API_KEY, apiKey.ifEmpty { null })
-            if (relayTokenChanged) backend.writeSecret(SettingsSecret.HOST_RELAY_TOKEN, relayToken.ifEmpty { null })
-            if (baseUrl != current.openDesignBaseUrl) backend.write(Settings.KEY_OPEN_DESIGN_BASE_URL, baseUrl)
-            if (model != current.openDesignModel) backend.write(Settings.KEY_OPEN_DESIGN_MODEL, model)
-            if (relayUrl != current.hostRelayUrl) backend.write(Settings.KEY_HOST_RELAY_URL, relayUrl)
-            if (localModelUrl != current.localModelUrl) backend.write(Settings.KEY_LOCAL_MODEL_URL, localModelUrl)
-            if (probeTimeoutMs != current.probeTimeoutMs) backend.write(Settings.KEY_PROBE_TIMEOUT_MS, probeTimeoutMs.toString())
+            if (apiKeyChanged) {
+                backend.writeSecret(SettingsSecret.OPEN_DESIGN_API_KEY, apiKey.ifEmpty { null })
+                wroteApiKey = true
+            }
+            if (relayTokenChanged) {
+                backend.writeSecret(SettingsSecret.HOST_RELAY_TOKEN, relayToken.ifEmpty { null })
+                wroteRelayToken = true
+            }
+            if (baseUrl != current.openDesignBaseUrl) {
+                backend.write(Settings.KEY_OPEN_DESIGN_BASE_URL, baseUrl)
+                wroteBaseUrl = true
+            }
+            if (model != current.openDesignModel) {
+                backend.write(Settings.KEY_OPEN_DESIGN_MODEL, model)
+                wroteModel = true
+            }
+            if (relayUrl != current.hostRelayUrl) {
+                backend.write(Settings.KEY_HOST_RELAY_URL, relayUrl)
+                wroteRelayUrl = true
+            }
+            if (localModelUrl != current.localModelUrl) {
+                backend.write(Settings.KEY_LOCAL_MODEL_URL, localModelUrl)
+                wroteLocalModelUrl = true
+            }
+            if (probeTimeoutMs != current.probeTimeoutMs) {
+                backend.write(Settings.KEY_PROBE_TIMEOUT_MS, probeTimeoutMs.toString())
+                wroteProbeTimeout = true
+            }
         } catch (_: RuntimeException) {
+            // Best-effort rollback so a partially applied save never pairs a new credential with
+            // the old origin (or leaves an old credential behind for a new origin).
+            if (wroteProbeTimeout) runCatching { backend.write(Settings.KEY_PROBE_TIMEOUT_MS, current.probeTimeoutMs.toString()) }
+            if (wroteLocalModelUrl) runCatching { backend.write(Settings.KEY_LOCAL_MODEL_URL, current.localModelUrl) }
+            if (wroteRelayUrl) runCatching { backend.write(Settings.KEY_HOST_RELAY_URL, current.hostRelayUrl) }
+            if (wroteModel) runCatching { backend.write(Settings.KEY_OPEN_DESIGN_MODEL, current.openDesignModel) }
+            if (wroteBaseUrl) runCatching { backend.write(Settings.KEY_OPEN_DESIGN_BASE_URL, current.openDesignBaseUrl) }
+            if (wroteRelayToken) runCatching { backend.writeSecret(SettingsSecret.HOST_RELAY_TOKEN, current.hostRelayToken.ifEmpty { null }) }
+            if (wroteApiKey) runCatching { backend.writeSecret(SettingsSecret.OPEN_DESIGN_API_KEY, current.openDesignApiKey.ifEmpty { null }) }
             throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "could not persist settings")
         }
         return updated

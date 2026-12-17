@@ -335,14 +335,18 @@ export function parseOutputReport(input) {
 		if (bytes[0] !== 0x31) throw new Error(`BT output report id 0x${bytes[0].toString(16)} is not 0x31`);
 		const crc = checkCrc32(PS_OUTPUT_CRC_SEED, bytes);
 		if (!crc.ok) throw new Error("Bluetooth output 0x31 payload: CRC mismatch");
-		const common = bytes.subarray(3, 50);
-		const trailing = bytes.subarray(50, 74);
+		// Kernel/SDL header is [seq_tag (high nibble), 0x10]; DS4Windows header is [0x02].
+		const dwFraming = bytes[1] === 0x02;
+		const base = dwFraming ? 2 : 3;
+		const common = bytes.subarray(base, base + 47);
+		const trailing = bytes.subarray(base + 47, 74);
 		return outputView(common, {
 			transport: "bt",
 			length: bytes.length,
-			seq_tag: (bytes[1] >> 4) & 0x0f,
-			seq_low_nibble: bytes[1] & 0x0f,
-			tag: bytes[2],
+			framing: dwFraming ? "ds4windows" : "kernel-sdl",
+			seq_tag: dwFraming ? 0 : (bytes[1] >> 4) & 0x0f,
+			seq_low_nibble: dwFraming ? 0 : bytes[1] & 0x0f,
+			tag: dwFraming ? 0 : bytes[2],
 			crc_ok: true,
 			common_hex: toHex(common),
 			reserved_hex: toHex(trailing),

@@ -458,6 +458,9 @@ test("CLI spatial fixture, inline hex, window clamp and errors", () => {
 	assert.equal(runCli(["spatial"]).status, 2);
 	assert.equal(runCli(["spatial", "--input", fixture("rest.hex"), "--window-ms", "abc"]).status, 2);
 	assert.equal(runCli(["spatial", "--input", fixture("rest.hex"), "--window-ms", "Infinity"]).status, 2);
+	assert.equal(runCli(["spatial", "--input", fixture("rest.hex"), "--window-ms="]).status, 2);
+	assert.equal(runCli(["spatial", "--input", fixture("rest.hex"), "--window-ms=   "]).status, 2);
+	assert.equal(runCli(["spatial", "--input", fixture("rest.hex"), "--window-ms", "   "]).status, 2);
 	const missing = runCli(["spatial", "--input", "/nonexistent/spatial.hex", "--json"]);
 	assert.equal(missing.status, 1);
 	assert.equal(JSON.parse(missing.stdout).ok, false);
@@ -486,4 +489,28 @@ test("CLI spatial fixture, inline hex, window clamp and errors", () => {
 	const mixedBody = JSON.parse(mixed.stdout);
 	assert.equal(mixedBody.spatial.reports, 1);
 	assert.equal(mixedBody.text, singleBody.text);
+
+	// Zero-timestamp reports carry no usable IMU sample and are skipped in any position,
+	// matching Kotlin SpatialComputer.isUsableInput + BridgeRuntime frame ingestion.
+	const zeroBytes = Buffer.from(firstLine, "hex");
+	zeroBytes.fill(0, 28, 32);
+	const zeroLine = zeroBytes.toString("hex");
+	const restText = fs.readFileSync(fixture("rest.hex"), "utf8");
+	const zeroFirst = path.join(dir, "zero-first.hex");
+	fs.writeFileSync(zeroFirst, `${zeroLine}\n${restText}\n`);
+	const zeroLast = path.join(dir, "zero-last.hex");
+	fs.writeFileSync(zeroLast, `${restText.trimEnd()}\n${zeroLine}\n`);
+	for (const [label, file] of [["zero-first", zeroFirst], ["zero-last", zeroLast]]) {
+		const run = runCli(["spatial", "--input", file, "--calibration", fixture("calibration.hex"), "--json"]);
+		assert.equal(run.status, 0, `${label}: ${run.stderr}`);
+		const parsed = JSON.parse(run.stdout);
+		assert.equal(parsed.text, expected.rest.text, `${label} text`);
+		assert.equal(parsed.spatial.reports, 50, `${label} reports`);
+		assertParity(stripExtensions(parsed.spatial), expected.rest.details, label);
+	}
+	const zeroOnly = path.join(dir, "zero-only.hex");
+	fs.writeFileSync(zeroOnly, `${zeroLine}\n`);
+	const zeroRun = runCli(["spatial", "--input", zeroOnly, "--json"]);
+	assert.equal(zeroRun.status, 1);
+	assert.equal(JSON.parse(zeroRun.stdout).code, "E_NO_DATA");
 });

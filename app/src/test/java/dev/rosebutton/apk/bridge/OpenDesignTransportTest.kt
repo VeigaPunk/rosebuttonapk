@@ -847,4 +847,35 @@ class OpenDesignTransportTest {
         assertEquals(null, OpenDesignImages.sniffMime("GIF89a".toByteArray()))
         assertEquals(null, OpenDesignImages.dimensions("image/png", byteArrayOf(1.toByte(), 2, 3)))
     }
+
+    @Test
+    fun executeEnforcesAbsoluteMaxDurationAgainstTrickleBody() {
+        withServer({ exchange, _ ->
+            exchange.responseHeaders["Content-Type"] = listOf("application/json")
+            exchange.sendResponseHeaders(200, 0)
+            val body = exchange.responseBody
+            try {
+                repeat(30) {
+                    body.write(' '.code)
+                    body.flush()
+                    Thread.sleep(25)
+                }
+            } catch (_: Throwable) {
+                // client closed after the deadline
+            }
+        }) { server ->
+            val transport = HttpUrlConnectionTransport(server.baseUrl)
+            val request = OpenDesignHttpRequest(
+                method = "GET",
+                url = "${server.baseUrl}/trickle",
+                connectTimeoutMs = 2000,
+                readTimeoutMs = 2000,
+                maxDurationMs = 200,
+            )
+            val started = System.nanoTime()
+            expectError(OpenDesignCodes.TIMEOUT) { transport.execute(request) }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            assertTrue("trickle took $elapsedMs ms", elapsedMs < 1200)
+        }
+    }
 }

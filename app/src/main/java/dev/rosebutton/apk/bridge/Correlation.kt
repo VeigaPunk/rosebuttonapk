@@ -25,6 +25,8 @@ object CorrelationEngine {
     const val LAG_MIN_MS = -100
     const val LAG_MAX_MS = 100
     const val LAG_STEP_MS = 5
+    const val DRIVE_CONVENTION_NOTE =
+        "drive envelope: time-weighted average of normalized motor level (left+right)/510 over each window"
     val MOTION_COMPONENTS = listOf(
         "accel_magnitude_g", "accel_variance_g2", "gyro_magnitude_dps", "pitch_deg", "roll_deg",
     )
@@ -60,10 +62,36 @@ object CorrelationEngine {
     fun scheduleTotalMs(rumble: RumbleSchedule): Int = rumble.cycles * (rumble.onMs + rumble.offMs)
 
     fun driveAt(rumble: RumbleSchedule, tMs: Double): Double {
+        if (rumble.left + rumble.right == 0) return 0.0
         val period = rumble.onMs + rumble.offMs
         if (period <= 0) return 0.0
         val phase = ((tMs % period) + period) % period
         return if (phase < rumble.onMs) 1.0 else 0.0
+    }
+
+    /** Time-weighted average of the schedule drive over [t0Ms, t1Ms] clipped to the schedule. */
+    fun driveWindowAverage(rumble: RumbleSchedule, t0Ms: Double, t1Ms: Double): Double {
+        val totalMs = scheduleTotalMs(rumble).toDouble()
+        val a = Math.max(0.0, t0Ms)
+        val b = Math.min(totalMs, t1Ms)
+        if (!(b > a)) return 0.0
+        val level = (rumble.left + rumble.right) / 510.0
+        if (level == 0.0) return 0.0
+        val period = (rumble.onMs + rumble.offMs).toDouble()
+        if (period <= 0.0) return 0.0
+        var onMs = 0.0
+        val first = Math.max(0, Math.floor(a / period).toInt())
+        val last = Math.min(rumble.cycles - 1, Math.floor((b - 1e-9) / period).toInt())
+        var c = first
+        while (c <= last) {
+            val start = c * period
+            val end = start + rumble.onMs
+            val lo = Math.max(a, start)
+            val hi = Math.min(b, end)
+            if (hi > lo) onMs += hi - lo
+            c++
+        }
+        return (onMs / (b - a)) * level
     }
 
     private fun gridCount(totalMs: Double, hopMs: Double): Int =
@@ -72,8 +100,11 @@ object CorrelationEngine {
     private fun makeTimes(k: Int, hopMs: Double): DoubleArray = DoubleArray(k) { i -> i * hopMs + hopMs / 2.0 }
 
     fun driveEnvelope(schedule: RumbleSchedule, hopMs: Double = HOP_MS, windowMs: Double = WINDOW_MS): DoubleArray {
-        val k = gridCount(schedule.totalMs.toDouble(), hopMs)
-        return DoubleArray(k) { i -> driveAt(schedule, i * hopMs + windowMs / 2.0) }
+        val totalMs = schedule.totalMs.toDouble()
+        val k = gridCount(totalMs, hopMs)
+        return DoubleArray(k) { i ->
+            driveWindowAverage(schedule, i * hopMs, Math.min(i * hopMs + windowMs, totalMs))
+        }
     }
 
     /** Windowed motion metrics on the hop grid (50 ms window, 20 ms hop). */
@@ -94,7 +125,8 @@ object CorrelationEngine {
             var startIdx = 0
             for (i in 0 until k) {
                 val t0 = i * hopMs
-                val t1 = t0 + windowMs
+                val t1 = Math.min(t0 + windowMs, totalMs)
+                if (t1 <= t0) continue
                 while (startIdx < sorted.size && sorted[startIdx].timeMs < t0) startIdx++
                 val windowSamples = ArrayList<MotionSample>()
                 var j = startIdx
@@ -138,7 +170,9 @@ object CorrelationEngine {
             val hopFrames = (hopMs / 1000.0) * pcm.sampleRate
             for (i in 0 until k) {
                 val start = Math.round(i * hopFrames).toInt()
-                val end = Math.min(pcm.frames, start + winFrames)
+                val windowEndMs = Math.min(i * hopMs + windowMs, totalMs)
+                val endBySchedule = Math.round((windowEndMs / 1000.0) * pcm.sampleRate).toInt()
+                val end = Math.max(start, Math.min(pcm.frames, Math.min(start + winFrames, endBySchedule)))
                 val count = end - start
                 if (count <= 0) continue
                 var sumL = 0.0
@@ -288,6 +322,9 @@ object CorrelationEngine {
         }
         var audioEnv: Map<String, DoubleArray>? = null
         val audioComponents = LinkedHashMap<String, Any?>()
+        for (name in AUDIO_COMPONENTS) {
+            audioComponents[name] = Json.obj("r" to 0.0, "lag_ms" to 0, "pulse_mean" to 0.0, "baseline_mean" to 0.0)
+        }
         var stereoBalance = 0.0
         val audioSection: LinkedHashMap<String, Any?>
         if (pcm != null) {
@@ -349,7 +386,7 @@ object CorrelationEngine {
             "motion" to motion,
             "audio" to audioSection,
             "derived_axes" to derived,
-            "notes" to notes,
+            "notes" to (notes + DRIVE_CONVENTION_NOTE),
         )
     }
 
@@ -376,7 +413,7 @@ object CorrelationEngine {
         val rand = Mulberry32(seed)
         val totalMs = schedule.totalMs.toDouble()
         val dt = 1000.0 / rateHz
-        val count = Math.floor(totalMs / dt).toInt() + 1
+        val count = Math.max(1, Math.ceil(totalMs / dt).toInt())
         val baseTicks = 0x100000L
         val driveStrength = (schedule.left + schedule.right) / 510.0
         val amp = 0.18 + 0.14 * driveStrength

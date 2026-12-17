@@ -670,6 +670,7 @@ function parseMacroSteps(rest) {
 				j++;
 			}
 			if (!closed) return { error: "macro text is missing a closing quote" };
+			if (text.length === 0) return { error: "macro: empty quoted text" };
 			steps.push({ type: "text", text });
 			i = j;
 			if (i < rest.length && !/\s/.test(rest[i])) return { error: "macro steps must be separated by whitespace" };
@@ -746,6 +747,7 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 	if (raw.startsWith("android:text:")) {
 		const text = raw.slice("android:text:".length);
 		if (text === "") return fail("android:text requires non-empty literal text");
+		if (/[\r\n\0]/.test(text)) return fail("android:text literal must be single-line");
 		return make({ type: "android", kind: "text", text }, { android_command: androidTextCommand(text, false) });
 	}
 	if (raw.startsWith("android:tap:")) {
@@ -807,10 +809,15 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 		const [left, right, ms] = parsed.values;
 		if (left < 0 || left > 255 || right < 0 || right > 255) return fail("rumble left/right must be 0..255");
 		if (ms < 0 || ms > 65535) return fail("rumble ms must be 0..65535");
-		const duration = ms === 0 ? 1 : ms;
+		if (ms === 0) {
+			return make(
+				{ type: "bridge", kind: "rumble", left, right, ms, duration_ms: 0 },
+				{ bridge_command: "rumble stop" },
+			);
+		}
 		return make(
-			{ type: "bridge", kind: "rumble", left, right, ms, duration_ms: duration },
-			{ bridge_command: `rumble ${left} ${right} ${duration}` },
+			{ type: "bridge", kind: "rumble", left, right, ms, duration_ms: ms },
+			{ bridge_command: `rumble ${left} ${right} ${ms}` },
 		);
 	}
 	if (raw.startsWith("profile:")) {
@@ -830,6 +837,7 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 		if (!launcher || typeof launcher.text !== "string" || launcher.text === "") {
 			return fail(`launcher "${name}" has no non-empty text`);
 		}
+		if (/[\r\n\0]/.test(launcher.text)) return fail("launcher text must be single-line");
 		return make(
 			{ type: "android", kind: "launcher", name, text: launcher.text, enter: Boolean(launcher.enter) },
 			{ android_command: androidTextCommand(launcher.text, Boolean(launcher.enter)) },
@@ -838,11 +846,13 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 	if (raw.startsWith("text:")) {
 		const text = raw.slice("text:".length);
 		if (text === "") return fail("text: requires non-empty literal text");
+		if (/[\r\n\0]/.test(text)) return fail("text: literal must be single-line");
 		return make({ type: "android", kind: "text", text }, { android_command: androidTextCommand(text, false) });
 	}
 	if (raw.startsWith("line:")) {
 		const text = raw.slice("line:".length);
 		if (text === "") return fail("line: requires non-empty literal text");
+		if (/[\r\n\0]/.test(text)) return fail("line: literal must be single-line");
 		return make(
 			{ type: "android", kind: "line", text, enter: true },
 			{ android_command: androidTextCommand(text, true) },
@@ -931,12 +941,19 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 	return fail(`unknown action "${raw}"`);
 }
 
+function isForbiddenLongAction(action) {
+	if (!action) return false;
+	if (action.type === "profile" || action.type === "repeat" || action.kind === "hold") return true;
+	if (Array.isArray(action.actions)) return action.actions.some((inner) => isForbiddenLongAction(inner));
+	return false;
+}
+
 function validateLongAction(profile, control, rawLong, profileIndex) {
 	if (rawLong === "") return { ok: true, long: null };
 	const resolved = resolveAction(profile, rawLong, { profileIndex });
 	if (!resolved.ok) return { ok: false, error: resolved.error };
 	if (!resolved.action) return { ok: true, long: null };
-	if (resolved.action.type === "profile" || resolved.action.type === "repeat" || resolved.action.kind === "hold") {
+	if (isForbiddenLongAction(resolved.action)) {
 		return { ok: false, error: `_long cannot be profile:, repeat: or hold: (got "${rawLong}")` };
 	}
 	return { ok: true, long: resolved };
@@ -1034,9 +1051,8 @@ export function profileCheckSummary(profile) {
 export function resolveControlMapping(profile, control, profileIndex = 0) {
 	const map = profile.profile_maps[profileIndex] ?? {};
 	const hasBase = Object.prototype.hasOwnProperty.call(map, control);
-	const hasLong = Object.prototype.hasOwnProperty.call(map, `${control}_long`);
 	// Contract: PS default is profile:next unless explicitly mapped (including ps = "").
-	const rawBase = hasBase ? map[control] : control === "ps" && !hasLong ? "profile:next" : "";
+	const rawBase = hasBase ? map[control] : control === "ps" ? "profile:next" : "";
 	const rawLong = map[`${control}_long`] ?? "";
 	const base = rawBase === "" ? { ok: true, action: null, android_command: null, bridge_command: null, pointer: null } : resolveAction(profile, rawBase, { profileIndex });
 	if (!base.ok) return { ok: false, error: base.error };
@@ -1084,14 +1100,14 @@ export function resolvePress(profile, control, event, durationMs = 0, { profileI
 	});
 	if (!base.action && !long) return result(null, { unmapped: true });
 	if (event === "press") {
-		if (isProfileSwitchAction(base.action)) {
-			return result(base, { fires_on_release: false });
-		}
 		if (long && hold >= profile.long_press_ms) {
 			return result(long, { long: true, fires_on_release: false });
 		}
 		if (long) {
 			return result(base, { fires_on_release: true, pending_long: true });
+		}
+		if (isProfileSwitchAction(base.action)) {
+			return result(base, { fires_on_release: false });
 		}
 		if (base.action.type === "repeat") {
 			return result(base, { fires_on_release: false, repeat: { delay_ms: 300, interval_ms: 100 } });
@@ -1211,7 +1227,7 @@ export class ProfileSession {
 				return this._result(control, "press", base, { fired: true });
 			}
 			// repeat: first repeat is on the next update frame, then 300/100 ms
-			slot.repeat = { startedMs: nowMs, confirmed: false, nextAt: nowMs + 300 };
+			slot.repeat = { startedMs: nowMs, confirmed: false, pressedAt: null, lastFiredAt: null };
 			return this._result(control, "press", base, { fired: false, repeat_pending: true });
 		}
 		return this._result(control, "press", base, { fired: true });
@@ -1273,11 +1289,16 @@ export class ProfileSession {
 			if (slot.repeat) {
 				const inner =
 					slot.base.action?.inner ? { ...slot.base, action: slot.base.action.inner } : slot.base;
-				if (!slot.repeat.confirmed) {
-					slot.repeat.confirmed = true;
-					fired.push(this._result(control, "repeat", inner, { fired: true, repeat: true }));
-				} else if (nowMs >= slot.repeat.nextAt) {
-					slot.repeat.nextAt = nowMs + 100;
+				const repeat = slot.repeat;
+				if (!repeat.confirmed) {
+					// Second frame confirms the press only; the first repeat is at 300 ms.
+					repeat.confirmed = true;
+					repeat.pressedAt = repeat.startedMs;
+				}
+				const sincePress = nowMs - repeat.pressedAt;
+				const sinceLast = repeat.lastFiredAt === null ? null : nowMs - repeat.lastFiredAt;
+				if (sincePress >= 300 && (sinceLast === null || sinceLast >= 100)) {
+					repeat.lastFiredAt = nowMs;
 					fired.push(this._result(control, "repeat", inner, { fired: true, repeat: true }));
 				}
 			}

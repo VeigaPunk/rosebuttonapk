@@ -43,6 +43,9 @@ object BridgeRuntime {
 
     val engine = ProfileEngine()
     val physicsWindow = PhysicsWindow(200)
+    // Retain the full spatial clamp range (20..2000 ms) so /spatial?window_ms=N can widen past
+    // the 200 ms physics view; default /spatial and /state.spatial still filter to 200 ms.
+    private val spatialHistory = PhysicsWindow(Physics.MAX_WINDOW_MS)
     val output: OutputState get() = engine.output
 
     @Volatile private var lastInput: DecodedInput? = null
@@ -278,7 +281,12 @@ object BridgeRuntime {
             val usbHex = result["wire_hex"] as? String
             if (usbHex != null && usbConnected) {
                 val bytes = Hex.parse(usbHex)
-                if (bytes != null) usbTransport?.sendOutput(bytes)
+                val sent = bytes != null && usbTransport?.sendOutput(bytes) == true
+                if (!sent) {
+                    result["ok"] = false
+                    result["code"] = "E_SEND"
+                    result["message"] = "DualSense USB output write failed"
+                }
             }
         }
         return Json.stringify(result)
@@ -322,6 +330,7 @@ object BridgeRuntime {
             timeMs = nowMs().toDouble(),
         )
         physicsWindow.add(sample)
+        spatialHistory.add(sample)
         lastPhysicsJson = physicsWindow.view()
         val outcome = engine.processInput(input, nowMs())
         lastPointerEvents = outcome.pointer
@@ -360,6 +369,7 @@ object BridgeRuntime {
         // latest IMU input, then rebuild from the bounded raw-frame ring under the new calibration
         // so host-pushed windows remain usable after a calibration update.
         physicsWindow.clear()
+        spatialHistory.clear()
         lastImuInput = null
         lastPhysicsJson = null
         if (parsed != null && replayRaw) replayRawImuFramesLocked()
@@ -374,14 +384,14 @@ object BridgeRuntime {
             if (input.crcOk == false || !SpatialComputer.isUsableInput(input)) continue
             lastImuInput = input
             val cal = input.calibrated(calibrationValue)
-            physicsWindow.add(
-                MotionSample(
-                    sensorTicks = input.sensorTimestamp,
-                    gyroDps = cal.gyroKernelDps,
-                    accelG = cal.accelG,
-                    timeMs = frame.atMs.toDouble(),
-                ),
+            val sample = MotionSample(
+                sensorTicks = input.sensorTimestamp,
+                gyroDps = cal.gyroKernelDps,
+                accelG = cal.accelG,
+                timeMs = frame.atMs.toDouble(),
             )
+            physicsWindow.add(sample)
+            spatialHistory.add(sample)
             lastPhysicsJson = physicsWindow.view()
         }
     }
@@ -393,6 +403,7 @@ object BridgeRuntime {
         calibrationSource = "none"
         calibrationError = message
         physicsWindow.clear()
+        spatialHistory.clear()
         lastImuInput = null
         lastPhysicsJson = null
         rawImuFrames.clear()
@@ -412,6 +423,7 @@ object BridgeRuntime {
 
     private fun clearImuWindowLocked() {
         physicsWindow.clear()
+        spatialHistory.clear()
         lastImuInput = null
         lastPhysicsJson = null
         rawImuFrames.clear()
@@ -430,7 +442,7 @@ object BridgeRuntime {
 
     private fun spatialSnapshotLocked(windowMs: Int): LinkedHashMap<String, Any?>? {
         val input = lastImuInput ?: return null
-        val allSamples = physicsWindow.snapshot()
+        val allSamples = spatialHistory.snapshot()
         if (allSamples.isEmpty()) return null
         val samples = filterSamplesByWindow(allSamples, windowMs)
         if (samples.isEmpty()) return null
@@ -517,6 +529,7 @@ object BridgeRuntime {
         val fetched = try {
             val conn = (URL("$base/state").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = false
                 connectTimeout = 3000
                 readTimeout = 3000
                 setRequestProperty("Accept", "application/json")
@@ -530,8 +543,8 @@ object BridgeRuntime {
             } finally {
                 conn.disconnect()
             }
-        } catch (t: Throwable) {
-            return Json.stringify(error("E_HOST", "cannot fetch $base/state: ${t.message ?: t.javaClass.simpleName}"))
+        } catch (_: Throwable) {
+            return Json.stringify(error("E_HOST", "cannot fetch host state"))
         }
         synchronized(this) {
             hostStateValue = fetched
@@ -647,6 +660,7 @@ object BridgeRuntime {
         calibrationError = null
         rawImuFrames.clear()
         physicsWindow.clear()
+        spatialHistory.clear()
         lastPointerEvents = emptyList()
         tapEncoder.reset()
         eventHub.clear()
