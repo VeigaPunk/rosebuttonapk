@@ -2656,16 +2656,10 @@ else
   GEN_OK=0
   if [ "$FIXTURE_OK" -ne 1 ] || [ "$REVERSE_OK" -ne 1 ]; then
     record FAIL studioGenerateMock "fixture servers/adb reverse unavailable"
-    record SKIP studioExportSave "generation prerequisite failed"
-    record SKIP xxtHandoff "generation prerequisite failed"
   elif [ "$STUDIO_SETTINGS_OK" -ne 1 ]; then
     record SKIP studioGenerateMock "settings save failed; mock provider not configured"
-    record SKIP studioExportSave "generation prerequisite failed"
-    record SKIP xxtHandoff "generation prerequisite failed"
   elif ! tap_tab studio "OpenDesign Generate"; then
     record FAIL studioGenerateMock "studio tab not reachable after external return"
-    record SKIP studioExportSave "generation prerequisite failed"
-    record SKIP xxtHandoff "generation prerequisite failed"
   else
     GEN_STEP_OK=1
     ui_set_text id:gen-prompt "r4 mock pixel verify" "$DUMP" down 10 || GEN_STEP_OK=0
