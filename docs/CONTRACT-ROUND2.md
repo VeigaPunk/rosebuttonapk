@@ -307,3 +307,41 @@ Wave A slices must not edit shared Android shell files (`MainActivity.kt`, `Brid
 `BridgeHttpServer.kt`, `RosebuttonNative.kt`, manifest, res, existing tests) or files owned by
 another slice. Each slice runs its own scoped checks in its worktree and commits on its branch.
 Use up to 2 `astra-high` nested reviews per lead and record evidence.
+
+## 6. Round 3 deltas (2026-12-17)
+
+- **Self-improvement extension** (`tower/mission3/selfimprove`, commit `0cb332a`):
+  - Third frozen strategy `pixel-slice-v1` (target `pixel`): validates the base64 RGBA length
+    once and lazily decodes only the base64 quanta for each requested pixel, caches the four
+    RGBA bytes by coordinate and returns `rgba.slice()` (mutation-safe); raw `rgba` fixtures use
+    the direct-index path. Errors/objects match the baseline `samplePixel`.
+  - Default `runSelfImprove` order: `color-memo-v1` -> `pixel-cache-v1` -> `pixel-slice-v1`
+    (rounds cap stays 1..3; `rounds: 2` remains colour + pixel-cache). Host driver default 3
+    rounds, `summary.pixel` keeps its shape and `summary.pixelSlice` is added; `--selftest`
+    asserts the slice round is kept and faster than cache.
+  - Colour guard corpus expanded to 77 texts (22 valid + 5 invalid added) and golden regenerated:
+    digest `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`, canonical bytes
+    `506724`. The engine's built-in default corpus mirrors the fixture order.
+- **APK interaction surface** (commit `972e2b2`):
+  - `GET /spatial?window_ms=N` (also `windowMs`) calls `spatialWindowJson`; non-numeric or
+    non-positive values return 400 `E_ARGUMENT`. Plain `GET /spatial` keeps the 200 ms default.
+  - Bridge UI adds a `windowMs` field (`spatial-window`) and calls `spatialWindow(ms)` when the
+    native method exists (fallback `spatial()`).
+  - Studio inspector lists a metadata button per generated image calling
+    `openDesignImageMeta(id)` and renders id/sha256/dimensions/bytes/sidecar in
+    `#insp-generated-meta`. All 28 `RosebuttonNative` methods are now reachable from bundled UI
+    (or the documented loopback read-only routes).
+  - `syncHost(url?)`: null/blank uses the configured `hostRelay.url`; the stored
+    `hostRelay.token` is sent as `Authorization: Bearer` only when the request base equals the
+    configured relay origin.
+  - Press semantics are unchanged and corrected in documentation/UI: `POST /press` /
+    `RosebuttonNative.press` / "Resolve press" **execute** the resolved action (Android `input`,
+    bridge command, profile switch, mic toggle); they are not a dry run. Loopback remains
+    unauthenticated on 127.0.0.1:5190 by contract.
+  - Asset whitelist drops unreferenced `rosebuttonxxt/src/lib/pixel.js`; synced assets are 57
+    files / 2,453,434 bytes (bridge/studio pages grew by the round-3 edits, engine by 8,039 B).
+  - Release APK rebuilt from merged tree with the same keystore: 1,994,747 bytes, sha256
+    `2d78ad5adfae4da01ca0cf4a1cab67b118348db562992dec212e355d9ab4ed78`, version 0.2.0 (2),
+    v3 signature, zipalign/badging verified; `verify-host REQUIRE_RELEASE=1` 19/19; isolated
+    emulator gate 49 pass / 0 fail / 1 skip with `ANDYPIP_GPU=swiftshader_indirect` (host GPU
+    occupied, `-gpu host` gives black screenshots when no VRAM is free).
