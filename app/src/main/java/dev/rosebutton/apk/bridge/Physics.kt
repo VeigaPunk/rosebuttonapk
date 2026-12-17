@@ -35,7 +35,8 @@ object Physics {
 
     fun clampWindow(windowMs: Double?): Int {
         if (windowMs == null || windowMs.isNaN() || windowMs.isInfinite()) return DEFAULT_WINDOW_MS
-        return Math.min(MAX_WINDOW_MS, Math.max(MIN_WINDOW_MS, Math.round(windowMs).toInt()))
+        val clamped = Math.min(MAX_WINDOW_MS.toDouble(), Math.max(MIN_WINDOW_MS.toDouble(), windowMs))
+        return Math.round(clamped).toInt()
     }
 
     fun windowStats(samples: List<MotionSample>): WindowStats {
@@ -163,7 +164,12 @@ object Physics {
 }
 
 /** Rolling physics window keyed by the device sensor timestamp (3 MHz ticks, 32-bit wrap tolerant). */
-class PhysicsWindow(var windowMs: Int = Physics.DEFAULT_WINDOW_MS) {
+class PhysicsWindow(windowMs: Int = Physics.DEFAULT_WINDOW_MS) {
+    var windowMs: Int = Physics.clampWindow(windowMs.toDouble())
+        set(value) {
+            field = Physics.clampWindow(value.toDouble())
+        }
+
     private val samples = ArrayDeque<MotionSample>()
 
     @Synchronized
@@ -179,6 +185,7 @@ class PhysicsWindow(var windowMs: Int = Physics.DEFAULT_WINDOW_MS) {
             val elapsed = (newest - oldest.sensorTicks) and 0xFFFFFFFFL
             if (elapsed > maxTicks) samples.removeFirst() else break
         }
+        while (samples.size > MAX_SAMPLES) samples.removeFirst()
     }
 
     @Synchronized
@@ -191,5 +198,9 @@ class PhysicsWindow(var windowMs: Int = Physics.DEFAULT_WINDOW_MS) {
     fun view(): LinkedHashMap<String, Any?>? {
         if (samples.isEmpty()) return null
         return Physics.view(samples.toList(), windowMs)
+    }
+
+    companion object {
+        const val MAX_SAMPLES = 4096
     }
 }

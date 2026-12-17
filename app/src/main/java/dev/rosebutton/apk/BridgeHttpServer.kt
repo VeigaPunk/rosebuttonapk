@@ -105,12 +105,12 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                     return
                 }
                 route(output, method, path, bodyText)
-            } catch (t: Throwable) {
-                try {
-                    respondJson(s.getOutputStream(), 500, "Internal Server Error", errorBody("E_INTERNAL", t.message ?: t.javaClass.simpleName))
                 } catch (_: Throwable) {
+                    try {
+                        respondJson(s.getOutputStream(), 500, "Internal Server Error", errorBody("E_INTERNAL", "internal error"))
+                    } catch (_: Throwable) {
+                    }
                 }
-            }
         }
     }
 
@@ -129,15 +129,16 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                             "active" to runtime.engine.activeProfile,
                             "buttons" to 21,
                         ),
-                        "hardware" to Json.obj(
-                            "usb" to Json.obj(
-                                "connected" to runtime.usbConnected,
-                                "status" to runtime.usbStatus,
-                                "vendor_id" to runtime.usbVendorId,
-                                "product_id" to runtime.usbProductId,
+                            "hardware" to Json.obj(
+                                "usb" to Json.obj(
+                                    "connected" to runtime.usbConnected,
+                                    "status" to runtime.usbStatus,
+                                    "vendor_id" to runtime.usbVendorId,
+                                    "product_id" to runtime.usbProductId,
+                                ),
+                                "calibration" to runtime.calibrationStatus(),
+                                "loopback" to Json.obj("host" to "127.0.0.1", "port" to BridgeRuntime.PORT, "listening" to BridgeRuntime.httpListening),
                             ),
-                            "loopback" to Json.obj("host" to "127.0.0.1", "port" to BridgeRuntime.PORT, "listening" to BridgeRuntime.httpListening),
-                        ),
                     )
                     respondJson(output, 200, "OK", Json.stringify(health))
                 }
@@ -145,12 +146,21 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                 "/components" -> respondJson(output, 200, "OK", runtime.componentsJson())
                 "/profile" -> respondJson(output, 200, "OK", runtime.profileJson())
                 "/correlation" -> respondRawJson(output, 200, "OK", runtime.correlationJson())
+                "/spatial" -> respondJson(output, 200, "OK", runtime.spatialJson())
+                "/settings" -> respondJson(output, 200, "OK", runtime.settingsJson())
+                "/services" -> respondJson(output, 200, "OK", runtime.probeServicesJson())
+                "/openDesign/catalog" -> respondJson(output, 200, "OK", runtime.openDesignCatalogJson(false))
+                "/self-improve" -> respondJson(output, 200, "OK", runtime.selfImproveHistoryJson())
                 else -> respondJson(output, 404, "Not Found", errorBody("E_NOT_FOUND", "no such endpoint: $path"))
             }
             return
         }
         if (method == "POST") {
             when (path) {
+                "/spatial", "/settings", "/services", "/openDesign/catalog", "/self-improve" -> {
+                    respondJson(output, 405, "Method Not Allowed", errorBody("E_METHOD", "method $method not allowed"))
+                    return
+                }
                 "/command" -> {
                     val trimmed = body.trim()
                     val command = if (trimmed.startsWith("{")) {
@@ -194,8 +204,8 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                         } else {
                             runtime.pressJson(control, event, duration)
                         }
-                    } catch (t: Throwable) {
-                        errorBody("E_JSON", "invalid press JSON: ${t.message}")
+                    } catch (_: Throwable) {
+                        errorBody("E_JSON", "invalid press JSON")
                     }
                     respondJson(output, 200, "OK", result)
                 }
@@ -226,8 +236,8 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                 wire[0] = reportId.toByte()
                 payload.copyInto(wire, 1)
                 respondJson(output, 200, "OK", Json.stringify(runtime.feedFrameBytes(wire)))
-            } catch (t: Throwable) {
-                respondJson(output, 400, "Bad Request", errorBody("E_JSON", "invalid frame JSON: ${t.message}"))
+            } catch (_: Throwable) {
+                respondJson(output, 400, "Bad Request", errorBody("E_JSON", "invalid frame JSON"))
             }
             return
         }

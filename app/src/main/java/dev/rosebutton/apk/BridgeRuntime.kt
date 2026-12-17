@@ -5,19 +5,28 @@ import android.util.Log
 import dev.rosebutton.apk.bridge.CalibratedImu
 import dev.rosebutton.apk.bridge.CorrelationEngine
 import dev.rosebutton.apk.bridge.DecodedInput
+import dev.rosebutton.apk.bridge.DefaultProfile
 import dev.rosebutton.apk.bridge.ForceController
 import dev.rosebutton.apk.bridge.Hex
+import dev.rosebutton.apk.bridge.HttpUrlConnectionTransport
+import dev.rosebutton.apk.bridge.InMemoryHistoryBackend
 import dev.rosebutton.apk.bridge.ImuCalibration
 import dev.rosebutton.apk.bridge.InputDecoder
 import dev.rosebutton.apk.bridge.Json
 import dev.rosebutton.apk.bridge.MotionSample
+import dev.rosebutton.apk.bridge.OpenDesignService
 import dev.rosebutton.apk.bridge.OutputState
+import dev.rosebutton.apk.bridge.Physics
 import dev.rosebutton.apk.bridge.PhysicsWindow
 import dev.rosebutton.apk.bridge.ProfileEngine
+import dev.rosebutton.apk.bridge.SelfImproveHistoryStore
+import dev.rosebutton.apk.bridge.SettingsStore
+import dev.rosebutton.apk.bridge.SpatialComputer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -26,17 +35,27 @@ object BridgeRuntime {
     const val VERSION = "0.1.0"
     const val PORT = 5190
     const val SCHEMA = "rosebutton.bridge.v1"
+    private const val MAX_RAW_IMU_FRAMES = 512
+    private const val RAW_IMU_FRAME_TTL_MS = 30_000L
 
     val engine = ProfileEngine()
     val physicsWindow = PhysicsWindow(200)
     val output: OutputState get() = engine.output
 
     @Volatile private var lastInput: DecodedInput? = null
+    @Volatile private var lastImuInput: DecodedInput? = null
     @Volatile private var lastInputJson: LinkedHashMap<String, Any?>? = null
     @Volatile private var lastPhysicsJson: LinkedHashMap<String, Any?>? = null
     @Volatile private var correlationValue: Any? = null
     @Volatile private var hostStateValue: Any? = null
     @Volatile private var calibrationValue: ImuCalibration? = null
+    @Volatile private var calibrationSource: String = "none"
+    @Volatile private var calibrationError: String? = null
+    private data class RawImuFrame(val bytes: ByteArray, val atMs: Long)
+    private val rawImuFrames = ArrayDeque<RawImuFrame>()
+    @Volatile private var service: OpenDesignService? = null
+    @Volatile private var historyStore: SelfImproveHistoryStore? = null
+    private val serviceLock = Any()
     @Volatile private var updatedMs: Long = System.currentTimeMillis()
     @Volatile private var lastPointerEvents: List<LinkedHashMap<String, Any?>> = emptyList()
     @Volatile private var initialized = false
@@ -55,6 +74,27 @@ object BridgeRuntime {
             if (initialized) return
             engine.androidExecutor = { command -> AndroidActionExecutor.execute(command) }
             loadBundledProfile(context.applicationContext)
+            val app = context.applicationContext
+            synchronized(serviceLock) {
+                service = OpenDesignService(
+                    settingsStore = SettingsStore(AndroidSettingsBackend(app)),
+                    bundledCatalogLoader = {
+                        try {
+                            app.assets.open("studio/models.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        } catch (_: Throwable) {
+                            OpenDesignService.classpathBundledCatalog()
+                        }
+                    },
+                    generatedRoot = File(app.filesDir, "generated"),
+                    taskDir = File(app.filesDir, "opendesign-tasks"),
+                    transportFactory = { base, key -> HttpUrlConnectionTransport(base, key) },
+                    networkEnabled = true,
+                    exportOps = AndroidImageExportOps(app),
+                    externalOps = AndroidExternalOpenOps(app),
+                    loopbackProbe = { loopbackProbeMap() },
+                )
+                historyStore = SelfImproveHistoryStore(AndroidHistoryBackend(app))
+            }
             try {
                 val usb = DualSenseUsb(context.applicationContext, this)
                 usbTransport = usb
@@ -171,6 +211,7 @@ object BridgeRuntime {
         "updated_ms" to updatedMs,
         "input" to lastInputJson,
         "physics" to lastPhysicsJson,
+        "spatial" to spatialSnapshotLocked(Physics.DEFAULT_WINDOW_MS),
         "force" to output.toView(),
         "touchpad" to touchpadState(),
         "components" to componentsList(),
@@ -187,8 +228,15 @@ object BridgeRuntime {
             "product_id" to usbProductId,
             "device" to usbDeviceName,
         ),
+        "calibration" to calibrationStatus(),
         "su" to Json.obj("available" to AndroidActionExecutor.isSuAvailable()),
         "loopback" to Json.obj("host" to "127.0.0.1", "port" to PORT, "listening" to httpListening),
+    )
+
+    fun calibrationStatus(): LinkedHashMap<String, Any?> = Json.obj(
+        "source" to calibrationSource,
+        "available" to (calibrationValue != null),
+        "error" to calibrationError,
     )
 
     @Synchronized
@@ -247,6 +295,14 @@ object BridgeRuntime {
             touch()
             return Json.obj("ok" to true, "input" to lastInputJson, "physics" to lastPhysicsJson, "audio_variant" to true)
         }
+        if (!SpatialComputer.isUsableInput(input)) {
+            val outcome = engine.processInput(input, nowMs())
+            lastPointerEvents = outcome.pointer
+            touch()
+            return Json.obj("ok" to true, "input" to lastInputJson, "physics" to lastPhysicsJson)
+        }
+        lastImuInput = input
+        rememberRawFrame(bytes)
         val cal: CalibratedImu = input.calibrated(calibrationValue)
         val sample = MotionSample(
             sensorTicks = input.sensorTimestamp,
@@ -262,17 +318,133 @@ object BridgeRuntime {
         return Json.obj("ok" to true, "input" to lastInputJson, "physics" to lastPhysicsJson)
     }
 
+    private fun rememberRawFrame(bytes: ByteArray) {
+        val now = nowMs()
+        rawImuFrames.addLast(RawImuFrame(bytes.copyOf(), now))
+        while (rawImuFrames.size > MAX_RAW_IMU_FRAMES) rawImuFrames.removeFirst()
+        while (rawImuFrames.isNotEmpty() && rawImuFrames.first().atMs < now - RAW_IMU_FRAME_TTL_MS) {
+            rawImuFrames.removeFirst()
+        }
+    }
+
     @Synchronized
     fun calibrationJson(hex: String): String {
         val bytes = Hex.parse(hex)
         if (bytes == null) return Json.stringify(error("E_SYNTAX", "invalid calibration hex"))
         val parsed = InputDecoder.parseCalibration(bytes)
             ?: return Json.stringify(error("E_CALIBRATION", "not a DualSense feature report 0x05 (41 or 40 bytes)"))
-        calibrationValue = parsed
-        engine.calibration = parsed
+        applyCalibrationLocked(parsed, "hex", null, replayRaw = true)
         touch()
         return Json.stringify(Json.obj("ok" to true))
     }
+
+    private fun applyCalibrationLocked(parsed: ImuCalibration?, source: String, readError: String?, replayRaw: Boolean) {
+        val changed = parsed != calibrationValue
+        calibrationValue = parsed
+        engine.calibration = parsed
+        calibrationSource = source
+        calibrationError = readError
+        if (!changed && readError == null) return
+        // Old-calibration samples must never mix with new units: clear the rolling window and
+        // latest IMU input, then rebuild from the bounded raw-frame ring under the new calibration
+        // so host-pushed windows remain usable after a calibration update.
+        physicsWindow.clear()
+        lastImuInput = null
+        lastPhysicsJson = null
+        if (parsed != null && replayRaw) replayRawImuFramesLocked()
+    }
+
+    private fun replayRawImuFramesLocked() {
+        val productId = if (usbConnected && usbProductId != 0) usbProductId else InputDecoder.PID_DUALSENSE
+        val cutoff = nowMs() - RAW_IMU_FRAME_TTL_MS
+        for (frame in rawImuFrames) {
+            if (frame.atMs < cutoff) continue
+            val input = InputDecoder.decodeWire(frame.bytes, productId, calibrationValue) ?: continue
+            if (input.crcOk == false || !SpatialComputer.isUsableInput(input)) continue
+            lastImuInput = input
+            val cal = input.calibrated(calibrationValue)
+            physicsWindow.add(
+                MotionSample(
+                    sensorTicks = input.sensorTimestamp,
+                    gyroDps = cal.gyroKernelDps,
+                    accelG = cal.accelG,
+                    timeMs = frame.atMs.toDouble(),
+                ),
+            )
+            lastPhysicsJson = physicsWindow.view()
+        }
+    }
+
+    @Synchronized
+    fun noteCalibrationFailure(message: String) {
+        calibrationValue = null
+        engine.calibration = null
+        calibrationSource = "none"
+        calibrationError = message
+        physicsWindow.clear()
+        lastImuInput = null
+        lastPhysicsJson = null
+        rawImuFrames.clear()
+    }
+
+    @Synchronized
+    fun onUsbDisconnected() {
+        clearImuWindowLocked()
+        if (calibrationSource == "device") {
+            calibrationValue = null
+            engine.calibration = null
+            calibrationSource = "none"
+            calibrationError = null
+        }
+    }
+
+    private fun clearImuWindowLocked() {
+        physicsWindow.clear()
+        lastImuInput = null
+        lastPhysicsJson = null
+        rawImuFrames.clear()
+    }
+
+    // ------------------------------------------------------------------ spatial
+
+    @Synchronized
+    fun spatialJson(): String = spatialResponseJson(spatialSnapshotLocked(Physics.DEFAULT_WINDOW_MS))
+
+    @Synchronized
+    fun spatialWindowJson(windowMs: Double): String {
+        val clamped = SpatialComputer.clampWindow(windowMs)
+        return spatialResponseJson(spatialSnapshotLocked(clamped))
+    }
+
+    private fun spatialSnapshotLocked(windowMs: Int): LinkedHashMap<String, Any?>? {
+        val input = lastImuInput ?: return null
+        val allSamples = physicsWindow.snapshot()
+        if (allSamples.isEmpty()) return null
+        val samples = filterSamplesByWindow(allSamples, windowMs)
+        if (samples.isEmpty()) return null
+        return SpatialComputer.snapshot(input, samples, windowMs)
+    }
+
+    private fun filterSamplesByWindow(samples: List<MotionSample>, windowMs: Int): List<MotionSample> {
+        if (samples.size <= 1) return samples
+        val newest = samples.last().sensorTicks
+        val maxTicks = windowMs.toLong() * 3000L
+        val out = ArrayList<MotionSample>(samples.size)
+        for (i in samples.indices.reversed()) {
+            val elapsed = (newest - samples[i].sensorTicks) and 0xFFFFFFFFL
+            if (elapsed > maxTicks) break
+            out.add(samples[i])
+        }
+        out.reverse()
+        return out
+    }
+
+    private fun spatialResponseJson(snapshot: LinkedHashMap<String, Any?>?): String =
+        if (snapshot == null) {
+            Json.stringify(Json.obj("ok" to false, "code" to "E_NO_DATA", "message" to "no usable IMU frames yet"))
+        } else {
+            Json.stringify(SpatialComputer.response(snapshot))
+        }
 
     @Synchronized
     fun correlationJson(): String {
@@ -349,15 +521,15 @@ object BridgeRuntime {
         return Json.stringify(Json.obj("ok" to true))
     }
 
+    @Synchronized
     fun applyCalibrationBytes(bytes: ByteArray): Boolean {
         val parsed = InputDecoder.parseCalibration(bytes) ?: return false
-        synchronized(this) {
-            calibrationValue = parsed
-            engine.calibration = parsed
-        }
+        applyCalibrationLocked(parsed, "device", null, replayRaw = true)
+        touch()
         return true
     }
 
+    @Synchronized
     fun updateUsbStatus(
         connected: Boolean,
         status: String,
@@ -365,11 +537,100 @@ object BridgeRuntime {
         productId: Int = 0,
         deviceName: String? = null,
     ) {
+        val wasConnected = usbConnected
+        val hadImuState = lastImuInput != null || rawImuFrames.isNotEmpty() || physicsWindow.count() > 0
         usbConnected = connected
         usbStatus = status
         usbVendorId = vendorId
         usbProductId = productId
         usbDeviceName = deviceName
+        if (!connected && (wasConnected || hadImuState)) {
+            clearImuWindowLocked()
+            if (calibrationSource == "device") {
+                calibrationValue = null
+                engine.calibration = null
+                calibrationSource = "none"
+                calibrationError = null
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ native service delegates
+
+    private fun loopbackProbeMap(): LinkedHashMap<String, Any?> = Json.obj(
+        "configured" to true,
+        "ok" to httpListening,
+        "status" to if (httpListening) 200 else 0,
+        "latency_ms" to 0L,
+        "error" to if (httpListening) null else "E_NOT_RUNNING",
+    )
+
+    private fun defaultService(): OpenDesignService = OpenDesignService.inMemory { loopbackProbeMap() }
+
+    private fun getService(): OpenDesignService = service ?: synchronized(serviceLock) {
+        service ?: defaultService().also { service = it }
+    }
+
+    private fun getHistoryStore(): SelfImproveHistoryStore = historyStore ?: synchronized(serviceLock) {
+        historyStore ?: SelfImproveHistoryStore(InMemoryHistoryBackend()).also { historyStore = it }
+    }
+
+    fun settingsJson(): String = getService().settingsJson()
+
+    fun saveSettingsJson(json: String?): String = getService().saveSettingsJson(json)
+
+    fun openDesignCatalogJson(refresh: Boolean): String = getService().openDesignCatalogJson(refresh)
+
+    fun openDesignDryRunJson(requestJson: String?): String = getService().openDesignDryRunJson(requestJson)
+
+    fun openDesignSubmitJson(requestJson: String?): String = getService().openDesignSubmitJson(requestJson)
+
+    fun openDesignTaskStatusJson(taskId: String?): String =
+        getService().openDesignTaskStatusJson(taskId)
+
+    fun openDesignImageListJson(): String = getService().openDesignImageListJson()
+
+    fun openDesignImageMetaJson(id: String?): String = getService().openDesignImageMetaJson(id)
+
+    fun openDesignExportImageJson(id: String?, action: String?): String =
+        getService().openDesignExportImageJson(id, action)
+
+    fun openDesignOpenExternalJson(id: String?): String = getService().openDesignOpenExternalJson(id)
+
+    fun probeServicesJson(): String = getService().probeServicesJson()
+
+    fun selfImproveHistoryJson(): String = getHistoryStore().responseJson()
+
+    fun saveSelfImproveHistoryJson(json: String?): String = Json.stringify(getHistoryStore().save(json))
+
+    @Synchronized
+    internal fun resetForTests() {
+        lastInput = null
+        lastImuInput = null
+        lastInputJson = null
+        lastPhysicsJson = null
+        correlationValue = null
+        hostStateValue = null
+        calibrationValue = null
+        engine.calibration = null
+        calibrationSource = "none"
+        calibrationError = null
+        rawImuFrames.clear()
+        physicsWindow.clear()
+        lastPointerEvents = emptyList()
+        runCatching { engine.loadProfileJson(DefaultProfile.TOML, 0L) }
+        engine.executedAndroidCommands.clear()
+        usbConnected = false
+        usbStatus = "inactive"
+        usbVendorId = 0
+        usbProductId = 0
+        usbDeviceName = null
+        httpListening = false
+        updatedMs = System.currentTimeMillis()
+        synchronized(serviceLock) {
+            service = defaultService()
+            historyStore = SelfImproveHistoryStore(InMemoryHistoryBackend())
+        }
     }
 
     fun lastPointerEvents(): List<LinkedHashMap<String, Any?>> = lastPointerEvents
