@@ -61,6 +61,7 @@ object BridgeRuntime {
     private val rawImuFrames = ArrayDeque<RawImuFrame>()
     @Volatile private var service: OpenDesignService? = null
     @Volatile private var historyStore: SelfImproveHistoryStore? = null
+    @Volatile private var appContext: Context? = null
     private val serviceLock = Any()
     @Volatile private var updatedMs: Long = System.currentTimeMillis()
     @Volatile private var lastPointerEvents: List<LinkedHashMap<String, Any?>> = emptyList()
@@ -83,6 +84,7 @@ object BridgeRuntime {
             engine.androidExecutor = { command -> AndroidActionExecutor.execute(command) }
             loadBundledProfile(context.applicationContext)
             val app = context.applicationContext
+            appContext = app
             synchronized(serviceLock) {
                 service = OpenDesignService(
                     settingsStore = SettingsStore(AndroidSettingsBackend(app)),
@@ -596,6 +598,41 @@ object BridgeRuntime {
                 calibrationError = null
             }
         }
+    }
+
+    // ------------------------------------------------------------------ consumer IR
+
+    fun irStatusJson(): String = IrBridge.irStatus(appContext)
+
+    fun irTransmitJson(json: String): String {
+        val trimmed = json.trim()
+        if (!trimmed.startsWith("{")) return Json.stringify(error("E_JSON", "IR request must be a JSON object"))
+        val parsed = try {
+            JSONObject(trimmed)
+        } catch (t: Throwable) {
+            return Json.stringify(error("E_JSON", "invalid IR JSON: ${t.message ?: "parse error"}"))
+        }
+        val keys = parsed.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key != "segments" && key != "carrierHz") {
+                return Json.stringify(error("E_ARGUMENT", "unknown IR field: $key"))
+            }
+        }
+        if (!parsed.has("segments") || !parsed.has("carrierHz")) {
+            return Json.stringify(error("E_ARGUMENT", "segments and carrierHz are required"))
+        }
+        val rawSegments = parsed.opt("segments")
+        if (rawSegments !is JSONArray) {
+            return Json.stringify(error("E_ARGUMENT", "segments must be an array of positive integers"))
+        }
+        val segments = ArrayList<Any?>(rawSegments.length())
+        for (i in 0 until rawSegments.length()) segments.add(orgJsonToKotlin(rawSegments.opt(i)))
+        val carrier = parsed.opt("carrierHz")
+        if (carrier !is Number) {
+            return Json.stringify(error("E_ARGUMENT", "carrierHz must be a finite positive integer"))
+        }
+        return IrBridge.irTransmit(appContext, segments, carrier)
     }
 
     // ------------------------------------------------------------------ native service delegates

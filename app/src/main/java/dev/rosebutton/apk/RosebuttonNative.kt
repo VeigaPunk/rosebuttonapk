@@ -127,6 +127,15 @@ class RosebuttonNative {
         else BridgeRuntime.saveSelfImproveHistoryJson(json)
     }
 
+    @JavascriptInterface
+    fun irStatus(): String = safe { BridgeRuntime.irStatusJson() }
+
+    @JavascriptInterface
+    fun irTransmit(json: String?): String = safe {
+        if (json == null) errorJson("E_ARGUMENT", "IR request JSON is null")
+        else BridgeRuntime.irTransmitJson(json)
+    }
+
     private inline fun safe(block: () -> String): String = try {
         block()
     } catch (t: Throwable) {

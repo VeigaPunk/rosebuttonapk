@@ -83,6 +83,7 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
             val target = parts[1]
             var contentLength = 0
             var originHeader: String? = null
+            var contentTypeHeader: String? = null
             var headerBytes = requestLine.length
             while (true) {
                 val line = readLine(input, 8192) ?: return
@@ -105,6 +106,8 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                         contentLength = parsed
                     } else if (headerName.equals("Origin", ignoreCase = true)) {
                         originHeader = headerValue
+                    } else if (headerName.equals("Content-Type", ignoreCase = true)) {
+                        contentTypeHeader = headerValue
                     }
                 }
             }
@@ -124,6 +127,10 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
             val query = target.substringAfter('?', "")
             if (isProtocolPath(path)) {
                 keepOpen = handleProtocolRoute(socket, output, method, path, query, originHeader)
+                return
+            }
+            if (isIrPath(path)) {
+                handleIrRoute(output, method, path, bodyText, originHeader, contentTypeHeader)
                 return
             }
             if (method == "OPTIONS") {
@@ -350,6 +357,95 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
     private fun isProtocolPath(path: String): Boolean =
         path == "/clock" || path == "/events" || path == "/tmux/dictionary"
 
+    private fun isIrPath(path: String): Boolean = path == "/ir/status" || path == "/ir/transmit"
+
+    /**
+     * IR routes reuse the strict protocol Origin allowlist (no wildcard CORS), require JSON for
+     * the POST body, and never introduce a new auth/permission model. Hardware capability is
+     * reported honestly via runtime.irStatusJson / runtime.irTransmitJson.
+     */
+    private fun handleIrRoute(
+        output: OutputStream,
+        method: String,
+        path: String,
+        body: String,
+        origin: String?,
+        contentType: String?,
+    ) {
+        if (!protocolOriginAllowed(origin)) {
+            respondPlainJson(output, 403, "Forbidden", Json.stringify(Json.obj("error" to "origin not allowed")))
+            return
+        }
+        if (method == "OPTIONS") {
+            respondProtocolOptions(output, origin, IR_ALLOW_METHODS)
+            return
+        }
+        when (path) {
+            "/ir/status" -> {
+                if (method != "GET") {
+                    respondProtocolJson(
+                        output,
+                        405,
+                        "Method Not Allowed",
+                        errorBody("E_METHOD", "method $method not allowed"),
+                        origin,
+                        IR_ALLOW_METHODS,
+                    )
+                    return
+                }
+                respondProtocolJson(output, 200, "OK", runtime.irStatusJson(), origin, IR_ALLOW_METHODS)
+            }
+            "/ir/transmit" -> {
+                if (method != "POST") {
+                    respondProtocolJson(
+                        output,
+                        405,
+                        "Method Not Allowed",
+                        errorBody("E_METHOD", "method $method not allowed"),
+                        origin,
+                        IR_ALLOW_METHODS,
+                    )
+                    return
+                }
+                if (!isJsonContentType(contentType)) {
+                    respondProtocolJson(
+                        output,
+                        415,
+                        "Unsupported Media Type",
+                        errorBody("E_CONTENT_TYPE", "Content-Type must be application/json"),
+                        origin,
+                        IR_ALLOW_METHODS,
+                    )
+                    return
+                }
+                val trimmed = body.trim()
+                val validObject = trimmed.startsWith("{") && try {
+                    JSONObject(trimmed)
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!validObject) {
+                    respondProtocolJson(
+                        output,
+                        400,
+                        "Bad Request",
+                        errorBody("E_JSON", "request body must be a JSON object"),
+                        origin,
+                        IR_ALLOW_METHODS,
+                    )
+                    return
+                }
+                respondProtocolJson(output, 200, "OK", runtime.irTransmitJson(trimmed), origin, IR_ALLOW_METHODS)
+            }
+        }
+    }
+
+    private fun isJsonContentType(value: String?): Boolean {
+        if (value == null) return false
+        return value.substringBefore(';').trim().equals("application/json", ignoreCase = true)
+    }
+
     /**
      * Host rosebutton bridge protocol subset on the loopback server: /clock, /events SSE and
      * /tmux/dictionary. Unlike the legacy unauthenticated routes (wildcard CORS unchanged), these
@@ -417,16 +513,23 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
         return uri.port == -1 || uri.port in 1..65535
     }
 
-    private fun appendProtocolCors(headers: StringBuilder, origin: String?) {
+    private fun appendProtocolCors(headers: StringBuilder, origin: String?, allowMethods: String = "GET, OPTIONS") {
         headers.append("Vary: Origin\r\n")
         if (origin != null) headers.append("Access-Control-Allow-Origin: $origin\r\n")
-        headers.append("Access-Control-Allow-Methods: GET, OPTIONS\r\n")
+        headers.append("Access-Control-Allow-Methods: $allowMethods\r\n")
         headers.append("Access-Control-Allow-Headers: Authorization, Content-Type\r\n")
         headers.append("Access-Control-Allow-Private-Network: true\r\n")
         headers.append("Access-Control-Max-Age: 600\r\n")
     }
 
-    private fun respondProtocolJson(output: OutputStream, status: Int, reason: String, json: String, origin: String?) {
+    private fun respondProtocolJson(
+        output: OutputStream,
+        status: Int,
+        reason: String,
+        json: String,
+        origin: String?,
+        allowMethods: String = "GET, OPTIONS",
+    ) {
         val bytes = json.toByteArray(Charsets.UTF_8)
         val headers = buildString {
             append("HTTP/1.1 $status $reason\r\n")
@@ -434,7 +537,7 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
             append("Content-Length: ${bytes.size}\r\n")
             append("Connection: close\r\n")
             append("Cache-Control: no-store\r\n")
-            appendProtocolCors(this, origin)
+            appendProtocolCors(this, origin, allowMethods)
             append("\r\n")
         }
         output.write(headers.toByteArray(Charsets.US_ASCII))
@@ -442,13 +545,13 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
         output.flush()
     }
 
-    private fun respondProtocolOptions(output: OutputStream, origin: String?) {
+    private fun respondProtocolOptions(output: OutputStream, origin: String?, allowMethods: String = "GET, OPTIONS") {
         val headers = buildString {
             append("HTTP/1.1 204 No Content\r\n")
             append("Content-Length: 0\r\n")
             append("Connection: close\r\n")
             append("Cache-Control: no-store\r\n")
-            appendProtocolCors(this, origin)
+            appendProtocolCors(this, origin, allowMethods)
             append("\r\n")
         }
         output.write(headers.toByteArray(Charsets.US_ASCII))
@@ -595,5 +698,6 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
     private companion object {
         const val SSE_QUEUE_CAPACITY = 256
         const val SSE_KEEPALIVE_MS = 15_000L
+        const val IR_ALLOW_METHODS = "GET, POST, OPTIONS"
     }
 }

@@ -1,10 +1,11 @@
 # Round 2 implementation contract — rosebuttonapk
 
-> **Status (round 3/4/5, verified against base `6011b86`):** §0–§5 define the round-2 slice
+> **Status (round 3/4/5/6, verified against base `6011b86`):** §0–§5 define the round-2 slice
 > contract; §6 records the round-3 deltas; §7 records the round-4 documentation baseline; §8
-> records the round-5 packaging/release deltas. The merged tree currently has **4 tabs**, **28**
-> `RosebuttonNative` methods, **15** legacy loopback routes (10 GET + 5 POST) plus the 3
-> round-4 protocol GET routes, and **47 synced asset files / 884,411 bytes**.
+> records the round-5 packaging/release deltas; §9 records the round-6 Consumer IR bridge. The
+> merged tree currently has **4 tabs**, **30** `RosebuttonNative` methods, **17** legacy
+> loopback routes (11 GET + 6 POST) plus the 3 round-4 protocol GET routes, and **47 synced
+> asset files / 884,411 bytes**.
 
 Normative interfaces for the round-2 slices. Scope is **only**
 `/home/vgpnk/Projects/rosebuttonapk`. Sibling checkouts are read-only references. All work happens
@@ -17,14 +18,15 @@ reference, but this contract wins for interfaces.
 
 ## 0. Final product shape
 
-- Current merged inventory (round-5 tree, release 0.2.2): 4 tabs in `MainActivity.kt` with
+- Current merged inventory (round-6 tree, release 0.2.2 base): 4 tabs in `MainActivity.kt` with
   labels `rosebutton`, `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`,
-  `/rosebuttonxxt/index.html`, `/bridge/index.html`, `/studio/index.html`; **28**
-  `@JavascriptInterface` methods in `RosebuttonNative.kt` (13 round-1 + 15 round-2/3); **15**
-  legacy loopback routes in `BridgeHttpServer.kt` (10 GET + 5 POST) plus **3** read-only
-  round-4 protocol GET routes (`/clock`, `/events`, `/tmux/dictionary`); synced assets
-  **47 files / 884,411 bytes** (`tools/sync-assets.mjs --check` clean). See §2 for the full
-  interface/route contract, §7 for the round-4 deltas and §8 for the round-5 deltas.
+  `/rosebuttonxxt/index.html`, `/bridge/index.html`, `/studio/index.html`; **30**
+  `@JavascriptInterface` methods in `RosebuttonNative.kt` (13 round-1 + 15 round-2/3 + 2
+  round-6 IR); **17** legacy loopback routes in `BridgeHttpServer.kt` (11 GET + 6 POST) plus
+  **3** read-only round-4 protocol GET routes (`/clock`, `/events`, `/tmux/dictionary`);
+  synced assets **47 files / 884,411 bytes** (`tools/sync-assets.mjs --check` clean). See §2
+  for the full interface/route contract, §7 for the round-4 deltas, §8 for the round-5 deltas
+  and §9 for the round-6 Consumer IR bridge.
 - APK tabs stay 4: `rosebutton`, `rosebuttonxxt`, `bridge`, `studio` (4th tab owns the
   OpenDesign image studio, image inspector, self-improvement, and settings/services; `bridge`
   page gains a full-width Spatial section). Labels may be shortened for 360dp fit; every tab
@@ -193,14 +195,15 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
 - `selfImproveHistory(): String`, `saveSelfImproveHistory(json: String?): String` → bounded
   (≤64 KiB) non-secret history JSON persisted in SharedPreferences; returns `{ok:true,history}`
   or `{ok:false,code,message}`.
-- Complete `window.RosebuttonNative` inventory (**28 methods**): round-1 13 (`status`, `state`,
+- Complete `window.RosebuttonNative` inventory (**30 methods**): round-1 13 (`status`, `state`,
   `components`, `command`, `feedFrame`, `calibration`, `correlation`, `setCorrelation`,
   `loadProfile`, `profile`, `press`, `measureDemo`, `syncHost`) + round-2/3 15 (`spatial`,
   `spatialWindow`, `settings`, `saveSettings`, `openDesignCatalog`, `openDesignDryRun`,
   `openDesignSubmit`, `openDesignTaskStatus`, `openDesignImageList`, `openDesignImageMeta`,
   `openDesignExportImage`, `openDesignOpenExternal`, `probeServices`, `selfImproveHistory`,
-  `saveSelfImproveHistory`). Existing methods/endpoints remain backwards compatible.
-  `BridgeRuntime.VERSION` remains `"0.1.0"`; APK versionName is `0.2.0` in Gradle.
+  `saveSelfImproveHistory`) + round-6 IR 2 (`irStatus`, `irTransmit`). Existing
+  methods/endpoints remain backwards compatible. `BridgeRuntime.VERSION` remains `"0.1.0"`;
+  APK versionName is `0.2.0` in Gradle.
 - `press(control: String?, event: String?, durationMs: Double): String` — resolves the active
   profile action **and executes it** (not a dry run). `event` is `press|release`; non-finite or
   non-positive `durationMs` becomes `0`; missing control/event returns `E_ARGUMENT`. Execution:
@@ -220,14 +223,18 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
   JSON is stored as state `host_state` and `{ok:true}` is returned; non-2xx or transport failure
   returns `{ok:false,code:"E_HOST",message}`.
 
-### HTTP loopback routes (`BridgeHttpServer.kt`; current 15 endpoints: 10 GET + 5 POST)
+### HTTP loopback routes (`BridgeHttpServer.kt`; current 17 endpoints: 11 GET + 6 POST)
 
 Server binds only `127.0.0.1:5190` (`BridgeHttpServer`, started in `BridgeRuntime.init`; 4
 worker threads, 5 s socket timeout, 1 MiB body cap, `OPTIONS` → 204, GET/POST only, other
 methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contract).
 
-- GET (10): `/health`, `/state`, `/components`, `/profile`, `/correlation`, `/spatial`,
-  `/settings`, `/services`, `/openDesign/catalog`, `/self-improve`.
+- GET (11): `/health`, `/state`, `/components`, `/profile`, `/correlation`, `/spatial`,
+  `/settings`, `/services`, `/openDesign/catalog`, `/self-improve`, `/ir/status`.
+  - `GET /ir/status` → `IrBridge.irStatus(appContext)`: `{ok,available,hasFeature,hasService,
+    hasEmitter,carrierRanges:[{min,max}],reason}`; uses the round-4 strict Origin allowlist
+    and degrades to `available:false` with an explicit `reason` when IR is absent or
+    `getCarrierFrequencies()` fails/returns null/empty.
   - `GET /spatial` → same JSON as `spatial()` (200 ms default); `?window_ms=N` (alias
     `?windowMs=N`) selects the window via `spatialWindowJson`; the query value must parse as a
     positive finite number or the server returns HTTP 400
@@ -236,7 +243,14 @@ methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contr
   - `GET /settings` → sanitized settings; `GET /services` → `probeServices()` JSON;
     `GET /openDesign/catalog` → bundled offline catalog (`openDesignCatalogJson(false)`);
     `GET /self-improve` → `{ok:true,history}` persisted history.
-- POST (5):
+- POST (6):
+  - `/ir/transmit` — JSON `{segments:number[],carrierHz:number}` only (`Content-Type:
+    application/json` required, else 415 `E_CONTENT_TYPE`; non-object/invalid JSON → 400
+    `E_JSON`; unknown/missing/invalid fields → 200 `E_ARGUMENT`); strict Origin allowlist.
+    Success is `{ok:true,completion:"call-returned",evidence:{scope:"transmit-operation",
+    remoteEffect:"unknown",deviceStateConfirmed:false,applianceResponseObserved:false}}`;
+    missing feature/service/emitter/ranges or out-of-range carrier returns structured
+    `{ok:false,code,message}` without calling `transmit`.
   - `/command` — text/plain or JSON `{command}`; blank → 400 `E_EMPTY`, bad JSON → 400
     `E_JSON`.
   - `/frame` — hex line or JSON `{hex}` / `{reportId,payload}`; bad JSON → 400 `E_JSON`,
@@ -248,6 +262,9 @@ methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contr
 - POST to the 5 GET-only round-2 paths (`/spatial`, `/settings`, `/services`,
   `/openDesign/catalog`, `/self-improve`) → 405 `E_METHOD`; unknown paths and POST to the
   round-1 GET-only paths (`/health`, `/state`, `/components`, `/profile`) → 404 `E_NOT_FOUND`.
+- `/ir/status` is GET-only and `/ir/transmit` is POST-only (wrong method → 405 `E_METHOD`);
+  both use the strict Origin allowlist (other Origins → 403 without ACAO) and `OPTIONS`
+  advertises `GET, POST, OPTIONS` with `Authorization, Content-Type` allowed headers.
 - No secret writes or paid generation over unauthenticated loopback; there are no HTTP routes
   for `saveSettings`, OpenDesign submit/task-status/export/external opens,
   `selfImproveHistory` save, or `spatialWindow` other than the `/spatial` query.
@@ -569,3 +586,38 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   `BridgeRuntime` still exposes the pre-calibration `lastInputJson` in `/state.input` after a
   calibration replay (optional follow-up; requires rebuilding/signing the APK); low-priority
   Kotlin profile single-line text hardening vs JS also remains unchanged.
+
+## 9. Round 6 deltas (2026-12-18) — Consumer IR native bridge
+
+- **Manifest** [SOURCE-VERIFIED]: `AndroidManifest.xml` adds
+  `<uses-permission android:name="android.permission.TRANSMIT_IR"/>` (normal, install-time)
+  and `<uses-feature android:name="android.hardware.consumerir" android:required="false"/>`,
+  preserving `INTERNET`, `android.hardware.usb.host` (`required="false"`) and all components.
+- **`IrBridge.kt`**: pure validation (`validatePattern` — non-empty, odd length, every slice a
+  positive integer, total ≤ 2,000,000 µs; `validateCarrier` — finite positive integer) over an
+  injectable `IrDevice`; `irStatus(context)` returns
+  `{ok,available,hasFeature,hasService,hasEmitter,carrierRanges:[{min,max}],reason}` with
+  `available=false` and explicit `reason` when the feature/service/emitter/ranges are missing,
+  `hasIrEmitter()` and `getCarrierFrequencies()` guarded against `RuntimeException`
+  (including AOSP null-dereference), null/empty ranges tolerated; `irTransmit(context,
+  segments, carrierHz)` validates first, refuses without hardware/emitter/ranges or when no
+  inclusive range covers the carrier, calls synchronous `transmit`, maps
+  `SecurityException` → `E_SECURITY`, `UnsupportedOperationException` → `E_UNSUPPORTED`,
+  `IllegalArgumentException` → `E_ARGUMENT`, other `RuntimeException` → `E_TRANSMIT`; success
+  reports only `completion:"call-returned"` with evidence `{scope:"transmit-operation",
+  remoteEffect:"unknown",deviceStateConfirmed:false,applianceResponseObserved:false}`.
+- **`RosebuttonNative.kt`**: 28 → **30** methods, adding `irStatus()` and `irTransmit(json)`.
+  `BridgeRuntime.irTransmitJson` accepts only a JSON object with exactly `segments:number[]`
+  and `carrierHz:number`, rejecting malformed JSON (`E_JSON`), unknown/missing fields and
+  wrong types (`E_ARGUMENT`), and returns `E_UNAVAILABLE` when no Android context exists.
+- **`BridgeHttpServer.kt`**: 15 → **17** legacy routes, adding `GET /ir/status` and
+  `POST /ir/transmit` with the strict Origin allowlist (403 without ACAO for other Origins),
+  `Vary: Origin` echo, `application/json`-only POST (415 `E_CONTENT_TYPE`), malformed JSON →
+  400 `E_JSON`, wrong method → 405 `E_METHOD`, and no new auth/permission model; existing
+  routes/tests unchanged.
+- **Tests**: `IrBridgeTest.kt` covers the valid 59-slice LG AC OFF pattern (38 kHz, 51,800 µs),
+  empty/even/zero/negative/fractional/over-2 s rejection, carrier validation, no-feature/no-
+  service/no-emitter/null-empty-throwing-ranges status paths, fake-device transmit success and
+  exception mapping, JSON contract/unknown-field rejection, and strict-Origin/Content-Type
+  HTTP route behavior. No real IR hardware exists on the host/emulator, so real LG AC emission
+  remains unverified.
