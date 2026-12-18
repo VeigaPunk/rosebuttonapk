@@ -1,9 +1,10 @@
 # Round 2 implementation contract — rosebuttonapk
 
-> **Status (round 3/4, verified against base `6011b86`):** §0–§5 define the round-2 slice
-> contract; §6 records the round-3 deltas; §7 records the round-4 documentation baseline. The
-> merged tree currently has **4 tabs**, **28** `RosebuttonNative` methods and **15** loopback
-> routes (10 GET + 5 POST).
+> **Status (round 3/4/5, verified against base `6011b86`):** §0–§5 define the round-2 slice
+> contract; §6 records the round-3 deltas; §7 records the round-4 documentation baseline; §8
+> records the round-5 packaging/release deltas. The merged tree currently has **4 tabs**, **28**
+> `RosebuttonNative` methods, **15** legacy loopback routes (10 GET + 5 POST) plus the 3
+> round-4 protocol GET routes, and **47 synced asset files / 884,411 bytes**.
 
 Normative interfaces for the round-2 slices. Scope is **only**
 `/home/vgpnk/Projects/rosebuttonapk`. Sibling checkouts are read-only references. All work happens
@@ -16,14 +17,14 @@ reference, but this contract wins for interfaces.
 
 ## 0. Final product shape
 
-- Current merged inventory (round-4 tree, release 0.2.1): 4 tabs in `MainActivity.kt` with
+- Current merged inventory (round-5 tree, release 0.2.2): 4 tabs in `MainActivity.kt` with
   labels `rosebutton`, `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`,
   `/rosebuttonxxt/index.html`, `/bridge/index.html`, `/studio/index.html`; **28**
   `@JavascriptInterface` methods in `RosebuttonNative.kt` (13 round-1 + 15 round-2/3); **15**
   legacy loopback routes in `BridgeHttpServer.kt` (10 GET + 5 POST) plus **3** read-only
   round-4 protocol GET routes (`/clock`, `/events`, `/tmux/dictionary`); synced assets
-  **48 files / 1,295,942 bytes** (`tools/sync-assets.mjs --check` clean). See §2 for the full
-  interface/route contract and §7 for the round-4 deltas.
+  **47 files / 884,411 bytes** (`tools/sync-assets.mjs --check` clean). See §2 for the full
+  interface/route contract, §7 for the round-4 deltas and §8 for the round-5 deltas.
 - APK tabs stay 4: `rosebutton`, `rosebuttonxxt`, `bridge`, `studio` (4th tab owns the
   OpenDesign image studio, image inspector, self-improvement, and settings/services; `bridge`
   page gains a full-width Spatial section). Labels may be shortened for 360dp fit; every tab
@@ -292,11 +293,15 @@ methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contr
   and `.DS_Store` excluded, `PROVENANCE.md` generated); `rosebuttonxxt` (`icons/icon32.png`,
   `src/color/`, `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`,
   `src/panel.css`, page `index.html`/`xxt-android.js`/`xxt-png.mjs`, `sample.png`;
-  extension-only files, tests, tools and `src/lib/pixel.js` excluded); `bridge` (all
-  `web/bridge/**`); `studio` (required files minus `*.map`/`.DS_Store` + generated
-  `models-data.js`); `self-improve` (`engine.mjs` only); `profiles` (`android.toml`). Synced
-  tree after round-4 packaging: **48 files / 1,295,942 bytes** (round-3 base was 58 files /
-  2,469,308 bytes; `sync-assets.mjs --check` clean); `verify-assets.mjs`
+  extension-only files, tests, tools, `src/lib/pixel.js` and the type-only JSDoc
+  `src/color/schema.js` excluded); `bridge` (all `web/bridge/**`); `studio` (required files
+  minus `*.map`/`.DS_Store` + generated `models-data.js`); `self-improve` (`engine.mjs` only);
+  `profiles` (`android.toml`). Round-5 sync adds deterministic text-font subsetting
+  (184,868 -> 82,120 B raw, hinting/OFL retained), per-file rolldown minification of
+  non-rosebutton JS (26 files, 577,010 -> 299,999 B; `src/color/index.js` exempt), and drops
+  type-only `schema.js`. Synced tree after round-5 packaging: **47 files / 884,411 bytes**
+  (round-4 recorded 48 files / 1,295,942 bytes; post-tag sync 1,299,484 bytes; round-3 base was
+  58 files / 2,469,308 bytes; `sync-assets.mjs --check` clean); `verify-assets.mjs`
   external-host allowlist: `appassets.androidplatform.net`, `127.0.0.1`, `localhost`,
   `10.0.2.2`, `[::1]`, `www.w3.org`.
 
@@ -443,7 +448,8 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
     commit synced assets were 57 files / 2,453,434 bytes. After the later sync commits
     (`83b85ae` added `xxt-png.mjs`/decoder updates; `6011b86` refreshed the xxt colour core)
     the round-3 tree was 58 files / 2,469,308 bytes; round-4 packaging leaves **48 files /
-    1,295,942 bytes** (`node tools/sync-assets.mjs --check` clean).
+    1,295,942 bytes** (`node tools/sync-assets.mjs --check` clean; post-tag sync made that
+    1,299,484 bytes and round 5 supersedes it with **47 files / 884,411 bytes**, §8).
   - Round-3 release APK (recorded at `3da3a7f`, before those post-round-3 asset syncs) rebuilt
     from the merged tree with the same keystore: 1,994,747 bytes, sha256
     `2d78ad5adfae4da01ca0cf4a1cab67b118348db562992dec212e355d9ab4ed78`, version 0.2.0 (2),
@@ -499,3 +505,62 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   stores finite numeric timestamps — validator fixed in `2dd9bdc` after that run). Remaining
   four live-UI checks are open follow-up. Self-improve test timing stability: CLI/self-test
   rounds use 24/32 iterations and verify-host runs the three test files serially.
+
+## 8. Round 5 deltas (2026-12-17)
+
+- **Base/inventory** [MEASURED]: branch `tower/apkopt/rose-release` merged `main` `5157ceb`
+  (LeadRoseRuntime: studio inspector straight-alpha/perf, xxt-png perf, xxt-android fallback
+  fixes, self-improve engine hardening, 40 tests / 18 selftest, verify-image 12 checks,
+  verify-xxt-browser 21 checks) on top of `8a8d5dd`; sibling sources synced at `rosebutton`
+  `71246b1` and `rosebuttonxxt` `4536d54` (tree-shaken Culori 4.0.2 + color-core hot paths).
+  4 tabs, 28 `@JavascriptInterface` methods and the 15 legacy + 3 protocol routes are
+  unchanged; all 9 post-`v0.2.1` commits are included.
+- **Packaging optimizations** [MEASURED]: (1) `packaging.dex.useLegacyPackaging = true`
+  compresses `classes.dex` from Stored 316,092 B (stale 0.2.1) to Defl 153,790 B (raw 318,296 B
+  with post-tag fixes); (2) `packaging.resources.excludes += "/kotlin/**"` removes the 8
+  `kotlin/*.kotlin_builtins` entries (12,053 B compressed; dex retains 0 `Lkotlin/*` class
+  descriptors); (3) sync-time deterministic subset of the 3 shared JetBrains Mono text woff2
+  weights with python3 + fontTools 4.67.0 (ASCII/Latin-1/General Punctuation/Arrows/Math/Box/
+  Geometric + 225 bundle chars; hinting and OFL name records kept) cuts 184,868 -> 82,120 B raw
+  (Regular 61,224->26,980, SemiBold 62,312->27,592, Bold 62,332->27,548 B); (4) type-only
+  `rosebuttonxxt/src/color/schema.js` omitted; (5) per-file rolldown 1.4.0 minification of
+  non-rosebutton `.js`/`.mjs` (26 files, 577,010 -> 299,999 B raw; treeshake disabled, imports
+  external; `src/color/index.js` exempt for the self-improve tamper selftest); (6) Gradle
+  wrapper 9.6.1 -> 9.9.4 (cached sha256), unused `androidx-core-ktx` catalog entry dropped,
+  `gradle.properties` pinned to 768 MB heap / no daemon / 1 worker. Synced assets: **47 files /
+  884,411 bytes**; APK entries 67 -> 58 (4 -> 3 Stored); total **829,385 -> 498,629 B
+  (-330,756 B, -39.9%)**.
+- **Release artifact** [MEASURED]: 0.2.2 (versionCode 4), **498,629 bytes**, sha256
+  `1857da3dbd7d25b24675290b61f83ad3550f109d5eb7a9a75df3e3a48ff48e53`, APK Signature Scheme v3
+  with the same signer cert (`CN=rosebutton, O=rosebutton, C=US`, cert sha256 `c5be5a19…`),
+  `zipalign -c -P 16 -v 4`, `apksigner --min-sdk-version 29` and `aapt2 dump badging`
+  (package `dev.rosebutton.apk`, versionCode 4, versionName 0.2.2, minSdk 29, targetSdk 36,
+  non-debuggable, only INTERNET) all pass via `node tools/package-release.mjs`.
+- **Host gates** [MEASURED]: `verify-host.mjs` (`REQUIRE_RELEASE=1`,
+  `RBAPK_RELEASE_APK=dist/rosebuttonapk-0.2.2-release.apk`) **19/19 PASS** — bridge 97/97,
+  self-improve 40/40, selftest 18/18, profile ok, sync-assets clean, Gradle 18 suites / 145
+  tests, fixtures 40 files, CLI parity 7/7 + spatial 39/39, image offline 12/12, release
+  APK signature v3 / zipalign / badging; `verify-assets` 13/13; `verify-xxt-browser` 21/21;
+  `sync-assets --check` clean (47 files / 884,411 bytes).
+- **Emulator gate** [MEASURED]: see `README.md` Round-5 row and
+  `/fast/scratch/tower-apk-mission-20261217/evidence/emulator-rose/` — isolated instance
+  `rose-mission` (emulator 5760/5761, private adb 15760, bridge forward 5290, relay 5289,
+  `ANDYPIP_GPU=swiftshader`, sparse 2 GiB ext4 userdata via the new `ANDYPIP_DATA_IMAGE`
+  harness env because the emulator ignores `disk.dataPartition.size=2G` and demands ~7.4 GB on
+  `/fast`; no DualSense attached so `liveDualsense` is an expected SKIP).
+- **Harness fixes**: `xxtColor` validator asserts the visible quick-row strings instead of the
+  legacy rgb row hidden in a closed `<details>` family; `pressOut` verifies the arm (`press`)
+  and release responses separately with retries; studio/bridge readiness waits prevent stale
+  layout taps after `MainActivity.selectTab` reloads a page; IME dismissal keys only on
+  `mInputShown=true` (stale `mIsInputViewShown=true` caused repeated BACK and WebView history
+  navigation); mock provider uses `127.0.0.1` over `adb reverse` (avoids ambiguous `localhost`
+  IPv6 resolution) and `/services` completion poll is 34 s (>20 s probe budget); settings and
+  prompt/confirm/generate flows retry with strict-visible checks; `ANDYPIP_DATA_IMAGE` support.
+- **JS parity fixes** [MEASURED]: host `BridgeState` skips zero-timestamp/simple/audio samples
+  in the physics window and raw-frame ring, prunes raw frames older than 30 s, and refreshes
+  the exposed input from replayed frames on calibration; CLI `spatial --window-ms` applies the
+  same sensor-tick tail filter as the APK (`rest.hex`: 20 ms -> 5 reports, 21 ms -> 6, 200 ms ->
+  50; golden 39/39 unchanged). Bridge tests 95 -> 97. Remaining known gap: Kotlin
+  `BridgeRuntime` still exposes the pre-calibration `lastInputJson` in `/state.input` after a
+  calibration replay (optional follow-up; requires rebuilding/signing the APK); low-priority
+  Kotlin profile single-line text hardening vs JS also remains unchanged.

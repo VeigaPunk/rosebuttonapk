@@ -521,14 +521,23 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
   - `rosebuttonxxt`: only `icons/icon32.png`, `src/color/`, `src/font/`, `src/ui/render.js`,
     `src/ui/dom.js`, `src/assets/`, `src/panel.css`, the repository-owned page
     (`web/xxt-android.html` → `index.html`, `web/xxt-android.js`, `web/xxt-png.mjs`), and
-    `sample.png`; extension-only files, tests, tools and `src/lib/pixel.js` are excluded.
+    `sample.png`; extension-only files, tests, tools, `src/lib/pixel.js` and the type-only
+    JSDoc `src/color/schema.js` are excluded. At sync time the three shared text woff2 weights
+    are deterministically subset (printable ASCII, Latin-1, General Punctuation, Arrows,
+    Mathematical Operators, Box Drawing, Geometric Shapes plus characters used by the synced
+    bundle; hinting and OFL name records retained), and non-rosebutton `.js`/`.mjs` assets are
+    minified per file with rolldown (relative imports kept external; `src/color/index.js` stays
+    readable for the self-improve tamper selftest).
   - `bridge`: all files under `web/bridge/**` (`index.html` and `bridge.js` required);
     `studio`: required `web/studio` files (minus `*.map`/`.DS_Store`) plus deterministically
     generated `models-data.js`; `self-improve`: only `web/self-improve/engine.mjs`;
     `profiles`: `profiles/android.toml`.
-  - Synced tree (round-4 packaging): **48 files / 1,295,942 bytes** (round-3 base was 58 files /
+  - Synced tree (round-5 packaging): **47 files / 884,411 bytes** (round-4 recorded 48 files /
+    1,295,942 bytes and the post-tag sync 1,299,484 bytes; round-3 base was 58 files /
     2,469,308 bytes; icon font subset to 54 PUA glyphs, xxt text fonts/OFL deduped against the
-    rosebutton build, inert PWA manifest/icons stripped; `node tools/sync-assets.mjs --check`
+    rosebutton build, inert PWA manifest/icons stripped, round 5 adds deterministic text-font
+    subsetting 184,868 -> 82,120 B raw, per-file rolldown JS minification 26 files
+    577,010 -> 299,999 B, and removes type-only `schema.js`; `node tools/sync-assets.mjs --check`
     clean, exit 0). `tools/verify/verify-assets.mjs`
     requires the 4 pages, rejects external URL literals (allowed hosts:
     `appassets.androidplatform.net`, `127.0.0.1`, `localhost`, `10.0.2.2`, `[::1]`,

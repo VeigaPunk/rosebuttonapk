@@ -59,7 +59,7 @@ Checks (in order):
 | `fixtureParityCli` | host bridge CLI `parse-input @fixtures/<name> --calibration @fixtures/calibration.hex --json` (requires `ok:true`, `count:50`, input + full physics) for `rest`, `touch-two`, `cross-pressed`, `left-stick-up`, `r2-half`, `nose-up-60`, `pitch-roll-30-45`; plus single-hex `parse-input <rest line1> --calibration @fixtures/calibration.hex --json` (`ok:true`, `count:1`) | `SKIP` if bridge CLI absent |
 | `spatialFixturesParity` | when `fixtures/spatial/expected.json` exists: runs bridge CLI `spatial --input @fixtures/<name>.hex --calibration @fixtures/calibration.hex --json` for all 39 report fixtures and compares `text` exactly + snapshot fields with tolerance 1e-9 (extra top-level `extensions` allowed; unexpected fields rejected); also asserts 39 fixtures/golden entries match 1:1 | `SKIP` if `fixtures/spatial/expected.json` absent on base; `FAIL` if `tools/dualsense-bridge/src/spatial.mjs` exists without golden, or golden exists but CLI missing |
 | `commandGrammarCli` | bridge CLI `command "rumble 200 120 100" --json` (48 B USB / 78 B BT frames, flags, interpretation, args/duration) and `command "rumble 999 0 100" --json` (exit 1, JSON `{ok:false, code:"E_RANGE", message}`) | `SKIP` if bridge CLI absent |
-| `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls); requires exit 0 and evidence `ok:true` with `counts.fail === 0` | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
+| `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls, 12 checks); requires exit 0 and evidence `ok:true` with `counts.fail === 0`, `counts.skip === 0`, `counts.pass >= 8` | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
 | `releaseApkExists` | `dist/rosebuttonapk-0.2.2-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
 | `releaseApkSignature` | `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`; exit 0, v2 or v3 scheme verified true, signer DN present and not `Android Debug`, records public DN + cert SHA-256 | `SKIP` when no release APK; `FAIL` if release present but tool/signature fails |
 | `releaseApkZipalign` | `zipalign -c -v 4 <apk>` exit 0 | `SKIP` when no release APK |
@@ -117,8 +117,19 @@ Offline checks:
   sentinel token never echoed. This is a fixture/contract check of the mock wire; the
   production Kotlin `OpenDesign*`/`Settings*` wire and transport code is exercised by
   the required `OpenDesign*Test`/`Settings*Test` JUnit suites in `androidUnitTests`;
+- `jpegWebpHeaderContracts`: header/dimension parsing for generated JPEG/WebP assets
+  matches the Kotlin transport contract (including truncated/malformed negatives);
+- `generatedAssetSidecarContract`: sidecar provenance schema/fields round-trip and
+  reject missing or mismatched sha256/bytes/dimensions;
+- `studioInspectorParity`: studio inspector pure contracts are exact against the
+  bundled color core (palette top-K, alpha stats, region means including empty cells,
+  sample RGBA, analyze RGBA, 43-notation rows, sniff/MIME, header dimensions);
 - `secretScan`: evidence must not contain the sentinel token, `Bearer ...`, or
   `sk-...` keys.
+
+The offline gate currently runs **12 checks** (`verify-host` requires pass >= 8,
+fail === 0, skip === 0); `--live-free` adds one more check (SKIP when credentials are
+unset; 13 checks total).
 
 Optional modes (never part of the default gate):
 
@@ -351,9 +362,12 @@ a mock same-origin `/opendesign/generated/<id>` route mapped to
 - bundled `sample.png` default pixel (100,100) exact;
 - file input on `small-rgba.png` (including `[119,136,153,0]` alpha 0),
   `small-palette-trns.png` (`[0,0,255,0]`, `[0,255,0,128]`) and 16-bit `small-rgb16.png`;
-- `?handoff=/opendesign/generated/{rgba,trns}` straight-alpha sampling (fails on the
+ - `?handoff=/opendesign/generated/{rgba,trns}` straight-alpha sampling (fails on the
   2D-canvas premultiplied result `[68,86,102,128]` / `[0,0,255,0] -> [0,0,0,0]`);
+- studio page inspector sampling (`studioSamplePixel`, file inputs and generated
+  image handoff under `studio/index.html` with straight-alpha RGBA parity);
 - invalid/traversal handoff ids fall back to `sample.png`; no page exceptions.
+  The gate currently runs **21 checks** (round 5 expanded it from 14).
 
 Default evidence is `/fast/scratch/rosebuttonapk/evidence/xxt-browser-verify.json`
 (schema `rosebutton.verify.xxt-browser.v1`); temporary Chromium profiles are created

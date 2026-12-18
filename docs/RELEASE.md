@@ -178,6 +178,13 @@ committed; publish the APK and its `.sha256`/metadata JSON as release assets if 
 
 ## Verification notes
 
+- Round-5 packaging: the release APK stores `classes.dex` compressed
+  (`packaging { dex { useLegacyPackaging = true } }`), excludes the unused
+  `kotlin/*.kotlin_builtins` resources (`packaging { resources { excludes += "/kotlin/**" } }`),
+  and packages the sync-time subset text fonts and minified non-rosebutton JS assets. The
+  0.2.2 artifact is **498,629 bytes** (sha256
+  `1857da3dbd7d25b24675290b61f83ad3550f109d5eb7a9a75df3e3a48ff48e53`), down from the stale 0.2.1
+  build's 829,385 bytes.
 - With `minSdk 29` and `enableV3Signing = true`, `apksigner verify --verbose` typically reports
   `v1=false`, `v2=false`, `v3=true`; the script requires at least one verified v2/v3 scheme and
   does not hardcode v2.
