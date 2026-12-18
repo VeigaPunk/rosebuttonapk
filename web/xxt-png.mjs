@@ -17,6 +17,7 @@ const VALID_BIT_DEPTHS = {
 };
 const COLOR_CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 const MAX_CHUNK_LENGTH = 0x7fffffff;
+const INFLATE_PREALLOC_LIMIT = 64 * 1024 * 1024;
 
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n += 1) {
@@ -35,16 +36,6 @@ function readU32(bytes, offset) {
   return ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
 }
 
-function paeth(a, b, c) {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
 function toBytes(input) {
   if (input instanceof Uint8Array) return input;
   if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
@@ -55,29 +46,33 @@ function toBytes(input) {
 async function inflateZlib(bytes, maxBytes) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
   const reader = stream.getReader();
-  const chunks = [];
+  const out = maxBytes <= INFLATE_PREALLOC_LIMIT ? new Uint8Array(maxBytes) : null;
+  const chunks = out ? null : [];
   let total = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
+      const chunkBytes = value.byteLength;
+      if (total + chunkBytes > maxBytes) {
         await reader.cancel().catch(() => {});
         throw new Error(`inflated data exceeds expected ${maxBytes} bytes`);
       }
-      chunks.push(value);
+      if (out) out.set(value, total);
+      else chunks.push(value);
+      total += chunkBytes;
     }
   } finally {
     reader.releaseLock();
   }
-  const out = new Uint8Array(total);
+  if (out) return total === maxBytes ? out : out.subarray(0, total);
+  const result = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
-    out.set(chunk, offset);
+    result.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return out;
+  return result;
 }
 
 /**
@@ -205,13 +200,19 @@ export async function decodePngStraight(input, options = {}) {
   const bitsPerPixel = channels * bitDepth;
   const rowBytes = Math.ceil((width * bitsPerPixel) / 8);
   const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8));
-  const expectedRaw = height * (rowBytes + 1);
+  const stride = rowBytes + 1;
+  const expectedRaw = height * stride;
 
-  const compressed = new Uint8Array(idatBytes);
-  let cursor = 0;
-  for (const part of idatParts) {
-    compressed.set(part, cursor);
-    cursor += part.length;
+  let compressed;
+  if (idatParts.length === 1) {
+    compressed = idatParts[0];
+  } else {
+    compressed = new Uint8Array(idatBytes);
+    let cursor = 0;
+    for (const part of idatParts) {
+      compressed.set(part, cursor);
+      cursor += part.length;
+    }
   }
   let inflated;
   try {
@@ -223,107 +224,282 @@ export async function decodePngStraight(input, options = {}) {
     throw new Error(`PNG decompressed ${inflated.length} bytes, expected ${expectedRaw}`);
   }
 
-  const raw = new Uint8Array(height * rowBytes);
+  // Unfilter in place: each scanline keeps its filter byte at rowStart - 1, so the
+  // previous unfiltered row begins exactly `stride` bytes before the current row.
   for (let y = 0; y < height; y += 1) {
-    const srcRow = y * (rowBytes + 1);
+    const srcRow = y * stride;
     const filter = inflated[srcRow];
     if (filter > 4) throw new Error(`invalid PNG filter ${filter} on row ${y}`);
-    const dstRow = y * rowBytes;
-    const prevRow = dstRow - rowBytes;
-    for (let x = 0; x < rowBytes; x += 1) {
-      const value = inflated[srcRow + 1 + x];
-      const left = x >= bpp ? raw[dstRow + x - bpp] : 0;
-      const up = y > 0 ? raw[prevRow + x] : 0;
-      const upLeft = y > 0 && x >= bpp ? raw[prevRow + x - bpp] : 0;
-      let decoded;
-      if (filter === 0) decoded = value;
-      else if (filter === 1) decoded = value + left;
-      else if (filter === 2) decoded = value + up;
-      else if (filter === 3) decoded = value + ((left + up) >> 1);
-      else decoded = value + paeth(left, up, upLeft);
-      raw[dstRow + x] = decoded & 0xff;
+    const rowStart = srcRow + 1;
+    if (filter === 0) continue;
+    if (filter === 1) {
+      for (let x = bpp; x < rowBytes; x += 1) {
+        inflated[rowStart + x] = (inflated[rowStart + x] + inflated[rowStart + x - bpp]) & 0xff;
+      }
+    } else if (filter === 2) {
+      if (y === 0) continue;
+      const prevStart = rowStart - stride;
+      for (let x = 0; x < rowBytes; x += 1) {
+        inflated[rowStart + x] = (inflated[rowStart + x] + inflated[prevStart + x]) & 0xff;
+      }
+    } else if (filter === 3) {
+      if (y === 0) {
+        for (let x = bpp; x < rowBytes; x += 1) {
+          inflated[rowStart + x] = (inflated[rowStart + x] + (inflated[rowStart + x - bpp] >> 1)) & 0xff;
+        }
+      } else {
+        const prevStart = rowStart - stride;
+        for (let x = 0; x < bpp; x += 1) {
+          inflated[rowStart + x] = (inflated[rowStart + x] + (inflated[prevStart + x] >> 1)) & 0xff;
+        }
+        for (let x = bpp; x < rowBytes; x += 1) {
+          inflated[rowStart + x] = (inflated[rowStart + x] + ((inflated[rowStart + x - bpp] + inflated[prevStart + x]) >> 1)) & 0xff;
+        }
+      }
+    } else if (y === 0) {
+      // Paeth with up = upLeft = 0 reduces to Sub (predictor 0 for x < bpp, left otherwise).
+      for (let x = bpp; x < rowBytes; x += 1) {
+        inflated[rowStart + x] = (inflated[rowStart + x] + inflated[rowStart + x - bpp]) & 0xff;
+      }
+    } else {
+      const prevStart = rowStart - stride;
+      // For x < bpp, left = upLeft = 0, so the Paeth predictor is always up.
+      for (let x = 0; x < bpp; x += 1) {
+        inflated[rowStart + x] = (inflated[rowStart + x] + inflated[prevStart + x]) & 0xff;
+      }
+      for (let x = bpp; x < rowBytes; x += 1) {
+        const left = inflated[rowStart + x - bpp];
+        const above = inflated[prevStart + x];
+        const aboveLeft = inflated[prevStart + x - bpp];
+        // Select the Paeth predictor branchlessly with the same tie-breaking as
+        // `paeth(left, above, aboveLeft)` (prefer left, then above, then aboveLeft).
+        const d1 = above - aboveLeft;
+        const d2 = left - aboveLeft;
+        const pa = Math.abs(d1);
+        const pb = Math.abs(d2);
+        const pc = Math.abs(d1 + d2);
+        const pickLeft = (pa <= pb) & (pa <= pc);
+        const pickAbove = pb <= pc;
+        const maskLeft = -pickLeft;
+        const maskAbove = -(pickAbove & (1 - pickLeft));
+        const maskC = ~(maskLeft | maskAbove);
+        const predictor = (left & maskLeft) | (above & maskAbove) | (aboveLeft & maskC);
+        inflated[rowStart + x] = (inflated[rowStart + x] + predictor) & 0xff;
+      }
     }
   }
 
   const rgba = new Uint8ClampedArray(width * height * 4);
-  const sampleAt = (rowOffset, index) => {
-    if (bitDepth === 8) return raw[rowOffset + index];
-    if (bitDepth === 16) return (raw[rowOffset + index * 2] << 8) | raw[rowOffset + index * 2 + 1];
-    const bitOffset = index * bitDepth;
-    const byte = raw[rowOffset + (bitOffset >> 3)];
-    const shift = 8 - bitDepth - (bitOffset & 7);
-    return (byte >> shift) & ((1 << bitDepth) - 1);
-  };
-  const to8 = (sample) => {
-    if (bitDepth === 16) return sample >> 8;
-    if (bitDepth === 8) return sample;
-    return Math.round((sample * 255) / ((1 << bitDepth) - 1));
-  };
-
+  const outStride = width * 4;
   const paletteEntries = palette ? palette.length / 3 : 0;
   const trnsGray = colorType === 0 && trns ? (trns[0] << 8) | trns[1] : -1;
   const trnsRgb = colorType === 2 && trns
     ? [(trns[0] << 8) | trns[1], (trns[2] << 8) | trns[3], (trns[4] << 8) | trns[5]]
     : null;
 
-  for (let y = 0; y < height; y += 1) {
-    const rowOffset = y * rowBytes;
-    for (let x = 0; x < width; x += 1) {
-      const out = (y * width + x) * 4;
-      if (colorType === 2 && bitDepth === 8) {
-        const p = rowOffset + x * 3;
-        const r = raw[p];
-        const g = raw[p + 1];
-        const b = raw[p + 2];
-        rgba[out] = r;
-        rgba[out + 1] = g;
-        rgba[out + 2] = b;
-        rgba[out + 3] = trnsRgb && r === trnsRgb[0] && g === trnsRgb[1] && b === trnsRgb[2] ? 0 : 255;
-      } else if (colorType === 6 && bitDepth === 8) {
-        const p = rowOffset + x * 4;
-        rgba[out] = raw[p];
-        rgba[out + 1] = raw[p + 1];
-        rgba[out + 2] = raw[p + 2];
-        rgba[out + 3] = raw[p + 3];
-      } else if (colorType === 3) {
-        const index = sampleAt(rowOffset, x);
-        if (index >= paletteEntries) throw new Error(`palette index ${index} out of range at (${x},${y})`);
-        rgba[out] = palette[index * 3];
-        rgba[out + 1] = palette[index * 3 + 1];
-        rgba[out + 2] = palette[index * 3 + 2];
-        rgba[out + 3] = trns && index < trns.length ? trns[index] : 255;
-      } else if (colorType === 0) {
-        const sample = sampleAt(rowOffset, x);
-        const value = to8(sample);
-        rgba[out] = value;
-        rgba[out + 1] = value;
-        rgba[out + 2] = value;
-        rgba[out + 3] = trns && sample === trnsGray ? 0 : 255;
-      } else if (colorType === 2) {
-        const rSample = sampleAt(rowOffset, x * 3);
-        const gSample = sampleAt(rowOffset, x * 3 + 1);
-        const bSample = sampleAt(rowOffset, x * 3 + 2);
-        rgba[out] = to8(rSample);
-        rgba[out + 1] = to8(gSample);
-        rgba[out + 2] = to8(bSample);
-        rgba[out + 3] = trnsRgb && rSample === trnsRgb[0] && gSample === trnsRgb[1] && bSample === trnsRgb[2] ? 0 : 255;
-      } else if (colorType === 4) {
-        const gSample = sampleAt(rowOffset, x * 2);
-        const aSample = sampleAt(rowOffset, x * 2 + 1);
-        const gray = to8(gSample);
-        rgba[out] = gray;
-        rgba[out + 1] = gray;
-        rgba[out + 2] = gray;
-        rgba[out + 3] = to8(aSample);
+  if (colorType === 6) {
+    if (bitDepth === 8) {
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        rgba.set(inflated.subarray(rowOffset, rowOffset + rowBytes), y * outStride);
+      }
+    } else {
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        const outRow = y * outStride;
+        for (let x = 0; x < width; x += 1) {
+          const p = rowOffset + x * 8;
+          const out = outRow + x * 4;
+          rgba[out] = inflated[p];
+          rgba[out + 1] = inflated[p + 2];
+          rgba[out + 2] = inflated[p + 4];
+          rgba[out + 3] = inflated[p + 6];
+        }
+      }
+    }
+  } else if (colorType === 2) {
+    if (bitDepth === 8) {
+      if (trnsRgb) {
+        const tr = trnsRgb[0];
+        const tg = trnsRgb[1];
+        const tb = trnsRgb[2];
+        for (let y = 0; y < height; y += 1) {
+          const rowOffset = y * stride + 1;
+          const outRow = y * outStride;
+          for (let x = 0; x < width; x += 1) {
+            const p = rowOffset + x * 3;
+            const out = outRow + x * 4;
+            const r = inflated[p];
+            const g = inflated[p + 1];
+            const b = inflated[p + 2];
+            rgba[out] = r;
+            rgba[out + 1] = g;
+            rgba[out + 2] = b;
+            rgba[out + 3] = r === tr && g === tg && b === tb ? 0 : 255;
+          }
+        }
       } else {
-        const rSample = sampleAt(rowOffset, x * 4);
-        const gSample = sampleAt(rowOffset, x * 4 + 1);
-        const bSample = sampleAt(rowOffset, x * 4 + 2);
-        const aSample = sampleAt(rowOffset, x * 4 + 3);
-        rgba[out] = to8(rSample);
-        rgba[out + 1] = to8(gSample);
-        rgba[out + 2] = to8(bSample);
-        rgba[out + 3] = to8(aSample);
+        for (let y = 0; y < height; y += 1) {
+          const rowOffset = y * stride + 1;
+          const outRow = y * outStride;
+          for (let x = 0; x < width; x += 1) {
+            const p = rowOffset + x * 3;
+            const out = outRow + x * 4;
+            rgba[out] = inflated[p];
+            rgba[out + 1] = inflated[p + 1];
+            rgba[out + 2] = inflated[p + 2];
+            rgba[out + 3] = 255;
+          }
+        }
+      }
+    } else {
+      if (trnsRgb) {
+        const tr = trnsRgb[0];
+        const tg = trnsRgb[1];
+        const tb = trnsRgb[2];
+        for (let y = 0; y < height; y += 1) {
+          const rowOffset = y * stride + 1;
+          const outRow = y * outStride;
+          for (let x = 0; x < width; x += 1) {
+            const p = rowOffset + x * 6;
+            const out = outRow + x * 4;
+            const r = (inflated[p] << 8) | inflated[p + 1];
+            const g = (inflated[p + 2] << 8) | inflated[p + 3];
+            const b = (inflated[p + 4] << 8) | inflated[p + 5];
+            rgba[out] = r >> 8;
+            rgba[out + 1] = g >> 8;
+            rgba[out + 2] = b >> 8;
+            rgba[out + 3] = r === tr && g === tg && b === tb ? 0 : 255;
+          }
+        }
+      } else {
+        for (let y = 0; y < height; y += 1) {
+          const rowOffset = y * stride + 1;
+          const outRow = y * outStride;
+          for (let x = 0; x < width; x += 1) {
+            const p = rowOffset + x * 6;
+            const out = outRow + x * 4;
+            rgba[out] = inflated[p];
+            rgba[out + 1] = inflated[p + 2];
+            rgba[out + 2] = inflated[p + 4];
+            rgba[out + 3] = 255;
+          }
+        }
+      }
+    }
+  } else if (colorType === 3) {
+    if (bitDepth === 8) {
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        const outRow = y * outStride;
+        for (let x = 0; x < width; x += 1) {
+          const index = inflated[rowOffset + x];
+          if (index >= paletteEntries) throw new Error(`palette index ${index} out of range at (${x},${y})`);
+          const out = outRow + x * 4;
+          const pi = index * 3;
+          rgba[out] = palette[pi];
+          rgba[out + 1] = palette[pi + 1];
+          rgba[out + 2] = palette[pi + 2];
+          rgba[out + 3] = trns && index < trns.length ? trns[index] : 255;
+        }
+      }
+    } else {
+      const mask = (1 << bitDepth) - 1;
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        const outRow = y * outStride;
+        for (let x = 0; x < width; x += 1) {
+          const bitOffset = x * bitDepth;
+          const byte = inflated[rowOffset + (bitOffset >> 3)];
+          const index = (byte >> (8 - bitDepth - (bitOffset & 7))) & mask;
+          if (index >= paletteEntries) throw new Error(`palette index ${index} out of range at (${x},${y})`);
+          const out = outRow + x * 4;
+          const pi = index * 3;
+          rgba[out] = palette[pi];
+          rgba[out + 1] = palette[pi + 1];
+          rgba[out + 2] = palette[pi + 2];
+          rgba[out + 3] = trns && index < trns.length ? trns[index] : 255;
+        }
+      }
+    }
+  } else if (colorType === 0) {
+    if (bitDepth === 8) {
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        const outRow = y * outStride;
+        for (let x = 0; x < width; x += 1) {
+          const value = inflated[rowOffset + x];
+          const out = outRow + x * 4;
+          rgba[out] = value;
+          rgba[out + 1] = value;
+          rgba[out + 2] = value;
+          rgba[out + 3] = trns && value === trnsGray ? 0 : 255;
+        }
+      }
+    } else if (bitDepth === 16) {
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        const outRow = y * outStride;
+        for (let x = 0; x < width; x += 1) {
+          const p = rowOffset + x * 2;
+          const value = inflated[p];
+          const sample = (value << 8) | inflated[p + 1];
+          const out = outRow + x * 4;
+          rgba[out] = value;
+          rgba[out + 1] = value;
+          rgba[out + 2] = value;
+          rgba[out + 3] = trns && sample === trnsGray ? 0 : 255;
+        }
+      }
+    } else {
+      const mask = (1 << bitDepth) - 1;
+      const scale = new Uint8Array(mask + 1);
+      for (let i = 0; i <= mask; i += 1) scale[i] = Math.round((i * 255) / mask);
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        const outRow = y * outStride;
+        for (let x = 0; x < width; x += 1) {
+          const bitOffset = x * bitDepth;
+          const byte = inflated[rowOffset + (bitOffset >> 3)];
+          const sample = (byte >> (8 - bitDepth - (bitOffset & 7))) & mask;
+          const value = scale[sample];
+          const out = outRow + x * 4;
+          rgba[out] = value;
+          rgba[out + 1] = value;
+          rgba[out + 2] = value;
+          rgba[out + 3] = trns && sample === trnsGray ? 0 : 255;
+        }
+      }
+    }
+  } else {
+    // colorType === 4: grayscale + alpha
+    if (bitDepth === 8) {
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        const outRow = y * outStride;
+        for (let x = 0; x < width; x += 1) {
+          const p = rowOffset + x * 2;
+          const gray = inflated[p];
+          const out = outRow + x * 4;
+          rgba[out] = gray;
+          rgba[out + 1] = gray;
+          rgba[out + 2] = gray;
+          rgba[out + 3] = inflated[p + 1];
+        }
+      }
+    } else {
+      for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * stride + 1;
+        const outRow = y * outStride;
+        for (let x = 0; x < width; x += 1) {
+          const p = rowOffset + x * 4;
+          const gray = inflated[p];
+          const out = outRow + x * 4;
+          rgba[out] = gray;
+          rgba[out + 1] = gray;
+          rgba[out + 2] = gray;
+          rgba[out + 3] = inflated[p + 2];
+        }
       }
     }
   }

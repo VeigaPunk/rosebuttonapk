@@ -344,14 +344,27 @@ function decodeBase64Strict(text) {
   return out;
 }
 
-function fnvPair(text, state) {
-  const value = String(text);
-  const framed = `${value.length}:${value}`;
-  for (let i = 0; i < framed.length; i += 1) {
-    const code = framed.charCodeAt(i);
-    state.h1 = Math.imul(state.h1 ^ code, 0x01000193) >>> 0;
-    state.h2 = (Math.imul(state.h2 ^ code, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
+function mixWord(state, word) {
+  state.h1 = Math.imul(state.h1 ^ word, 0x01000193) >>> 0;
+  state.h2 = (Math.imul(state.h2 ^ word, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
+}
+
+function hashText(text) {
+  let hash = 0x811c9dc5;
+  hash = Math.imul(hash ^ text.length, 0x01000193) >>> 0;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
   }
+  return hash;
+}
+
+function mixString(state, value) {
+  const text = typeof value === "string" ? value : String(value);
+  mixWord(state, (0x53540000 ^ hashText(text)) >>> 0);
+}
+
+function mixBool(state, value) {
+  mixWord(state, value ? 0x424f31 : 0x424f30);
 }
 
 function fingerprintHex(state) {
@@ -761,17 +774,19 @@ function createColorMemo(base) {
   return {
     parseColor(text) {
       if (typeof text !== "string") return base.parseColor(text);
-      if (parseCache.has(text)) return cloneParseResult(parseCache.get(text));
+      const cached = parseCache.get(text);
+      if (cached !== undefined) return cloneParseResult(cached.value);
       const result = base.parseColor(text);
-      setBounded(parseCache, text, cloneParseResult(result));
+      setBounded(parseCache, text, { value: cloneParseResult(result) });
       return result;
     },
     formatAll(color) {
       const key = colorValueKey(color);
       if (key === null) return base.formatAll(color);
-      if (formatCache.has(key)) return cloneRows(formatCache.get(key));
+      const cached = formatCache.get(key);
+      if (cached !== undefined) return cloneRows(cached.rows);
       const rows = base.formatAll(color);
-      setBounded(formatCache, key, cloneRows(rows));
+      setBounded(formatCache, key, { rows: cloneRows(rows) });
       return rows;
     },
     fromRgba8(...args) {
@@ -783,29 +798,29 @@ function createColorMemo(base) {
 // ---------------------------------------------------------------- timed fingerprints
 
 function foldColorParse(state, parsed, rows) {
-  if (parsed.ok === true) {
-    fnvPair("ok1", state);
-    fnvPair(parsed.notation, state);
-    fnvPair(parsed.color.space, state);
+  if (parsed && parsed.ok === true) {
+    mixWord(state, 0x4f4b31);
+    mixString(state, parsed.notation);
+    mixString(state, parsed.color.space);
     const coords = parsed.color.coordinates;
-    for (let i = 0; i < coords.length; i += 1) fnvPair(coordinateKey(coords[i]), state);
-    fnvPair(coordinateKey(parsed.color.alpha), state);
+    for (let i = 0; i < coords.length; i += 1) mixString(state, coordinateKey(coords[i]));
+    mixString(state, coordinateKey(parsed.color.alpha));
     if (Array.isArray(rows)) {
       for (let i = 0; i < rows.length; i += 1) {
         const row = rows[i];
-        fnvPair(row.id, state);
-        fnvPair(row.label, state);
-        fnvPair(row.family, state);
-        fnvPair(row.familyId, state);
-        fnvPair(row.text, state);
-        fnvPair(row.inGamut ? "1" : "0", state);
-        fnvPair(row.mapped ? "1" : "0", state);
+        mixString(state, row.id);
+        mixString(state, row.label);
+        mixString(state, row.family);
+        mixString(state, row.familyId);
+        mixString(state, row.text);
+        mixBool(state, row.inGamut);
+        mixBool(state, row.mapped);
       }
     }
   } else {
-    fnvPair("ok0", state);
-    fnvPair(parsed.error.kind, state);
-    fnvPair(parsed.error.message, state);
+    mixWord(state, 0x4f4b30);
+    mixString(state, parsed?.error?.kind ?? "missing");
+    mixString(state, parsed?.error?.message ?? "missing");
   }
 }
 
@@ -1566,6 +1581,8 @@ function evaluatePixelRound({ golden, candidate, makeCandidate, iterations, cloc
   const fixture = golden.fixture;
   const baseline = golden.baseline;
   const points = fixture.points;
+  // Mirror the host driver: fast samplers stay above timer noise with at least 64 ops per block.
+  const pixelIterations = Math.min(MAX_ITERATIONS, Math.max(iterations, 64));
   const freshCandidate = typeof makeCandidate === "function" ? makeCandidate : () => candidate;
   const guard = guardedPixelCheck(candidate, golden);
   const guardErrors = guard.errors.slice();
@@ -1575,15 +1592,15 @@ function evaluatePixelRound({ golden, candidate, makeCandidate, iterations, cloc
   let reason = "guard_failed";
   let expectedFp = null;
   try {
-    expectedFp = runPixelBlock(baseline, points, iterations);
+    expectedFp = runPixelBlock(baseline, points, pixelIterations);
   } catch (error) {
     throw new EngineFailure("E_BASELINE", `baseline pixel workload threw: ${error?.message ?? error}`);
   }
   if (guardErrors.length === 0) {
-    try { runPixelBlock(baseline, points, iterations); } catch (error) {
+    try { runPixelBlock(baseline, points, pixelIterations); } catch (error) {
       throw new EngineFailure("E_BASELINE", `baseline pixel warmup threw: ${error?.message ?? error}`);
     }
-    try { runPixelBlock(freshCandidate(), points, iterations); } catch (error) {
+    try { runPixelBlock(freshCandidate(), points, pixelIterations); } catch (error) {
       guardErrors.push(`candidate pixel warmup threw: ${error?.message ?? error}`);
     }
   }
@@ -1609,7 +1626,7 @@ function evaluatePixelRound({ golden, candidate, makeCandidate, iterations, cloc
         const t0 = clock.read();
         let fp;
         try {
-          fp = runPixelBlock(sampler, points, iterations);
+          fp = runPixelBlock(sampler, points, pixelIterations);
         } catch (error) {
           if (side === "baseline") {
             throw new EngineFailure("E_BASELINE", `baseline pixel timed block threw: ${error?.message ?? error}`);
@@ -1645,7 +1662,7 @@ function evaluatePixelRound({ golden, candidate, makeCandidate, iterations, cloc
   }
   if (baseline_ms === null) {
     baseline_ms = measureBlocksOnly(
-      () => runPixelBlock(baseline, points, iterations), expectedFp, "baseline", clock
+      () => runPixelBlock(baseline, points, pixelIterations), expectedFp, "baseline", clock
     );
     reason = guardErrors.length > 0 ? "guard_failed" : "no_improvement";
   }

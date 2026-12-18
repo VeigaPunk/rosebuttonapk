@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Headless-browser check of the synced rosebuttonxxt Android page (web/xxt-android.js).
+// Headless-browser check of the synced rosebuttonxxt Android page (web/xxt-android.js) and the
+// studio image inspector (web/studio/inspector.js + studio.js).
 //
-// Verifies straight-alpha pixel sampling for file input and ?handoff= generated images by
+// Verifies straight-alpha pixel sampling for file input and ?handoff=/generated images by
 // serving app/src/main/assets on loopback and driving Chromium over CDP (zero npm dependencies).
 // The canvas 2D path is known to premultiply alpha ([68,85,102,128] -> [68,86,102,128],
 // [0,0,255,0] -> [0,0,0,0]); exact golden values prove the straight-alpha decoder ran.
@@ -495,6 +496,129 @@ async function main() {
       [40, 40, 40, 255],
     );
 
+    // 5. Studio inspector straight-alpha parity (file input + generated-image route).
+    const studioMock = `(() => {
+      const images = [
+        { id: "rgba", url: "/opendesign/generated/rgba", width: 2, height: 2, mime: "image/png", model: "mock", bytes: 83, created_at: "2026-12-17T00:00:00Z" },
+        { id: "trns", url: "/opendesign/generated/trns", width: 2, height: 2, mime: "image/png", model: "mock", bytes: 111, created_at: "2026-12-17T00:00:00Z" },
+      ];
+      const reply = (value) => JSON.stringify(value);
+      window.RosebuttonNative = {
+        openDesignImageList: () => reply({ ok: true, images }),
+        openDesignImageMeta: (id) => reply({ ok: true, image: images.find((image) => image.id === id) || null, sidecar: null }),
+      };
+    })();`;
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: studioMock });
+    const readStudioPixel = () => cdp.evaluate(`(() => {
+      const pixel = document.getElementById('insp-pixel');
+      const source = document.getElementById('insp-source');
+      const section = document.getElementById('section-inspector');
+      return {
+        rgba: pixel ? pixel.dataset.sampledRgba : null,
+        device: pixel ? pixel.dataset.device : null,
+        notations: pixel ? pixel.dataset.notationCount : null,
+        hex: pixel ? pixel.dataset.hex : null,
+        source: source ? source.textContent : '',
+        state: section ? section.dataset.state : null,
+      };
+    })()`);
+    const waitForStudioReady = async () => {
+      const deadline = Date.now() + opts.timeoutMs;
+      let last = null;
+      while (Date.now() < deadline) {
+        last = await cdp.evaluate(`(() => {
+          const section = document.getElementById('section-inspector');
+          const source = document.getElementById('insp-source');
+          const pixel = document.getElementById('insp-pixel');
+          const buttons = document.querySelectorAll('#insp-generated [data-testid^="insp-generated-"]').length;
+          return {
+            ready: Boolean(section && section.dataset.ready === 'true'),
+            state: section ? section.dataset.state : null,
+            source: source ? source.textContent : '',
+            notations: pixel ? pixel.dataset.notationCount : null,
+            buttons,
+          };
+        })()`);
+        if (last.ready && last.state === 'ok' && last.source.includes('sample.png') && last.notations === '43' && last.buttons >= 2) return;
+        await sleep(50);
+      }
+      throw new Error(`studio inspector did not become ready: ${JSON.stringify(last)}`);
+    };
+    const setStudioCoords = (x, y) => cdp.evaluate(`(() => {
+      const set = (id, value) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.value = String(value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      set('insp-x', ${x});
+      set('insp-y', ${y});
+    })()`);
+    const expectStudioRgba = async (id, x, y, expected) => {
+      try {
+        await setStudioCoords(x, y);
+        const deadline = Date.now() + opts.timeoutMs;
+        let observed = null;
+        while (Date.now() < deadline) {
+          observed = await readStudioPixel();
+          if (observed.device === `${x},${y}` && observed.rgba) break;
+          await sleep(25);
+        }
+        const expectedText = expected.join(',');
+        const ok = Boolean(observed && observed.rgba === expectedText && observed.notations === '43');
+        record(id, ok, `rgba=${observed?.rgba} expected=${expectedText} notations=${observed?.notations} hex=${observed?.hex} source=${observed?.source}`, {
+          ...observed,
+          expected: expectedText,
+        });
+      } catch (error) {
+        record(id, false, error.message);
+      }
+    };
+    await cdp.send('Page.navigate', { url: `${base}/studio/index.html` });
+    await waitForStudioReady();
+    await expectStudioRgba('studioSamplePixel', 100, 100, [40, 40, 40, 255]);
+    const loadStudioFile = async (name) => {
+      const doc = await cdp.send('DOM.getDocument', { depth: -1 });
+      const node = await cdp.send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: '#insp-file' });
+      if (!node.nodeId) throw new Error('#insp-file input not found');
+      await cdp.send('DOM.setFileInputFiles', { nodeId: node.nodeId, files: [join(opts.root, 'fixtures', 'image', name)] });
+      const deadline = Date.now() + opts.timeoutMs;
+      while (Date.now() < deadline) {
+        const state = await readStudioPixel();
+        if (state.source.includes(name) && state.state === 'ok') return;
+        await sleep(50);
+      }
+      throw new Error(`studio file input ${name} did not load`);
+    };
+    await loadStudioFile('small-rgba.png');
+    await expectStudioRgba('studioFile:small-rgba.png:(1,0)', 1, 0, [68, 85, 102, 128]);
+    await expectStudioRgba('studioFile:small-rgba.png:(0,1)', 0, 1, [119, 136, 153, 0]);
+    await loadStudioFile('small-palette-trns.png');
+    await expectStudioRgba('studioFile:small-palette-trns.png:(0,1)', 0, 1, [0, 0, 255, 0]);
+    await expectStudioRgba('studioFile:small-palette-trns.png:(1,0)', 1, 0, [0, 255, 0, 128]);
+    for (const [id, x, y, expected] of [
+      ['rgba', 1, 0, [68, 85, 102, 128]],
+      ['trns', 0, 1, [0, 0, 255, 0]],
+    ]) {
+      const clicked = await cdp.evaluate(`(() => {
+        const button = document.querySelector('[data-testid="insp-generated-${id}"]');
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`);
+      if (!clicked) throw new Error(`studio generated button insp-generated-${id} missing`);
+      const deadline = Date.now() + opts.timeoutMs;
+      let loaded = false;
+      while (Date.now() < deadline) {
+        const state = await readStudioPixel();
+        if (state.state === 'ok' && state.source.includes(`Source: ${id} `)) { loaded = true; break; }
+        await sleep(50);
+      }
+      if (!loaded) throw new Error(`studio generated image ${id} did not load`);
+      await expectStudioRgba(`studioGenerated:${id}:(${x},${y})`, x, y, expected);
+    }
+
     const runtimeExceptions = cdp.events
       .filter((event) => event.method === 'Runtime.exceptionThrown')
       .map((event) => event.params?.exceptionDetails?.text || 'exception');
@@ -525,6 +649,9 @@ async function main() {
       'rosebuttonxxt/xxt-android.js': createHash('sha256')
         .update(readFileSync(join(assets, 'rosebuttonxxt', 'xxt-android.js')))
         .digest('hex'),
+      ...Object.fromEntries(['studio/inspector.js', 'studio/studio.js'].map((rel) => [rel, existsSync(join(assets, rel))
+        ? createHash('sha256').update(readFileSync(join(assets, rel))).digest('hex')
+        : null])),
     },
   };
   mkdirSync(dirname(opts.evidence), { recursive: true });

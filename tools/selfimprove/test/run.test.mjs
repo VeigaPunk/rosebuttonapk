@@ -77,6 +77,12 @@ test("CLI clean run keeps all four candidates, prints JSON and writes summary/hi
   assert.equal(summary.summary.rejected, 0);
   assert.equal(summary.summary.guardFailures, 0);
   assert.ok(summary.summary.speedup > 1);
+  assert.match(summary.candidate.sha256, /^[0-9a-f]{64}$/);
+  assert.match(summary.artifact.engine_sha256, /^[0-9a-f]{64}$/);
+  assert.match(summary.artifact.color_core_sha256, /^[0-9a-f]{64}$/);
+  assert.equal(summary.artifact.candidate_sha256, summary.candidate.sha256);
+  assert.equal(summary.artifact.node_version, process.version);
+  if (summary.isolation === "bwrap") assert.equal(typeof summary.artifact.bwrap_version, "string");
   assert.equal(cacheRound.guard_pass, true);
   assert.equal(cacheRound.kept, true);
   assert.ok(cacheRound.candidate_ms < cacheRound.baseline_ms);
@@ -201,6 +207,18 @@ test("CLI hanging candidate is killed at timeout with exit 2", () => {
   assert.equal(summary.error.code, "E_TIMEOUT");
   assert.deepEqual(fs.readdirSync(out).filter((name) => name.startsWith(".work-")), []);
   assert.ok(fs.existsSync(path.join(out, "summary.json")));
+});
+
+test("CLI added-property and unlisted builtin tampering rejected", () => {
+  for (const name of ["tamper-add-prop.mjs", "tamper-unlisted.mjs"]) {
+    const out = tempOut(name.replace(".mjs", ""));
+    const run = runCli(["--out", out, "--candidate", path.join(candidates, name), "--iterations", "4"]);
+    assert.equal(run.status, EXIT_GUARD, run.stderr);
+    const summary = JSON.parse(run.stdout);
+    assert.equal(summary.ok, false);
+    assert.equal(summary.error.code, "E_TAMPER");
+    assert.match(summary.error.message, /primitive/i);
+  }
 });
 
 test("CLI --require-isolation without bwrap exits 3", () => {

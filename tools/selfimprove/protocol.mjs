@@ -7,6 +7,58 @@ import { createHash } from "node:crypto";
 export const ROW_KEYS = ["family", "familyId", "id", "inGamut", "label", "mapped", "text"];
 export const EXPECTED_ROW_COUNT = 43;
 export const PIXEL_MAX_PIXELS = 33_554_432;
+export const EXPECTED_NOTATIONS = Object.freeze([
+  "ansi-truecolor",
+  "cmyk",
+  "color-a98-rgb",
+  "color-display-p3",
+  "color-prophoto-rgb",
+  "color-rec2020",
+  "color-srgb",
+  "color-srgb-linear",
+  "color-xyz-d50",
+  "color-xyz-d65",
+  "compose",
+  "glsl-vec3",
+  "glsl-vec4",
+  "hex-0x",
+  "hex3",
+  "hex4",
+  "hex6",
+  "hex8",
+  "hsl",
+  "hsv",
+  "hwb",
+  "lab",
+  "lch",
+  "named",
+  "nvim-guifg",
+  "nvim-set-hl",
+  "okhsl",
+  "okhsv",
+  "oklab",
+  "oklch",
+  "rgb",
+  "rgb-legacy",
+  "swiftui",
+  "tmux-colour",
+  "tmux-rgb",
+  "tuple-8bit",
+  "tuple-float",
+]);
+
+export function checkNotationCoverage(records) {
+  const seen = new Set();
+  for (const record of records) {
+    if (record && record.kind === "parse" && record.parsed && record.parsed.ok === true && typeof record.parsed.notation === "string") {
+      seen.add(record.parsed.notation);
+    }
+  }
+  const expected = new Set(EXPECTED_NOTATIONS);
+  const missing = EXPECTED_NOTATIONS.filter((notation) => !seen.has(notation));
+  const extra = [...seen].filter((notation) => !expected.has(notation));
+  return { ok: missing.length === 0 && extra.length === 0, count: seen.size, missing, extra };
+}
 
 export function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -273,22 +325,49 @@ export function digestColorRecords(records) {
   return sha256Hex(canonicalJSON(records));
 }
 
+function mixWord(state, word) {
+  state.h1 = Math.imul(state.h1 ^ word, 0x01000193) >>> 0;
+  state.h2 = (Math.imul(state.h2 ^ word, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
+}
+
+function hashText(text) {
+  let hash = 0x811c9dc5;
+  hash = Math.imul(hash ^ text.length, 0x01000193) >>> 0;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return hash;
+}
+
+function mixString(state, value) {
+  const text = typeof value === "string" ? value : String(value);
+  mixWord(state, (0x53540000 ^ hashText(text)) >>> 0);
+}
+
+function mixBool(state, value) {
+  mixWord(state, value ? 0x424f31 : 0x424f30);
+}
+
+function valueKeyPart(value) {
+  if (value === null) return "n";
+  if (typeof value === "number") {
+    if (Object.is(value, -0)) return "-0";
+    if (Number.isNaN(value)) return "NaN";
+    if (value === Infinity) return "Inf";
+    if (value === -Infinity) return "-Inf";
+    return String(value);
+  }
+  return `${typeof value}:${String(value)}`;
+}
+
 export function colorValueKey(color) {
   if (!isPlainObject(color) || !Array.isArray(color.coordinates)) return null;
   const coords = color.coordinates;
-  if (coords.length !== 3 && coords.length !== 4) return null;
-  const part = (value) => {
-    if (value === null) return "n";
-    if (typeof value === "number") {
-      if (Object.is(value, -0)) return "-0";
-      if (Number.isNaN(value)) return "NaN";
-      if (value === Infinity) return "Inf";
-      if (value === -Infinity) return "-Inf";
-      return String(value);
-    }
-    return `${typeof value}:${String(value)}`;
-  };
-  return `${color.space}|${coords.map(part).join("|")}|${part(color.alpha)}`;
+  const length = coords.length;
+  if (length !== 3 && length !== 4) return null;
+  let key = `${color.space}`;
+  for (let i = 0; i < length; i += 1) key += `|${valueKeyPart(coords[i])}`;
+  return `${key}|${valueKeyPart(color.alpha)}`;
 }
 
 function cloneParseResult(result) {
@@ -333,17 +412,19 @@ export function createColorMemo(base, limit = 256) {
   return {
     parseColor(text) {
       if (typeof text !== "string") return base.parseColor(text);
-      if (parseCache.has(text)) return cloneParseResult(parseCache.get(text));
+      const cached = parseCache.get(text);
+      if (cached !== undefined) return cloneParseResult(cached.value);
       const result = base.parseColor(text);
-      setBounded(parseCache, text, cloneParseResult(result));
+      setBounded(parseCache, text, { value: cloneParseResult(result) });
       return result;
     },
     formatAll(color) {
       const key = colorValueKey(color);
       if (key === null) return base.formatAll(color);
-      if (formatCache.has(key)) return cloneRows(formatCache.get(key));
+      const cached = formatCache.get(key);
+      if (cached !== undefined) return cloneRows(cached.rows);
       const rows = base.formatAll(color);
-      setBounded(formatCache, key, cloneRows(rows));
+      setBounded(formatCache, key, { rows: cloneRows(rows) });
       return rows;
     },
     fromRgba8(...args) {
@@ -353,16 +434,6 @@ export function createColorMemo(base, limit = 256) {
 }
 
 // ---------------------------------------------------------------- timed block fingerprints
-
-function fnvPair(text, state) {
-  const value = String(text);
-  const framed = `${value.length}:${value}`;
-  for (let i = 0; i < framed.length; i += 1) {
-    const code = framed.charCodeAt(i);
-    state.h1 = Math.imul(state.h1 ^ code, 0x01000193) >>> 0;
-    state.h2 = (Math.imul(state.h2 ^ code, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
-  }
-}
 
 function fingerprintHex(state) {
   return state.h1.toString(16).padStart(8, "0") + state.h2.toString(16).padStart(8, "0");
@@ -382,26 +453,28 @@ function coordToken(value) {
 
 function foldColorParse(state, parsed, rows) {
   if (parsed && parsed.ok === true) {
-    fnvPair("ok1", state);
-    fnvPair(parsed.notation, state);
-    fnvPair(parsed.color.space, state);
-    for (const value of parsed.color.coordinates) fnvPair(coordToken(value), state);
-    fnvPair(coordToken(parsed.color.alpha), state);
+    mixWord(state, 0x4f4b31);
+    mixString(state, parsed.notation);
+    mixString(state, parsed.color.space);
+    const coords = parsed.color.coordinates;
+    for (let i = 0; i < coords.length; i += 1) mixString(state, coordToken(coords[i]));
+    mixString(state, coordToken(parsed.color.alpha));
     if (Array.isArray(rows)) {
-      for (const row of rows) {
-        fnvPair(row.id, state);
-        fnvPair(row.label, state);
-        fnvPair(row.family, state);
-        fnvPair(row.familyId, state);
-        fnvPair(row.text, state);
-        fnvPair(row.inGamut ? "1" : "0", state);
-        fnvPair(row.mapped ? "1" : "0", state);
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        mixString(state, row.id);
+        mixString(state, row.label);
+        mixString(state, row.family);
+        mixString(state, row.familyId);
+        mixString(state, row.text);
+        mixBool(state, row.inGamut);
+        mixBool(state, row.mapped);
       }
     }
   } else {
-    fnvPair("ok0", state);
-    fnvPair(parsed?.error?.kind ?? "missing", state);
-    fnvPair(parsed?.error?.message ?? "missing", state);
+    mixWord(state, 0x4f4b30);
+    mixString(state, parsed?.error?.kind ?? "missing");
+    mixString(state, parsed?.error?.message ?? "missing");
   }
 }
 

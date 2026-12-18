@@ -56,7 +56,9 @@ Returns a fresh array of four frozen descriptors (mutating the result cannot poi
   `rounds: 2` (with a pixel fixture) evaluates `color-memo-v1` + `pixel-cache-v1`, `rounds: 3`
   adds `pixel-slice-v1`, `rounds: 4` adds `pixel-sextet-v1`, and `rounds: 1` evaluates the color
   strategy only. Each round evaluates the next eligible strategy.
-- `iterations` — integer `1..256`, default `16`; operations per timed block.
+- `iterations` — integer `1..256`, default `16`; operations per timed block. Pixel rounds use
+  at least 64 operations per timed block (mirroring the host driver) so fast samplers stay above
+  timer noise.
 - `now` — monotonic millisecond clock function; defaults to `performance.now()` (or `Date.now()`).
   Non-finite, negative, negative-zero, backwards or throwing clocks fail closed (`ok:false`,
   `E_CLOCK`).
@@ -103,9 +105,11 @@ with null metrics.
   fail the guard. Guard input fixtures are also checked for mutation.
 - Timed blocks compute a deterministic type-tagged fingerprint over every output field; integer
   coordinates and byte RGBA values are packed into fixed 32-bit words on an inline fast path,
-  other values are IEEE-754 bit-pattern or length-framed string tagged in a slow fallback; every
-  timed block must equal the expected fingerprint or the candidate is rejected/fails closed
-  (stateful fakes, boundary-shifted fields or split coordinates cannot collide).
+  other values are IEEE-754 bit-pattern or length-framed string tagged in a slow fallback. Color
+  folding hashes each length-framed string once (FNV-1a) and mixes one word per field into a dual
+  state with distinct boolean tags, avoiding per-field temporary strings; every timed block must
+  equal the expected fingerprint or the candidate is rejected/fails closed (stateful fakes,
+  boundary-shifted fields or split coordinates cannot collide).
 - Measurement: one warmup block per side, then three interleaved pairs `AB, BA, AB`; baseline and
   candidate metrics are the median of their 3 block durations. A candidate is kept iff all guards
   pass and `candidate_ms < baseline_ms * 0.95` (5% noise margin). Rejected candidates revert to
@@ -157,8 +161,8 @@ runs or clean it up.
    to the committed golden (tamper/baseline drift fails closed). Parent also decodes `sample.png`
    with `tools/selfimprove/png.mjs`, verifies its sha256/dimensions/points and builds the pixel
    fixture.
-3. Prepares a read-only sandbox copy (worker, protocol, copied color core tree including vendor,
-   candidate file capped at 64 KiB, symlinks rejected). Runs the worker under `bwrap --unshare-all
+3. Prepares a read-only sandbox copy (worker, protocol, primitives snapshot module, copied color
+   core tree including vendor, candidate file capped at 64 KiB, symlinks rejected). Runs the worker under `bwrap --unshare-all
    --die-with-parent --new-session --cap-drop ALL --clearenv` with `/usr`, `/lib`, `/lib64`,
    `/bin`, the fnm Node install root and the sandbox only; no repo path is mounted. If bwrap is
    missing or its capability probe fails, a separate child process with a minimal env is used
@@ -167,10 +171,19 @@ runs or clean it up.
    exactly nonce-prefixed JSON frames (blank lines included); stray output, malformed frames,
    oversized frames, extra frames, nonzero exit or trailing bytes fail closed. Block timing is
    parent `hrtime` from sending the `go` handshake (after `block-start`) to receiving
-   `block-done`; the worker waits for `go` before running, and never reports a metric. Worker
-   snapshots used builtins before candidate import and re-verifies them after every guard/block.
-5. Color strategy: isolated baseline guard + candidate guard (including mutation second-pass
-   digest) must both equal the parent golden; warmup and every AB/BA block output fingerprint must
+   `block-done`; the worker waits for `go` before running, and never reports a metric. Before
+   candidate import the worker snapshots full property descriptors (keys, order, values,
+   accessors, prototype, attributes) of `Object`/`Function`/`Array`/`Number`/`String`/`Boolean`/
+   `Symbol`/`BigInt`/`Math`/`JSON`/`Reflect`/`RegExp`/`Date`/`Map`/`Set`/`WeakMap`/`WeakSet`/
+   `Promise`/error types/typed arrays/`DataView`/`ArrayBuffer`/`Buffer`/`performance` and their
+   prototypes plus Node module bindings (`fs.readSync`/`writeSync`, `process.exit`) and the
+   listed globals. Replaced values, added or removed properties, descriptor/accessor changes and
+   prototype swaps fail closed after init, after every guard, before `block-start` and after
+   `block-done` (outside the parent-timed window so snapshot overhead never inflates a block).
+5. Parent asserts the committed corpus covers all 37 parseable notations (missing or unexpected
+   notations fail baseline guard with `E_BASELINE_GUARD`). Color strategy: isolated baseline
+   guard + candidate guard (including mutation second-pass digest) must both equal the parent
+   golden; warmup and every AB/BA block output fingerprint must
    equal the parent-computed expected fingerprint. Each timed candidate block runs a fresh
    `wrap(base)` instance (no cross-block cache prewarm). Pixel strategies run parent-side with the
    same per-block fresh sampler, AB/BA median and 5% margin against the baseline per-sample-decoding
@@ -186,7 +199,9 @@ runs or clean it up.
    64). `summary.json` follows the engine shape plus `isolation`, `pixel` (the `pixel-cache-v1`
    metrics), `pixelSlice` (the `pixel-slice-v1` metrics, or `null` when that round did not run),
    `pixelSextet` (the `pixel-sextet-v1` metrics, or `null` when that round did not run),
-   `fixtures`, `candidate` and `strategies`.
+   `fixtures`, `candidate` (`id`, `source`, `sha256`) and `artifact` (`engine_sha256`,
+   `candidate_sha256`, `color_core_sha256` over the color directory tree, `node_version`,
+   `bwrap_version` when bwrap isolation ran), plus `strategies`.
 
 Candidate module contract (`--candidate <file>`): a single regular file ≤64 KiB exporting either
 `export function wrap(base)` returning `{parseColor, formatAll, fromRgba8}`, or direct
@@ -194,7 +209,7 @@ Candidate module contract (`--candidate <file>`): a single regular file ≤64 Ki
 synchronous; Promise results are rejected. Built-ins under `tools/selfimprove/candidates/`:
 `good-memo.mjs` (default), `slow-pass.mjs`, `bad-guard.mjs`, `bad-cache.mjs`, `bad-timed.mjs`,
 `throwing.mjs`, `hang.mjs`, `spoof-stdout.mjs`, `spoof-blank.mjs`, `tamper-primitive.mjs`,
-`tamper-late.mjs` (test-only).
+`tamper-late.mjs`, `tamper-add-prop.mjs`, `tamper-unlisted.mjs` (test-only).
 
 Exit codes: `0` clean (candidate may be kept or rejected for no improvement), `1` guard failure /
 tamper / malformed protocol / corrupt history / baseline golden mismatch, `2` worker timeout, `3`
@@ -208,10 +223,11 @@ strategies kept, with `pixel-slice-v1` faster than `pixel-cache-v1` and `pixel-s
 against baseline), wrong
 guard golden rejection, guard-passing slow candidate reversion, mutation-unsafe cache rejection,
 stateful timed-output rejection, fingerprint boundary-shift sensitivity, fake-frame and blank-line
-stdout spoof rejection, import-time and call-time worker primitive tampering rejection, throwing
-candidate rejection, timeout kill, tampered color-core golden mismatch, missing required
-isolation, non-finite/negative-zero metric rejection, pixel fixture tamper/empty-probe rejection
-and corrupt history fail-closed. Exits 0 only when every check passes.
+stdout spoof rejection, import-time and call-time worker primitive tampering rejection
+(including added-property and unlisted-builtin mutations), throwing candidate rejection, timeout
+kill, 37-notation corpus coverage rejection for partial corpora, tampered color-core golden
+mismatch, missing required isolation, non-finite/negative-zero metric rejection, pixel fixture
+tamper/empty-probe rejection and corrupt history fail-closed. Exits 0 only when every check passes.
 
 ## Tests
 
