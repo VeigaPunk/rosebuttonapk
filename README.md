@@ -69,10 +69,13 @@ Native pieces:
     the same 4 kept rounds as the host driver.
 - **Android shell**: `MainActivity` (4 tabs, hardened WebView asset server with MIME table,
   generated image route, file chooser, predictive-back handling), `RosebuttonNative` JS
-  interface (28 JSON methods), `BridgeRuntime`, loopback HTTP server on `127.0.0.1:5190`,
-  optional `UsbManager` DualSense path for real USB-OTG devices, and `su -c 'input …'` execution
-  of resolved Android profile actions. Cleartext HTTP is restricted by
-  `network_security_config.xml` to loopback and `10.0.2.2`; backups/data extraction are disabled.
+  interface (30 JSON methods), `BridgeRuntime`, loopback HTTP server on `127.0.0.1:5190`,
+  optional `UsbManager` DualSense path for real USB-OTG devices, `ConsumerIrManager` IR bridge
+  (manifest declares `TRANSMIT_IR` and optional `android.hardware.consumerir`
+  `required="false"`; honest `available:false` degradation without IR hardware), and
+  `su -c 'input …'` execution of resolved Android profile actions. Cleartext HTTP is restricted
+  by `network_security_config.xml` to loopback and `10.0.2.2`; backups/data extraction are
+  disabled.
 - **Bundle assets** (synced, 47 files / 884,411 bytes): `assets/rosebutton/**`,
   `assets/rosebuttonxxt/**` (pruned Android-relevant source + page + sample PNG;
   unreferenced `src/lib/pixel.js` and type-only JSDoc `src/color/schema.js` excluded),
@@ -230,13 +233,13 @@ reports lacking IMU are excluded from windows; a live USB capture verified 250 r
 
 ## Android bridge API
 
-`window.RosebuttonNative` (all methods return JSON strings; 28 methods):
+`window.RosebuttonNative` (all methods return JSON strings; 30 methods):
 `status`, `state`, `components`, `command`, `feedFrame`, `calibration`, `correlation`,
 `setCorrelation`, `loadProfile`, `profile`, `press`, `measureDemo`, `syncHost`, `spatial`,
 `spatialWindow`, `settings`, `saveSettings`, `openDesignCatalog`, `openDesignDryRun`,
 `openDesignSubmit`, `openDesignTaskStatus`, `openDesignImageList`, `openDesignImageMeta`,
 `openDesignExportImage`, `openDesignOpenExternal`, `probeServices`, `selfImproveHistory`,
-`saveSelfImproveHistory`.
+`saveSelfImproveHistory`, `irStatus`, `irTransmit`.
 
 Loopback HTTP on `127.0.0.1:5190` (started with the app; `INTERNET` permission):
 
@@ -257,13 +260,16 @@ Loopback HTTP on `127.0.0.1:5190` (started with the app; `INTERNET` permission):
 | `POST /calibration` | feature `0x05` hex (41/40 B) |
 | `POST /press` | JSON `{control,event,duration_ms}` resolves the press and **executes** the resolved action (Android `input` / bridge command / profile switch) — not a dry run |
 | `POST /spatial`, `/settings`, `/services`, `/openDesign/catalog`, `/self-improve` | `405 E_METHOD` (GET-only routes) |
+| `GET /ir/status` | IR capability status `{ok,available,hasFeature,hasService,hasEmitter,carrierRanges:[{min,max}],reason}` (strict Origin); no IR hardware → `available:false` with explicit `reason`, never a throw |
+| `POST /ir/transmit` | JSON `{segments:number[],carrierHz:number}` only (`application/json`, unknown fields rejected); non-empty odd-length positive-µs pattern ≤ 2,000,000 µs; unavailable/unsupported/out-of-range → structured `{ok:false,code,message}`; success is `{ok:true,completion:"call-returned",evidence:{scope:"transmit-operation",remoteEffect:"unknown",deviceStateConfirmed:false,applianceResponseObserved:false}}` (strict Origin) |
 
-Round-4 read-only host-bridge protocol routes (separate from the legacy 15 above; strict
+Round-4 read-only host-bridge protocol routes (separate from the legacy 17 above; strict
 Origin allowlist — no Origin, `https://appassets.androidplatform.net`, or loopback
 `http://127.0.0.1`/`localhost` — echoed with `Vary: Origin`, `Access-Control-Allow-Headers:
 Authorization, Content-Type`, `Access-Control-Allow-Private-Network: true`; other Origins
 get 403 without ACAO; the legacy routes keep their wildcard CORS and unauthenticated
-loopback contract unchanged):
+loopback contract unchanged; the IR routes use the same strict Origin allowlist and require
+`application/json` for POST, returning 415 `E_CONTENT_TYPE` otherwise):
 
 | Method/path | Body / result |
 |---|---|
@@ -466,6 +472,11 @@ Evidence files: `/fast/scratch/rosebuttonapk/evidence/round2/` (`host-release.js
   signed with v3; emulator verification covers API 36 AOSP WebView 133. Real-phone touch
   keyboard/MediaStore share-intent flows and physical USB-OTG permissions are implemented but
   not device-tested here.
+- **Consumer IR**: the emulator and host have no `android.hardware.consumerir` hardware, so IR
+  verification covers validation, no-hardware `available:false` status and structured failures
+  only. `ConsumerIrManager.transmit` is synchronous and returns `void`, so a successful bridge
+  call reports `completion:"call-returned"` with `remoteEffect:"unknown"` — it never claims an
+  appliance responded; real IR emission and LG AC control remain hardware-unverified.
 - **Self-improvement scope**: the in-APK engine evaluates frozen, prepackaged strategy variants
   (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`) with hard guards;
   it does not synthesize or `eval` arbitrary code. The host driver supports isolated candidate
