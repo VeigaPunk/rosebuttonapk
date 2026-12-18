@@ -8,6 +8,13 @@
 //   - web/self-improve/** -> optional recursively self-improving engine module (skipped when absent)
 //   - profiles/android.toml -> bundled single-source-of-truth shortcut profile
 //
+// The three shared JetBrains Mono text weights are subset deterministically at sync time
+// (python3 + fontTools) to ASCII, Latin-1, General Punctuation, Arrows, Mathematical Operators,
+// Box Drawing, Geometric Shapes and the characters used by the synced bundle, keeping hinting
+// and the OFL name records. Non-rosebutton .js/.mjs assets are minified per file with rolldown
+// from rosebutton's node_modules (treeshake disabled, relative imports kept external); the
+// rosebutton Vite bundle is already minified.
+//
 // Usage:
 //   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,profiles}[,self-improve]
 //   node tools/sync-assets.mjs --write   explicit write mode (same as no flags)
@@ -21,8 +28,8 @@ import {
   cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync,
   rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ASSETS_ROOT = join(REPO_ROOT, "app", "src", "main", "assets");
@@ -37,6 +44,87 @@ const STAGE_DIR = join(RUN_DIR, "stage");
 const BASE_MANAGED_DIRS = ["rosebutton", "rosebuttonxxt", "bridge", "studio", "profiles"];
 const OPTIONAL_MANAGED_DIRS = ["self-improve"];
 const SHARED_FONT_WEIGHTS = ["Regular", "SemiBold", "Bold"];
+const FONT_SUBSET_RANGES = [
+  [0x20, 0x7e], // printable ASCII
+  [0xa0, 0xff], // Latin-1 Supplement
+  [0x2000, 0x206f], // General Punctuation
+  [0x2190, 0x21ff], // Arrows
+  [0x2200, 0x22ff], // Mathematical Operators
+  [0x2500, 0x257f], // Box Drawing
+  [0x25a0, 0x25ff], // Geometric Shapes
+];
+const FONT_SUBSET_SAMPLE = "rosebuttonxxt — All 43 color notations #ff5c8a → ← ↑ ↓ … ± ≤ ≥ × ° é ñ ü ● ○ △ □ ─│┌┐└┘";
+const TEXT_ASSET_EXTENSIONS = new Set([
+  ".html", ".htm", ".js", ".mjs", ".css", ".json", ".toml", ".txt", ".md", ".svg", ".webmanifest",
+]);
+const SCRIPT_ASSET_EXTENSIONS = new Set([".js", ".mjs"]);
+const MINIFIED_MANAGED_DIRS = ["rosebuttonxxt", "bridge", "studio", "self-improve"];
+// tools/selfimprove selftest tampers the literal `text: written` line in the bundled color
+// core index.js to prove golden rejection; keep that single module readable and minify the
+// rest of the module graph (semantics and golden digest are unchanged).
+const MINIFY_EXEMPT = new Set(["rosebuttonxxt/src/color/index.js"]);
+let rolldownLoader = null;
+const FONT_SUBSET_PYTHON = String.raw`
+import json
+import os
+import sys
+
+from fontTools import version as fonttools_version
+from fontTools.subset import Options, Subsetter
+from fontTools.ttLib import TTFont
+
+spec_path = sys.argv[1]
+with open(spec_path, "r", encoding="utf-8") as handle:
+    spec = json.load(handle)
+
+ranges = spec["ranges"]
+bundle = set(spec["bundle"])
+sample = [ord(ch) for ch in spec.get("sample", "")]
+report = {"version": fonttools_version, "fonts": []}
+
+for item in spec["fonts"]:
+    path = item["path"]
+    before = os.path.getsize(path)
+    font = TTFont(path, recalcTimestamp=False, recalcBBoxes=True)
+    original = set((font.getBestCmap() or {}).keys())
+    wanted = set(cp for cp in bundle if cp in original)
+    for low, high in ranges:
+        wanted.update(cp for cp in range(low, high + 1) if cp in original)
+    options = Options()
+    options.hinting = True
+    options.name_IDs = ["*"]
+    options.name_languages = ["*"]
+    options.notdef_outline = True
+    options.recommended_glyphs = True
+    options.layout_features = ["*"]
+    subsetter = Subsetter(options=options)
+    subsetter.populate(unicodes=sorted(wanted))
+    subsetter.subset(font)
+    font.flavor = "woff2"
+    temp_path = path + ".subset"
+    font.save(temp_path)
+    check = TTFont(temp_path, recalcTimestamp=False)
+    cmap = set((check.getBestCmap() or {}).keys())
+    missing = sorted(cp for cp in wanted if cp not in cmap)
+    if missing:
+        raise SystemExit("font subset missing requested codepoints: %s" % missing[:10])
+    sample_missing = sorted(cp for cp in sample if cp in original and cp not in cmap)
+    if sample_missing:
+        raise SystemExit("font subset missing sample codepoints: %s" % sample_missing)
+    names = {record.nameID for record in check["name"].names}
+    if 13 not in names or 14 not in names:
+        raise SystemExit("font subset lost OFL name records")
+    os.replace(temp_path, path)
+    report["fonts"].append({
+        "weight": item["weight"],
+        "bytes_before": before,
+        "bytes_after": os.path.getsize(path),
+        "glyphs": len(check.getGlyphOrder()),
+        "codepoints": len(cmap),
+    })
+
+print(json.dumps(report, sort_keys=True))
+`;
 const ROSE_PWA_PRUNED = [
   "favicon.svg",
   "manifest.webmanifest",
@@ -54,6 +142,7 @@ function usage() {
     "  --write     explicit write mode (same as no flags)",
     "  --check     fail (exit 1) if synced assets differ from sources/pages",
     "",
+    "Requires python3 with fontTools (deterministic text-font subsetting) and rosebutton's node_modules (vite, typescript, rolldown).",
     "Environment: RB_ROSEBUTTON_DIR, RB_ROSEBUTTONXXT_DIR, RBAPK_TMP",
   ].join("\n");
 }
@@ -258,23 +347,98 @@ function copyFreshRosebuttonDist(destDir) {
   const utcDate = date === "unknown" ? "unknown" : new Date(date).toISOString().slice(0, 10);
   const porcelain = gitField(ROSEBUTTON_DIR, ["status", "--porcelain"]);
   const treeState = porcelain === null ? "unknown" : porcelain === "" ? "clean" : "dirty (uncommitted changes present when synced)";
+  return { commit, short, subject, date, utcDate, treeState };
+}
+
+function collectBundleUnicodes(stageDir) {
+  const codepoints = new Set();
+  for (const rel of walk(stageDir)) {
+    if (basename(rel) === "PROVENANCE.md") continue;
+    if (!TEXT_ASSET_EXTENSIONS.has(extname(rel).toLowerCase())) continue;
+    let text;
+    try {
+      text = readFileSync(join(stageDir, rel), "utf8");
+    } catch {
+      continue;
+    }
+    for (const ch of text) {
+      const cp = ch.codePointAt(0);
+      if (cp >= 0x20 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) codepoints.add(cp);
+    }
+  }
+  return [...codepoints].sort((a, b) => a - b);
+}
+
+function subsetSharedFonts(rosebuttonStageDir, fontTargets, stageDir) {
+  const bundle = collectBundleUnicodes(stageDir);
+  const fonts = SHARED_FONT_WEIGHTS.map((weight) => ({
+    weight,
+    path: join(rosebuttonStageDir, "assets", fontTargets.get(weight)),
+  }));
+  for (const font of fonts) {
+    if (!existsSync(font.path)) fail(`shared font for subsetting not found: ${font.path}`);
+  }
+  const specPath = join(RUN_DIR, "font-subset-spec.json");
+  writeFileSync(specPath, JSON.stringify({
+    ranges: FONT_SUBSET_RANGES,
+    bundle,
+    sample: FONT_SUBSET_SAMPLE,
+    fonts,
+  }));
+  const result = spawnSync("python3", ["-c", FONT_SUBSET_PYTHON, specPath], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    env: process.env,
+  });
+  if (result.error) {
+    fail(`font subsetting requires python3 with fontTools (python3 failed to start: ${result.error.message})`);
+  }
+  if (result.status !== 0) {
+    const output = `${result.stdout || ""}${result.stderr || ""}`.trim();
+    fail(`font subsetting failed (exit ${result.status}; requires python3 with fontTools and brotli)${output ? `\n${output}` : ""}`);
+  }
+  let report;
+  try {
+    report = JSON.parse(result.stdout.trim());
+  } catch (error) {
+    fail(`font subsetting produced invalid JSON report: ${error.message}\n${result.stdout || ""}`);
+  }
+  if (!report || !Array.isArray(report.fonts) || report.fonts.length !== SHARED_FONT_WEIGHTS.length) {
+    fail("font subsetting report is missing weights");
+  }
+  const byWeight = new Map(report.fonts.map((entry) => [entry.weight, entry]));
+  for (const weight of SHARED_FONT_WEIGHTS) {
+    const entry = byWeight.get(weight);
+    if (!entry) fail(`font subsetting report missing ${weight}`);
+    const file = join(rosebuttonStageDir, "assets", fontTargets.get(weight));
+    if (statSync(file).size !== entry.bytes_after) fail(`font subset output size mismatch for ${weight}`);
+  }
+  return { version: report.version, bundleCodepoints: bundle.length, fonts: report.fonts };
+}
+
+function writeRosebuttonProvenance(destDir, info, subset) {
   const files = walk(destDir);
   const totalBytes = files.reduce((sum, rel) => sum + statSync(join(destDir, rel)).size, 0);
+  const subsetSummary = SHARED_FONT_WEIGHTS.map((weight) => {
+    const entry = subset.fonts.find((font) => font.weight === weight);
+    return `${weight} ${entry.bytes_before} -> ${entry.bytes_after} B (${entry.glyphs} glyphs, ${entry.codepoints} codepoints)`;
+  }).join(", ");
   const lines = [
     "# rosebutton build provenance",
     "",
     "This directory is a synced copy of a fresh production build of `rosebutton`; do not hand-edit.",
     "",
-    `- Source repository: \`rosebutton\` (sibling checkout; commit recorded below)`,
-    `- Source commit: \`${commit}\` (${short}${subject ? ` ${subject}` : ""})`,
-    `- Source commit date: ${date}`,
-    `- Source tree at sync: ${treeState}`,
-    `- Build date (UTC): ${utcDate} (derived deterministically from the source commit date; each sync builds fresh in local scratch)`,
+    "- Source repository: `rosebutton` (sibling checkout; commit recorded below)",
+    `- Source commit: \`${info.commit}\` (${info.short}${info.subject ? ` ${info.subject}` : ""})`,
+    `- Source commit date: ${info.date}`,
+    `- Source tree at sync: ${info.treeState}`,
+    `- Build date (UTC): ${info.utcDate} (derived deterministically from the source commit date; each sync builds fresh in local scratch)`,
     "- Build command: `tsc -p tsconfig.json --noEmit && vite build`",
-    `- Toolchain: Node ${process.version}, vite ${packageVersion(ROSEBUTTON_DIR, "vite")}, typescript ${packageVersion(ROSEBUTTON_DIR, "typescript")}`,
+    `- Toolchain: Node ${process.version}, vite ${packageVersion(ROSEBUTTON_DIR, "vite")}, typescript ${packageVersion(ROSEBUTTON_DIR, "typescript")}, python3 fontTools ${subset.version}`,
     "- Build method: fresh copy of the source tree built in temporary scratch under `$RBAPK_TMP/web-assets` without writing to the sibling checkout; the sibling `dist/` is not used because it predates the current source.",
     "- Excluded: `*.map` source maps (the JS keeps its sourceMappingURL comment; devtools simply misses the map).",
     "- Pruned for the Android WebView shell: PWA shell assets (`favicon.svg`, `icons/*.png`, `manifest.webmanifest`) and their `<link>` tags in `index.html`; launcher icons are native `res/mipmap` resources and WebView does not consume PWA manifests.",
+    `- Font subsetting: the three shared text weights are deterministically subset at sync time to printable ASCII, Latin-1, General Punctuation, Arrows, Mathematical Operators, Box Drawing and Geometric Shapes plus the ${subset.bundleCodepoints} characters used in the synced bundle (hinting and OFL name records retained; WOFF2). Per weight: ${subsetSummary}.`,
     "- Served by Android WebView at `https://appassets.androidplatform.net/rosebutton/index.html` (assets mapped 1:1 to `app/src/main/assets/<path>` via `shouldInterceptRequest`/`WebViewAssetLoader`; `file://` fails module/CSS/font CORS checks).",
     `- Bundle files: ${files.length}, ${totalBytes} bytes (excluding this PROVENANCE.md)`,
     "",
@@ -296,8 +460,10 @@ function copyXxtSnapshot(destDir, fontTargets) {
   // helpers, panel.css, favicon and sample.png). Extension-only files (manifest,
   // panel/background/content scripts, browser-api, lib/pixel.js which only background.js
   // imports, icons other than 32px) are deliberately excluded so the APK carries no dead
-  // extension assets. Text fonts and OFL.txt are byte-identical to rosebutton's hashed
-  // bundle copies, so they are shared from there instead of duplicated in the APK.
+  // extension assets. src/color/schema.js is JSDoc/type-only (referenced only from JSDoc
+  // comments in convert.js/parse.js; no runtime import) and minifies to 0 bytes. Text fonts
+  // and OFL.txt are byte-identical to rosebutton's hashed bundle copies, so they are shared
+  // from there instead of duplicated in the APK (and subset once at sync time).
   const requiredXxt = [
     "icons/icon32.png", "src/color", "src/font", "src/ui/render.js",
     "src/ui/dom.js", "src/assets", "src/panel.css", "tools/e2e/fixtures/quad.png",
@@ -309,7 +475,8 @@ function copyXxtSnapshot(destDir, fontTargets) {
 
   copyFile(join(XXT_DIR, "icons", "icon32.png"), join(destDir, "icons", "icon32.png"));
   for (const dir of ["color", "font"]) {
-    copyDirFiltered(join(XXT_DIR, "src", dir), join(destDir, "src", dir), () => true);
+    copyDirFiltered(join(XXT_DIR, "src", dir), join(destDir, "src", dir), (from, entry) =>
+      !(dir === "color" && entry.isFile() && basename(from) === "schema.js"));
   }
   const sharedFontFiles = new Set([
     ...SHARED_FONT_WEIGHTS.map((weight) => `JetBrainsMonoNLNerdFontMono-${weight}.woff2`),
@@ -355,8 +522,8 @@ function copyXxtSnapshot(destDir, fontTargets) {
     "",
     `- Source commit: \`${commit}\` (${short})`,
     `- Source commit date: ${date}`,
-    "- Source snapshot whitelist: `icons/icon32.png`, `src/color/`, `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).",
-    `- Shared fonts (not duplicated here): ${sharedSummary}; \`OFL.txt\` -> \`rosebutton/licenses/JetBrainsMono-OFL.txt\`. Each was sha256-verified identical to its rosebuttonxxt source at sync time and \`src/panel.css\` URLs were rewritten to those hashed paths.`,
+    "- Source snapshot whitelist: `icons/icon32.png`, `src/color/` (type-only JSDoc `schema.js` excluded), `src/font/`, `src/ui/render.js`, `src/ui/dom.js`, `src/assets/`, `src/panel.css` (extension-only files, tests and tools excluded).",
+    `- Shared fonts (not duplicated here): ${sharedSummary}; \`OFL.txt\` -> \`rosebutton/licenses/JetBrainsMono-OFL.txt\`. Each was sha256-verified identical to its rosebuttonxxt source at sync time, deterministically subset once (hashes in \`rosebutton/PROVENANCE.md\`), and \`src/panel.css\` URLs were rewritten to those hashed paths.`,
     "- Android page: `web/xxt-android.html` -> `index.html`, `web/xxt-android.js` -> `xxt-android.js`, `web/xxt-png.mjs` -> `xxt-png.mjs` (repository-owned; uses the real ES modules under `./src/` with no `chrome.*` APIs).",
     `- Sample image: \`tools/e2e/fixtures/quad.png\` -> \`sample.png\` (${sample.length} bytes, sha256 \`${sha256(sample)}\`).`,
   ];
@@ -419,16 +586,72 @@ function copyProfileAsset(destDir) {
   copyFile(join(REPO_ROOT, "profiles", "android.toml"), join(destDir, "android.toml"));
 }
 
-function buildStage() {
+function loadRolldown() {
+  if (!rolldownLoader) {
+    const packageJson = join(ROSEBUTTON_DIR, "node_modules", "rolldown", "package.json");
+    const entryPath = join(ROSEBUTTON_DIR, "node_modules", "rolldown", "dist", "index.mjs");
+    if (!existsSync(packageJson) || !existsSync(entryPath)) {
+      fail(`rolldown not found under ${join(ROSEBUTTON_DIR, "node_modules")} (needed to minify synced JS assets; install rosebutton's node_modules)`);
+    }
+    const version = JSON.parse(readFileSync(packageJson, "utf8")).version;
+    rolldownLoader = import(pathToFileURL(entryPath).href).then((mod) => ({ rolldown: mod.rolldown, version }));
+  }
+  return rolldownLoader;
+}
+
+async function minifyStageScripts(stageDir, dirs) {
+  const { rolldown, version } = await loadRolldown();
+  let beforeBytes = 0;
+  let afterBytes = 0;
+  let minifiedFiles = 0;
+  for (const dir of dirs) {
+    const rootDir = join(stageDir, dir);
+    if (!existsSync(rootDir)) continue;
+    for (const rel of walk(rootDir)) {
+      if (!SCRIPT_ASSET_EXTENSIONS.has(extname(rel).toLowerCase())) continue;
+      if (MINIFY_EXEMPT.has(`${dir}/${rel}`)) continue;
+      const file = join(rootDir, rel);
+      const original = readFileSync(file, "utf8");
+      const bundle = await rolldown({
+        input: file,
+        preserveEntrySignatures: "strict",
+        treeshake: false,
+        external: (id) => id.startsWith(".") || id.startsWith("/") || id.startsWith("node:"),
+      });
+      let generated;
+      try {
+        generated = await bundle.generate({ format: "esm", minify: true, sourcemap: false });
+      } finally {
+        await bundle.close();
+      }
+      const code = generated.output[0]?.code ?? "";
+      if (code.length === 0) fail(`JS minification produced empty output for ${dir}/${rel}`);
+      beforeBytes += original.length;
+      afterBytes += code.length;
+      if (code.length < original.length) {
+        writeFileSync(file, code);
+        minifiedFiles += 1;
+      }
+    }
+  }
+  return { version, beforeBytes, afterBytes, minifiedFiles };
+}
+
+async function buildStage() {
   rmSync(STAGE_DIR, { recursive: true, force: true });
   mkdirSync(STAGE_DIR, { recursive: true });
-  copyFreshRosebuttonDist(join(STAGE_DIR, "rosebutton"));
-  const fontTargets = resolveSharedFonts(join(STAGE_DIR, "rosebutton"));
+  const rosebuttonDir = join(STAGE_DIR, "rosebutton");
+  const buildInfo = copyFreshRosebuttonDist(rosebuttonDir);
+  const fontTargets = resolveSharedFonts(rosebuttonDir);
   copyXxtSnapshot(join(STAGE_DIR, "rosebuttonxxt"), fontTargets);
   copyBridgePage(join(STAGE_DIR, "bridge"), fontTargets);
   copyStudioPage(join(STAGE_DIR, "studio"), fontTargets);
   copyOptionalSelfImprove(join(STAGE_DIR, "self-improve"));
   copyProfileAsset(join(STAGE_DIR, "profiles"));
+  const subset = subsetSharedFonts(rosebuttonDir, fontTargets, STAGE_DIR);
+  const minify = await minifyStageScripts(STAGE_DIR, MINIFIED_MANAGED_DIRS);
+  writeRosebuttonProvenance(rosebuttonDir, buildInfo, subset);
+  return { minify };
 }
 
 function activeManagedDirs() {
@@ -459,7 +682,7 @@ function compareTrees(expectedDir, actualDir) {
   return diffs;
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
   let check = false;
   let write = false;
@@ -475,7 +698,7 @@ function main() {
 
   try {
     mkdirSync(RUN_DIR, { recursive: true });
-    buildStage();
+    const stageStats = await buildStage();
 
     const dirs = activeManagedDirs();
     if (check) {
@@ -529,6 +752,10 @@ function main() {
       console.log(`skipped optional app/src/main/assets/${dir}: web/${dir} source absent`);
     }
     console.log(`sync-assets: written ${totalFiles} files, ${totalBytes} bytes`);
+    if (stageStats && stageStats.minify) {
+      const min = stageStats.minify;
+      console.log(`sync-assets: minified ${min.minifiedFiles} JS files, ${min.beforeBytes} -> ${min.afterBytes} bytes (rolldown ${min.version})`);
+    }
   } catch (error) {
     console.error(`sync-assets: ${error && error.message ? error.message : String(error)}`);
     process.exitCode = 1;
@@ -538,7 +765,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(`sync-assets: ${error && error.message ? error.message : String(error)}`);
   process.exitCode = (error && error.exitCode) || 1;

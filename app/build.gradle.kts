@@ -59,8 +59,8 @@ android {
         applicationId = "dev.rosebutton.apk"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.2.2"
     }
 
     signingConfigs {
@@ -116,6 +116,19 @@ android {
         abortOnError = true
         warningsAsErrors = false
         checkDependencies = false
+    }
+
+    packaging {
+        // Store classes.dex compressed (ART extracts it at install): deterministic shrink of the
+        // largest APK entry while keeping the universal single-APK shape (no native libs).
+        dex {
+            useLegacyPackaging = true
+        }
+        // kotlin-stdlib ships .kotlin_builtins metadata only read by kotlin-reflect; the app
+        // retains zero kotlin/* classes and never loads reflect (verified via dexdump/mapping).
+        resources {
+            excludes += "/kotlin/**"
+        }
     }
 }
 

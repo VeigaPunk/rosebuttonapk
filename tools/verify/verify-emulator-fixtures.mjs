@@ -234,7 +234,7 @@ function serve(args) {
         send(res, 200, {
           task_id: taskMatch[1],
           status: 'succeeded',
-          assets: [{ url: `http://localhost:${openaiPort}/asset/sample.png`, mime_type: 'image/png' }],
+          assets: [{ url: `http://127.0.0.1:${openaiPort}/asset/sample.png`, mime_type: 'image/png' }],
         });
         return;
       }

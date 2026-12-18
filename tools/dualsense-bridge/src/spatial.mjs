@@ -145,6 +145,24 @@ export function isUsableInput(input) {
 	return true;
 }
 
+/**
+ * Keep the trailing samples whose device sensor timestamp is within windowMs (3 MHz ticks,
+ * 32-bit wrap tolerant), matching Kotlin BridgeRuntime.filterSamplesByWindow / APK /spatial.
+ */
+export function filterSamplesByWindow(samples, windowMs = DEFAULT_WINDOW_MS) {
+	if (!Array.isArray(samples) || samples.length <= 1) return Array.isArray(samples) ? samples.slice() : [];
+	const clamped = clampWindow(windowMs);
+	const newest = samples[samples.length - 1].sensorTicks;
+	const maxTicks = clamped * 3000;
+	const out = [];
+	for (let i = samples.length - 1; i >= 0; i--) {
+		const elapsed = (newest - samples[i].sensorTicks) >>> 0;
+		if (elapsed > maxTicks) break;
+		out.push(samples[i]);
+	}
+	return out.reverse();
+}
+
 /** Trapezoidal integral of calibrated gyro yaw rate (axis 1, deg/s) over sample timestamps. */
 export function yawDeltaDeg(samples) {
 	if (!Array.isArray(samples) || samples.length < 2) return 0;

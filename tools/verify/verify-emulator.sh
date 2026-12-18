@@ -46,6 +46,7 @@ APK_PATH="${APK_PATH:-}"
 FORCE_DEBUG_APK=0
 NO_LIVE=0
 REQUIRE_RELEASE="${REQUIRE_RELEASE:-0}"
+RUN_DATA_IMAGE="${ANDYPIP_DATA_IMAGE:-}"
 ROUND2_MODE="unknown"
 
 PASS_COUNT=0
@@ -87,7 +88,9 @@ Options:
 
 Environment overrides: ANDYPIP_STATE, ANDYPIP_INSTANCE, ANDYPIP_PORT,
 ANDYPIP_ADB_PORT, APK_PATH, EVIDENCE_DIR, VERIFY_BRIDGE_PORT, VERIFY_RELAY_PORT,
-REQUIRE_RELEASE=1 (require non-debuggable 0.2.1 release APK),
+ANDYPIP_DATA_IMAGE=<path> (pass `-data <path>` to `andypip-rom run` for a pre-created
+sparse userdata image on disk-constrained hosts),
+REQUIRE_RELEASE=1 (require non-debuggable 0.2.2 release APK),
 RBAPK_LIVE_DUAL=1 (enable read-only live DualSense relay check via
 tools/verify/verify-live-dualsense.mjs).
 
@@ -843,8 +846,8 @@ try {
     check(typeof versionName === 'string' && versionName.length > 0, 'versionName missing', f);
     check(typeof versionCode === 'string' && /^\d+$/.test(versionCode), 'versionCode missing', f);
     if (expectRelease) {
-      check(versionName === '0.2.1', `versionName=${versionName} (expected 0.2.1)`, f);
-      check(versionCode === '3', `versionCode=${versionCode} (expected 3)`, f);
+      check(versionName === '0.2.2', `versionName=${versionName} (expected 0.2.2)`, f);
+      check(versionCode === '4', `versionCode=${versionCode} (expected 4)`, f);
       check(!debuggable, 'release APK is debuggable (flag DEBUGGABLE present)', f);
       if (minSdk !== null) check(minSdk === '29', `minSdk=${minSdk} (expected 29)`, f);
       if (targetSdk !== null) check(targetSdk === '36', `targetSdk=${targetSdk} (expected 36)`, f);
@@ -1109,22 +1112,31 @@ try {
     }
     finish(f, cmd === 'uihas' ? `ok present=${needles.length}` : `ok absent=${needles.length}`);
   } else if (cmd === 'xxtColor') {
+    // Only the "Most used" quick rows (hex6, rgb, hsl, oklch) are visible in the collapsed
+    // notation families (render.js keeps every family <details> closed by default), so the
+    // validator asserts the exposed quick-row strings plus the rendered section marker; the
+    // legacy rgb(255, 92, 138) row lives inside the closed css-srgb family and is not in the
+    // WebView accessibility tree unless that family is expanded.
     const raw = readFileSync(args[0], 'utf8');
     const text = decodeXml(raw);
     const expectHex = args[1] ?? '';
     const expectModern = args[2] ?? '';
-    const expectLegacy = args[3] ?? '';
-    const expectHsl = args[4] ?? '';
-    const absentHex = args[5] ?? '';
+    const expectHsl = args[3] ?? '';
+    const absentHex = args[4] ?? '';
+    const lower = text.toLowerCase();
     const f = [];
-    for (const needle of [expectHex, expectModern, expectLegacy, expectHsl, 'All 43 color notations']) {
+    for (const needle of [expectHex, expectModern, expectHsl, 'oklch(']) {
       check(text.includes(needle), `missing ${needle}`, f);
+    }
+    // Accessibility text applies CSS text-transform; markers are matched case-insensitively.
+    for (const needle of ['all 43 color notations', 'most used']) {
+      check(lower.includes(needle), `missing ${needle}`, f);
     }
     check(!text.includes(absentHex), `old value ${absentHex} still present`, f);
     const nodes = parseUiNodes(raw);
     const input = nodes.find((n) => n.id === 'color-input');
     check(input && input.text.trim() === expectHex, `color-input=${JSON.stringify(input?.text)} (expected ${expectHex})`, f);
-    finish(f, `ok color ${expectHex} ${expectModern} ${expectLegacy} ${expectHsl}`);
+    finish(f, `ok color ${expectHex} ${expectModern} ${expectHsl} quick rows`);
   } else if (cmd === 'xxtPixel') {
     const raw = readFileSync(args[0], 'utf8');
     const text = decodeXml(raw);
@@ -1178,6 +1190,25 @@ try {
     check(lower.includes('android_command'), 'missing android_command label', f);
     check(!lower.includes('unknown control'), 'press reported unknown control', f);
     finish(f, 'ok press release resolved android:key:enter input keyevent 66');
+  } else if (cmd === 'pressOut') {
+    // Inspect only the press-output subtree: confirms the arm (event=press) or release
+    // (event=release) click rendered a real native press() response.
+    const raw = readFileSync(args[0], 'utf8');
+    const expectedEvent = args[1] ?? '';
+    const text = decodeXml(raw);
+    const idx = text.indexOf('resource-id="press-output"');
+    if (idx < 0) fail('press-output node not found');
+    const tail = text.slice(idx);
+    const stop = tail.slice(1).search(/resource-id="section-|resource-id="command-|resource-id="sync-/);
+    const block = stop >= 0 ? tail.slice(0, stop + 1) : tail.slice(0, Math.min(tail.length, 8000));
+    const f = [];
+    check(block.includes(`text="${expectedEvent}"`), `press-output event ${expectedEvent} not rendered`, f);
+    check(block.toLowerCase().includes('raw press() json'), 'press-output response details missing', f);
+    if (expectedEvent === 'release') {
+      check(block.includes('text="android:key:enter"'), 'press-output action.raw android:key:enter missing', f);
+      check(block.includes('text="input keyevent 66"'), 'press-output android_command input keyevent 66 missing', f);
+    }
+    finish(f, `ok press-output event=${expectedEvent}`);
   } else if (cmd === 'motors') {
     const j = readJson(args[0]);
     const left = Number(args[1]);
@@ -1640,6 +1671,7 @@ ui_scroll_soft() { # selector outfile direction max
 
 ui_tap_selector() { # selector outfile direction max
   local sel="$1" out="$2" dir="${3:-down}" max="${4:-18}" rect cx cy
+  ui_dismiss_ime
   rect="$(ui_scroll_to "$sel" "$out" "$dir" "$max")" || return 1
   cx="$(printf '%s' "$rect" | awk '{print $1}')"
   cy="$(printf '%s' "$rect" | awk '{print $2}')"
@@ -1681,6 +1713,53 @@ ui_poll_has() { # needle outfile tries pause
   for ((t = 1; t <= tries; t++)); do
     if ui_dump_to "$out" && validator uihas "$out" "$needle" >/dev/null 2>&1; then return 0; fi
     sleep "$pause"
+  done
+  return 1
+}
+
+ui_dismiss_ime() {
+  # mInputShown is the actual IME visibility; mIsInputViewShown can stay stale true after
+  # the IME hides, and a BACK sent when the IME is already hidden would reach MainActivity's
+  # OnBackInvokedCallback and navigate WebView history to the previous tab page.
+  if rom_timeout 20 shell 'dumpsys input_method' 2>/dev/null | tr -d '\r' | grep -qE '^[[:space:]]*mInputShown=true'; then
+    rom_timeout 20 shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+    sleep 0.8
+  fi
+}
+
+ui_set_text_retry() { # selector value outfile direction max verify tries
+  local sel="$1" value="$2" out="$3" dir="${4:-down}" max="${5:-18}" verify="${6:-1}" tries="${7:-3}" attempt
+  for ((attempt = 1; attempt <= tries; attempt++)); do
+    ui_dismiss_ime
+    if ui_set_text "$sel" "$value" "$out" "$dir" "$max" "$verify"; then
+      ui_dismiss_ime
+      return 0
+    fi
+    sleep 0.8
+  done
+  return 1
+}
+
+ui_wait_studio_ready() { # outfile tries
+  local out="$1" tries="${2:-30}" t
+  for ((t = 1; t <= tries; t++)); do
+    if ui_dump_to "$out" && validator uihas "$out" "catalog: bundled" "engine: rosebutton.selfimprove.v1" "gpt-image-2.6-flare" >/dev/null 2>&1; then
+      sleep 0.5
+      return 0
+    fi
+    sleep 0.6
+  done
+  return 1
+}
+
+ui_wait_bridge_ready() { # outfile tries
+  local out="$1" tries="${2:-20}" t
+  for ((t = 1; t <= tries; t++)); do
+    if ui_dump_to "$out" && validator uihas "$out" "native bridge connected" "bridgeport" >/dev/null 2>&1; then
+      sleep 0.4
+      return 0
+    fi
+    sleep 0.5
   done
   return 1
 }
@@ -1970,10 +2049,22 @@ if printf '%s\n' "$STATUS_PRE" | grep -qE '^state[[:space:]]+(running|booting)';
 fi
 record PASS preflightInstance "instance $INSTANCE stopped in isolated state $STATE_DIR"
 
+if [ -n "$RUN_DATA_IMAGE" ]; then
+  if [ ! -f "$RUN_DATA_IMAGE" ] || [ ! -s "$RUN_DATA_IMAGE" ]; then
+    fatal preflightDataImage "ANDYPIP_DATA_IMAGE missing or empty: $RUN_DATA_IMAGE"
+  fi
+  record PASS preflightDataImage "userdata image: $RUN_DATA_IMAGE ($(stat -c %s "$RUN_DATA_IMAGE" 2>/dev/null || echo 0) bytes)"
+  META_KV+=("run_data_image=$RUN_DATA_IMAGE")
+fi
+
 # ---------------------------------------------------------------- boot + install + launch
 STARTED=1
 T0=$SECONDS
-RUN_OUT="$(rom_timeout 420 run 2>&1)"
+if [ -n "$RUN_DATA_IMAGE" ]; then
+  RUN_OUT="$(rom_timeout 420 run -data "$RUN_DATA_IMAGE" 2>&1)"
+else
+  RUN_OUT="$(rom_timeout 420 run 2>&1)"
+fi
 RUN_RC=$?
 printf '%s\n' "$RUN_OUT" > "$WORK_DIR/run.log"
 printf '%s\n' "$RUN_OUT"
@@ -2072,7 +2163,7 @@ else
   printf '%s\n' "$DUMPSYS_OUT" | tail -n 20
 fi
 
-# Installed package metadata (version/debuggable) from dumpsys; require release 0.2.1
+# Installed package metadata (version/debuggable) from dumpsys; require release 0.2.2
 # when the APK is a release build or REQUIRE_RELEASE=1.
 DUMPSYS_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
 printf '%s' "$DUMPSYS_PKG" > "$WORK_DIR/dumpsys-package.txt"
@@ -2535,7 +2626,9 @@ else
         UNAUTH_URL="http://10.0.2.2:${UNAUTH_PORT}"
         TOKEN_URL="http://10.0.2.2:${TOKEN_PORT}"
         MISMATCH_URL="http://10.0.2.2:${MISMATCH_PORT}"
-        OPENAI_URL="http://localhost:${OPENAI_PORT}"
+        # adb reverse listens on the guest IPv4 loopback; 127.0.0.1 avoids ambiguous
+        # localhost -> ::1 resolution on Android (intermittent 0-request probes).
+        OPENAI_URL="http://127.0.0.1:${OPENAI_PORT}"
         FIXTURE_PORTS="$UNAUTH_PORT $TOKEN_PORT $MISMATCH_PORT $OPENAI_PORT"
         REVERSE_PORT="$OPENAI_PORT"
         if rom_timeout 20 adb reverse "tcp:${REVERSE_PORT}" "tcp:${REVERSE_PORT}" >/dev/null 2>&1; then
@@ -2585,14 +2678,16 @@ else
   if tap_tab studio "OpenDesign Generate"; then
     if [ "$FIXTURE_OK" -ne 1 ]; then
       record FAIL studioSettingsSave "fixture endpoints unavailable"
+    elif ! ui_wait_studio_ready "$DUMP" 30; then
+      record FAIL studioSettingsSave "studio init did not settle (catalog/model/engine not ready)"
     else
       SET_OK=1
       SET_STEP="od-base"
-      ui_set_text id:set-od-base "$OPENAI_URL" "$DUMP" down 42 || SET_OK=0
-      [ "$SET_OK" -eq 1 ] && { SET_STEP="od-key"; ui_set_text id:set-od-key "$HOST_FIXTURE_APIKEY" "$DUMP" down 10 0 || SET_OK=0; }
-      [ "$SET_OK" -eq 1 ] && { SET_STEP="relay-url"; ui_set_text id:set-relay-url "$TOKEN_URL" "$DUMP" down 10 || SET_OK=0; }
-      [ "$SET_OK" -eq 1 ] && { SET_STEP="relay-token"; ui_set_text id:set-relay-token "$HOST_FIXTURE_TOKEN" "$DUMP" down 10 0 || SET_OK=0; }
-      [ "$SET_OK" -eq 1 ] && { SET_STEP="save"; ui_tap_selector id:set-save "$DUMP" down 6 >/dev/null || SET_OK=0; }
+      ui_set_text_retry id:set-od-base "$OPENAI_URL" "$DUMP" down 42 1 3 || SET_OK=0
+      [ "$SET_OK" -eq 1 ] && { SET_STEP="od-key"; ui_set_text_retry id:set-od-key "$HOST_FIXTURE_APIKEY" "$DUMP" down 10 0 3 || SET_OK=0; }
+      [ "$SET_OK" -eq 1 ] && { SET_STEP="relay-url"; ui_set_text_retry id:set-relay-url "$TOKEN_URL" "$DUMP" down 10 1 3 || SET_OK=0; }
+      [ "$SET_OK" -eq 1 ] && { SET_STEP="relay-token"; ui_set_text_retry id:set-relay-token "$HOST_FIXTURE_TOKEN" "$DUMP" down 10 0 3 || SET_OK=0; }
+      [ "$SET_OK" -eq 1 ] && { SET_STEP="save"; ui_dismiss_ime; ui_tap_selector id:set-save "$DUMP" down 10 >/dev/null || SET_OK=0; }
       if [ "$SET_OK" -eq 1 ] && ui_poll_has "settings saved (write-only secrets cleared from the form)" "$DUMP" 12 1; then
         ui_scroll_soft "text:settings saved (write-only secrets cleared from the form)" "$DUMP" down 2 >/dev/null 2>&1 || true
         http_get_retry /settings "$WORK_DIR/settings-after-ui.json"
@@ -2613,16 +2708,19 @@ else
 
   PROBE_OK=0
   if [ "$STUDIO_SETTINGS_OK" -eq 1 ]; then
-    if ui_tap_selector id:probe-services "$DUMP" down 10 >/dev/null && ui_poll_has "probe completed" "$DUMP" 16 1; then
+    if ui_tap_selector id:probe-services "$DUMP" down 14 >/dev/null && ui_poll_has "probe completed" "$DUMP" 34 1; then
       ui_scroll_soft "text:probe completed" "$DUMP" down 3 >/dev/null 2>&1 || true
-      if PROBE_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=token;path=/health;auth=match;status=200" "role=openai;pathContains=/models;auth=match;status=200" 2>&1)"; then
+      PROBE_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=token;path=/health;auth=match;status=200" "role=openai;pathContains=/models;auth=match;status=200" 2>&1)" || true
+      if printf '%s' "$PROBE_REQ_OUT" | grep -q '^ok '; then
         record PASS studioProbeServices "$PROBE_REQ_OUT"
         PROBE_OK=1
       else
-        record FAIL studioProbeServices "request log mismatch: $PROBE_REQ_OUT"
+        FIXTURE_TAIL="$(tr '\n' ' ' < "$FIXTURE_LOG_FILE" 2>/dev/null | cut -c1-400 || true)"
+        record FAIL studioProbeServices "request log mismatch: ${PROBE_REQ_OUT:-validator failed}; fixture_log=${FIXTURE_TAIL:-empty}"
       fi
     else
-      record FAIL studioProbeServices "probe services button/completion not observed"
+      FIXTURE_TAIL="$(tr '\n' ' ' < "$FIXTURE_LOG_FILE" 2>/dev/null | cut -c1-400 || true)"
+      record FAIL studioProbeServices "probe services button/completion not observed (waited 34s; fixture_log=${FIXTURE_TAIL:-empty})"
     fi
   else
     record SKIP studioProbeServices "settings save failed; token-protected probe not configured"
@@ -2662,36 +2760,48 @@ else
     record SKIP studioGenerateMock "settings save failed; mock provider not configured"
   elif ! tap_tab studio "OpenDesign Generate"; then
     record FAIL studioGenerateMock "studio tab not reachable after external return"
+  elif ! ui_wait_studio_ready "$DUMP" 30; then
+    record FAIL studioGenerateMock "studio init did not settle (catalog/model/engine not ready)"
   else
     GEN_STEP_OK=1
-    ui_set_text id:gen-prompt "r4 mock pixel verify" "$DUMP" down 10 || GEN_STEP_OK=0
+    GEN_STEP="prompt"
+    if ! ui_set_text_retry id:gen-prompt "r4 mock pixel verify" "$DUMP" down 14 1 3; then
+      GEN_STEP_OK=0
+    elif ! ui_dump_to "$DUMP" || ! validator uistarts "$DUMP" gen-prompt "r4 mock pixel verify" >/dev/null 2>&1; then
+      GEN_STEP="prompt-verify"
+      GEN_STEP_OK=0
+    fi
     if [ "$GEN_STEP_OK" -eq 1 ]; then
-      ui_tap_selector id:gen-confirm "$DUMP" down 4 >/dev/null || GEN_STEP_OK=0
-      sleep 0.4
+      GEN_STEP="confirm"
+      ui_dismiss_ime
+      ui_tap_selector id:gen-confirm "$DUMP" down 6 >/dev/null || true
+      sleep 0.5
       ui_dump_to "$DUMP" || true
       if ! validator uiattr "$DUMP" gen-confirm checked true >/dev/null 2>&1; then
-        ui_tap_selector "text:Confirm paid generation" "$DUMP" down 4 >/dev/null || true
-        sleep 0.4
+        ui_tap_selector "text:Confirm paid generation" "$DUMP" down 6 >/dev/null || true
+        sleep 0.5
         ui_dump_to "$DUMP" || true
       fi
       validator uiattr "$DUMP" gen-confirm checked true >/dev/null 2>&1 || GEN_STEP_OK=0
     fi
     if [ "$GEN_STEP_OK" -eq 1 ]; then
+      GEN_STEP="generate-enabled"
       GEN_READY=0
-      for _t in 1 2 3 4 5 6; do
+      for _t in 1 2 3 4 5 6 7 8; do
+        ui_dismiss_ime
         ui_dump_to "$DUMP" || true
         if validator uiattr "$DUMP" gen-generate enabled true >/dev/null 2>&1; then GEN_READY=1; break; fi
         sleep 0.6
       done
       [ "$GEN_READY" -eq 1 ] || GEN_STEP_OK=0
     fi
-    if [ "$GEN_STEP_OK" -eq 1 ] && ui_tap_selector id:gen-generate "$DUMP" down 6 >/dev/null; then
+    if [ "$GEN_STEP_OK" -eq 1 ] && ui_tap_selector id:gen-generate "$DUMP" down 8 >/dev/null; then
       if ui_poll_has "Task task_mock_r4 succeeded with 1 asset(s)." "$DUMP" 28 1; then
         ui_scroll_soft "text:Task task_mock_r4 succeeded" "$DUMP" down 4 >/dev/null 2>&1 || true
         ui_dump_to "$DUMP" || true
-        GEN_UI_OUT="$(validator genUi "$DUMP" task_mock_r4 2>&1)" || GEN_UI_OUT=""
-        GEN_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=openai;method=POST;pathContains=/images/generations;auth=match;status=200" "role=openai;method=GET;pathContains=/images/tasks/task_mock_r4;auth=match;status=200" "role=openai;method=GET;path=/asset/sample.png;auth=none;status=200" 2>&1)" || GEN_REQ_OUT=""
-        if [ -n "$GEN_UI_OUT" ] && printf '%s' "$GEN_UI_OUT" | grep -q '^ok ' && printf '%s' "$GEN_REQ_OUT" | grep -q '^ok '; then
+        GEN_UI_OUT="$(validator genUi "$DUMP" task_mock_r4 2>&1)" || true
+        GEN_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=openai;method=POST;pathContains=/images/generations;auth=match;status=200" "role=openai;method=GET;pathContains=/images/tasks/task_mock_r4;auth=match;status=200" "role=openai;method=GET;path=/asset/sample.png;auth=none;status=200" 2>&1)" || true
+        if printf '%s' "$GEN_UI_OUT" | grep -q '^ok ' && printf '%s' "$GEN_REQ_OUT" | grep -q '^ok '; then
           record PASS studioGenerateMock "mock provider generation: $GEN_UI_OUT; $GEN_REQ_OUT"
           GEN_OK=1
         else
@@ -2702,7 +2812,7 @@ else
         record FAIL studioGenerateMock "Task task_mock_r4 succeeded not observed: ${GEN_ERR:-no error text} (mock=${OPENAI_URL})"
       fi
     else
-      record FAIL studioGenerateMock "prompt/confirm/generate button not ready via UI (model entitled?)"
+      record FAIL studioGenerateMock "step ${GEN_STEP:-generate-tap} failed (prompt/confirm/generate not ready via UI)"
     fi
   fi
 
@@ -2756,24 +2866,24 @@ else
   # ---- Phase 2b: xxt tab color formats + pixel sample
   if tap_tab xxt "All 43 color notations"; then
     COLOR_OK=0
-    if ui_tap_selector "texteq:#ff5c8a" "$DUMP" down 6 >/dev/null && ui_poll_has "rgb(255 92 138)" "$DUMP" 8 0.5; then
+    if ui_tap_selector "texteq:#ff5c8a" "$DUMP" down 6 >/dev/null && ui_poll_has "rgb(255 92 138)" "$DUMP" 10 0.5; then
       ui_scroll_soft "text:rgb(255 92 138)" "$DUMP" down 5 >/dev/null 2>&1 || true
       ui_dump_to "$DUMP" || true
-      COLOR_OUT="$(validator xxtColor "$DUMP" "#ff5c8a" "rgb(255 92 138)" "rgb(255, 92, 138)" "hsl(343.07 100% 68.04%)" "#ff8000" 2>&1)" || COLOR_OUT=""
+      COLOR_OUT="$(validator xxtColor "$DUMP" "#ff5c8a" "rgb(255 92 138)" "hsl(343.07 100% 68.04%)" "#ff8000" 2>&1)" || true
       if printf '%s' "$COLOR_OUT" | grep -q '^ok '; then
         record PASS xxtColorFormats "$COLOR_OUT"
         COLOR_OK=1
       else
-        record FAIL xxtColorFormats "${COLOR_OUT:-color preset did not update result}"
+        record FAIL xxtColorFormats "${COLOR_OUT:-xxtColor validator produced no output}"
       fi
     else
       record FAIL xxtColorFormats "preset #ff5c8a click/result not observed"
     fi
     if [ "$COLOR_OK" -eq 1 ]; then
       PIX_STEP_OK=1
-      ui_set_text id:pixel-x "50" "$DUMP" down 8 || PIX_STEP_OK=0
-      [ "$PIX_STEP_OK" -eq 1 ] && { ui_set_text id:pixel-y "50" "$DUMP" down 4 || PIX_STEP_OK=0; }
-      [ "$PIX_STEP_OK" -eq 1 ] && { ui_tap_selector id:pixel-submit "$DUMP" down 4 >/dev/null || PIX_STEP_OK=0; }
+      ui_set_text_retry id:pixel-x "50" "$DUMP" down 8 1 3 || PIX_STEP_OK=0
+      [ "$PIX_STEP_OK" -eq 1 ] && { ui_set_text_retry id:pixel-y "50" "$DUMP" down 4 1 3 || PIX_STEP_OK=0; }
+      [ "$PIX_STEP_OK" -eq 1 ] && { ui_dismiss_ime; ui_tap_selector id:pixel-submit "$DUMP" down 4 >/dev/null || PIX_STEP_OK=0; }
       if [ "$PIX_STEP_OK" -eq 1 ] && ui_poll_has "Sampled device pixel (50, 50)" "$DUMP" 8 0.5; then
         ui_scroll_soft "text:Sampled device pixel (50, 50)" "$DUMP" down 6 >/dev/null 2>&1 || true
         ui_dump_to "$DUMP" || true
@@ -2797,6 +2907,7 @@ else
 
   # ---- Phase 3: studio inspector generated image meta/load + self-improvement
   if tap_tab studio "OpenDesign Generate"; then
+    ui_wait_studio_ready "$DUMP" 30 || true
     if ui_tap_selector id:insp-generated-refresh "$DUMP" down 8 >/dev/null && ui_poll_has "r4fixture" "$DUMP" 12 1; then
       if [ "$SEED_OK" -eq 1 ]; then
         if ui_tap_selector "text:r4fixture · 200×200" "$DUMP" down 4 >/dev/null && ui_poll_has "Source: r4fixture" "$DUMP" 8 0.6; then
@@ -2883,8 +2994,9 @@ else
 
   # ---- Phase 4: bridge tab spatial window probe, command console, press resolve, correlation, host sync
   if tap_tab bridge "Host sync"; then
+    ui_wait_bridge_ready "$DUMP" 20 || true
     # spatial window probe
-    if ui_set_text id:spatial-window "350" "$DUMP" down 26 && ui_tap_selector id:spatial-probe "$DUMP" down 4 >/dev/null; then
+    if ui_set_text_retry id:spatial-window "350" "$DUMP" down 26 1 3 && ui_tap_selector id:spatial-probe "$DUMP" down 4 >/dev/null; then
       if ui_poll_has "window_ms: 350" "$DUMP" 12 0.7; then
         ui_scroll_soft "text:window_ms: 350" "$DUMP" down 4 >/dev/null 2>&1 || true
         ui_dump_to "$DUMP" || true
@@ -2903,27 +3015,50 @@ else
 
     # press resolution: arm with press (default event), then switch to release and fire short action
     if ui_scroll_to id:press-run "$DUMP" down 30 >/dev/null 2>&1; then
-      ui_tap_selector id:press-run "$DUMP" down 3 >/dev/null || true
-      sleep 0.6
-      if ui_select_option press-event release "$DUMP" && ui_tap_selector id:press-run "$DUMP" down 5 >/dev/null; then
-        ui_poll_has "input keyevent 66" "$DUMP" 8 0.5 || true
-        ui_scroll_soft "text:input keyevent 66" "$DUMP" down 4 >/dev/null 2>&1 || true
-        ui_dump_to "$DUMP" || true
-        PRESS_OUT="$(validator bridgePress "$DUMP" 2>&1)" || PRESS_OUT=""
-        if printf '%s' "$PRESS_OUT" | grep -q '^ok '; then
+      ARM_OK=0
+      for _arm in 1 2 3; do
+        ui_dismiss_ime
+        ui_tap_selector id:press-run "$DUMP" down 4 >/dev/null || true
+        sleep 0.7
+        if ui_dump_to "$DUMP" && validator pressOut "$DUMP" press >/dev/null 2>&1; then ARM_OK=1; break; fi
+        sleep 0.5
+      done
+      if [ "$ARM_OK" -eq 1 ]; then
+        SEL_OK=0
+        for _sel in 1 2; do
+          if ui_select_option press-event release "$DUMP"; then
+            sleep 0.4
+            if ui_dump_to "$DUMP" && validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then SEL_OK=1; break; fi
+          fi
+        done
+        RELEASE_OK=0
+        if [ "$SEL_OK" -eq 1 ] && ui_tap_selector id:press-run "$DUMP" down 6 >/dev/null; then
+          for _rel in 1 2 3 4; do
+            sleep 0.5
+            ui_dump_to "$DUMP" || true
+            if validator pressOut "$DUMP" release >/dev/null 2>&1; then RELEASE_OK=1; break; fi
+          done
+        fi
+        if ui_scroll_soft "text:android_command" "$DUMP" down 4 >/dev/null 2>&1; then
+          ui_dump_to "$DUMP" || true
+        fi
+        PRESS_OUT="$(validator bridgePress "$DUMP" 2>&1)" || true
+        if [ "$RELEASE_OK" -eq 1 ] && printf '%s' "$PRESS_OUT" | grep -q '^ok '; then
           record PASS bridgeUiPress "$PRESS_OUT"
         else
-          record FAIL bridgeUiPress "${PRESS_OUT:-press output did not resolve enter}"
+          REL_DUMP="$(validator pressOut "$DUMP" release 2>&1 || true)"
+          record FAIL bridgeUiPress "arm=${ARM_OK} select=${SEL_OK} release=${RELEASE_OK} validator=${PRESS_OUT:-none} pressOut=${REL_DUMP:-none}"
         fi
       else
-        record FAIL bridgeUiPress "press-event release selection/resolve failed"
+        ARM_DUMP="$(validator pressOut "$DUMP" press 2>&1 || true)"
+        record FAIL bridgeUiPress "arm press click did not render press response: ${ARM_DUMP:-no press-output}"
       fi
     else
       record FAIL bridgeUiPress "press-run control not reachable by scrolling"
     fi
 
     # command console
-    if ui_set_text id:command-input "rumble 30 40 50" "$DUMP" down 12 && ui_tap_selector id:command-send "$DUMP" down 4 >/dev/null && ui_poll_has "wire_hex" "$DUMP" 8 0.5; then
+    if ui_set_text_retry id:command-input "rumble 30 40 50" "$DUMP" down 12 1 3 && ui_tap_selector id:command-send "$DUMP" down 4 >/dev/null && ui_poll_has "wire_hex" "$DUMP" 8 0.5; then
       ui_scroll_soft "text:interpretation.summary" "$DUMP" down 4 >/dev/null 2>&1 || true
       ui_dump_to "$DUMP" || true
       CMD_UI_OUT="$(validator bridgeCommand "$DUMP" 2>&1)" || CMD_UI_OUT=""
@@ -2957,7 +3092,7 @@ else
     # host sync: unauth (10.0.2.2 ephemeral), token (configured origin), origin-mismatch (E_HOST 401)
     HOST_UNAUTH_OK=0
     HOST_TOKEN_OK=0
-    if ui_set_text id:sync-url "$UNAUTH_URL" "$DUMP" down 14; then
+    if ui_set_text_retry id:sync-url "$UNAUTH_URL" "$DUMP" down 14 1 3; then
       if ui_tap_selector id:sync-host "$DUMP" down 4 >/dev/null && ui_poll_has "syncHost ok for ${UNAUTH_URL}" "$DUMP" 12 0.6 && ui_poll_has "host_state populated" "$DUMP" 6 0.5; then
         http_get_retry /state "$WORK_DIR/state-host-unauth.json"
         HS_OUT="$(validator hoststate "$WORK_DIR/state-host-unauth.json" "$UNAUTH_MARKER" 2>&1)" || HS_OUT=""
@@ -2976,7 +3111,7 @@ else
     fi
 
     if [ "$STUDIO_SETTINGS_OK" -eq 1 ]; then
-      if ui_set_text id:sync-url "$TOKEN_URL" "$DUMP" down 6; then
+      if ui_set_text_retry id:sync-url "$TOKEN_URL" "$DUMP" down 6 1 3; then
         if ui_tap_selector id:sync-host "$DUMP" down 4 >/dev/null && ui_poll_has "syncHost ok for ${TOKEN_URL}" "$DUMP" 12 0.6 && ui_poll_has "host_state populated" "$DUMP" 6 0.5; then
           http_get_retry /state "$WORK_DIR/state-host-token.json"
           HS_OUT="$(validator hoststate "$WORK_DIR/state-host-token.json" "$TOKEN_MARKER" 2>&1)" || HS_OUT=""
@@ -2998,7 +3133,7 @@ else
     fi
 
     if [ "$HOST_TOKEN_OK" -eq 1 ]; then
-      if ui_set_text id:sync-url "$MISMATCH_URL" "$DUMP" down 6; then
+      if ui_set_text_retry id:sync-url "$MISMATCH_URL" "$DUMP" down 6 1 3; then
         if ui_tap_selector id:sync-host "$DUMP" down 4 >/dev/null && ui_poll_has "host returned HTTP 401" "$DUMP" 12 0.6; then
           ui_scroll_soft "text:host returned HTTP 401" "$DUMP" down 3 >/dev/null 2>&1 || true
           http_get_retry /state "$WORK_DIR/state-host-mismatch.json"

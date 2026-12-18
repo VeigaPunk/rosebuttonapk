@@ -1,6 +1,6 @@
 // Public surface of the color core: text → Color (parseColor), pixel → Color (fromRgba8),
 // Color → every registered notation (formatAll). Pure and DOM-free.
-import { isInGamut, NonFiniteColor } from "./convert.js";
+import { isInGamut, NonFiniteColor, withColorMemo } from "./convert.js";
 import { cssEntries } from "./css.js";
 import { derivedEntries } from "./derived.js";
 import { numericEntries } from "./numeric.js";
@@ -40,15 +40,20 @@ function text(format, color) {
 
 /** One row per registry entry, in registry order. */
 export function formatAll(color) {
-  const srgb = isInGamut(color, "rgb");
-  return ENTRIES.map(({ id, label, family, familyId, format, gamut, exact }) => {
-    const written = text(format, color);
-    return {
-      id, label, family, familyId, text: written, inGamut: isInGamut(color, gamut),
-      mapped: exact !== true && !srgb && written !== "",
-    };
+  return withColorMemo(color, () => {
+    const srgb = isInGamut(color, "rgb");
+    return ENTRIES.map(({ id, label, family, familyId, format, gamut, exact }) => {
+      const written = text(format, color);
+      return {
+        id, label, family, familyId, text: written, inGamut: isInGamut(color, gamut),
+        mapped: exact !== true && !srgb && written !== "",
+      };
+    });
   });
 }
+
+/** Entries that accept text, in registry order (format-only rows are skipped while parsing). */
+const PARSE_ENTRIES = ENTRIES.filter((entry) => entry.parse !== undefined);
 
 /** Longest input any notation is tried on. A color is a few dozen characters; the cap bounds
  *  the work a pasted block of text can cause. */
@@ -61,8 +66,8 @@ export function parseColor(text) {
   }
   const value = text.trim();
   if (value === "") return { ok: false, error: { kind: "empty", message: "Enter a color." } };
-  for (const { id, parse } of ENTRIES) {
-    const color = parse?.(value);
+  for (const { id, parse } of PARSE_ENTRIES) {
+    const color = parse(value);
     if (color !== undefined) return { ok: true, color, notation: id };
   }
   // Messages quote at most 40 characters, so a pasted block does not become the message.

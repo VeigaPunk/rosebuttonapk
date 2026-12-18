@@ -216,6 +216,47 @@ test("POST /calibration rebuilds the window from raw frames under the new calibr
 	assert.ok(Math.abs(changed.physics.accel_g[1] - fresh.physics.accel_g[1]) < 1e-12);
 });
 
+test("BridgeState skips zero-tick samples, expires raw frames, and refreshes input on calibration", () => {
+	const calHex = fs.readFileSync(fixture("calibration.hex"), "utf8").trim();
+	const wires = parseFixtureText(fs.readFileSync(fixture("rest.hex"), "utf8"), "rest.hex");
+	const zeroCal = parseCalibration(fromHex(`05${"00".repeat(40)}`, "calibration"));
+	const realCal = parseCalibration(fromHex(calHex, "calibration"));
+	const zeroWire = Uint8Array.from(wires[0]);
+	zeroWire.fill(0, 28, 32);
+	const state = new BridgeState({ calibration: realCal });
+	for (let i = 0; i < 5; i++) state.ingestWire(wires[i]);
+	const before = state.physics;
+	assert.equal(before.count, 5);
+	const zeroResult = state.ingestWire(zeroWire);
+	assert.equal(zeroResult.input.timestamp_ticks, 0);
+	assert.equal(state.physics.count, 5);
+	assert.equal(state.physics.rate_hz, before.rate_hz);
+	assert.deepEqual(state.physics.accel_g, before.accel_g);
+
+	// Calibration replay refreshes the exposed input under the new calibration.
+	const changed = new BridgeState({ calibration: zeroCal });
+	changed.ingestWire(wires[0]);
+	changed.setCalibration(fromHex(calHex, "calibration"));
+	const fresh = new BridgeState({ calibration: realCal });
+	fresh.ingestWire(wires[0]);
+	assert.deepEqual(changed.snapshot().input, fresh.snapshot().input);
+	assert.equal(changed.physics.count, 1);
+	assert.ok(Math.abs(changed.physics.pitch_deg - fresh.physics.pitch_deg) < 1e-12);
+
+	// Raw frames older than the 30 s TTL are pruned and not replayed.
+	const ttlState = new BridgeState({ calibration: zeroCal });
+	ttlState.ingestWire(wires[0]);
+	ttlState.ingestWire(wires[1]);
+	assert.equal(ttlState.rawFrames.length, 2);
+	ttlState.rawFrames[0].atMs = Date.now() - 30_001;
+	ttlState.setCalibration(fromHex(calHex, "calibration"));
+	const freshTwo = new BridgeState({ calibration: realCal });
+	freshTwo.ingestWire(wires[1]);
+	assert.equal(ttlState.rawFrames.length, 1);
+	assert.equal(ttlState.physics.count, 1);
+	assert.deepEqual(ttlState.snapshot().input, freshTwo.snapshot().input);
+});
+
 test("POST /calibration and GET/POST /correlation", async () => {
 	await withServer({}, async ({ url }) => {
 		const calHex = fs.readFileSync(fixture("calibration.hex"), "utf8").trim();

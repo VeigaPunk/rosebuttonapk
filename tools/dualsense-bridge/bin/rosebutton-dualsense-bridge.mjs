@@ -11,7 +11,7 @@ import {
 	parseFixtureText,
 } from "../src/reports.mjs";
 import { computePhysics, sampleFromInput } from "../src/physics.mjs";
-import { buildSnapshot, isUsableInput, response as spatialResponse } from "../src/spatial.mjs";
+import { buildSnapshot, clampWindow, filterSamplesByWindow, isUsableInput, response as spatialResponse } from "../src/spatial.mjs";
 import { ForceState, parseOutputReport as parseOut } from "../src/force.mjs";
 import { parseProfileToml, profileCheckSummary } from "../src/profile.mjs";
 import { measureCorrelate } from "../src/correlate.mjs";
@@ -215,7 +215,9 @@ function cmdSpatial(args) {
 		error.code = "E_NO_DATA";
 		throw error;
 	}
-	const snapshot = buildSnapshot(latestInput, samples, requestedWindowMs);
+	const windowMs = clampWindow(requestedWindowMs);
+	const filtered = filterSamplesByWindow(samples, windowMs);
+	const snapshot = buildSnapshot(latestInput, filtered, windowMs);
 	if (!snapshot) {
 		const error = new Error("no usable IMU samples in input");
 		error.code = "E_NO_DATA";

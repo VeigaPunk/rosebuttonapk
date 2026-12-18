@@ -433,12 +433,12 @@ test("CLI spatial fixture, inline hex, window clamp and errors", () => {
 	assert.equal(atHex.status, 0, atHex.stderr);
 	assert.equal(JSON.parse(atHex.stdout).text, singleBody.text);
 
-	// Fixture mode decodes every report regardless of window; window is clamped metadata only.
+	// Window is clamped first and then applied as a sensor-tick tail filter (see dedicated test).
 	const smallWindow = runCli(["spatial", "--input", fixture("rest.hex"), "--window-ms", "1", "--json"]);
 	assert.equal(smallWindow.status, 0, smallWindow.stderr);
 	const smallBody = JSON.parse(smallWindow.stdout);
 	assert.equal(smallBody.spatial.window_ms, 20);
-	assert.equal(smallBody.spatial.reports, 50);
+	assert.equal(smallBody.spatial.reports, 5);
 	const bigWindow = runCli(["spatial", "--input", fixture("rest.hex"), "--window-ms", "5000", "--json"]);
 	assert.equal(bigWindow.status, 0, bigWindow.stderr);
 	assert.equal(JSON.parse(bigWindow.stdout).spatial.window_ms, 2000);
@@ -513,4 +513,15 @@ test("CLI spatial fixture, inline hex, window clamp and errors", () => {
 	const zeroRun = runCli(["spatial", "--input", zeroOnly, "--json"]);
 	assert.equal(zeroRun.status, 1);
 	assert.equal(JSON.parse(zeroRun.stdout).code, "E_NO_DATA");
+});
+
+test("CLI spatial --window-ms filters tail samples by sensor ticks (APK parity)", () => {
+	for (const [windowMs, expectedReports] of [[20, 5], [21, 6], [200, 50]]) {
+		const run = runCli(["spatial", "--input", fixture("rest.hex"), "--calibration", fixture("calibration.hex"), "--window-ms", String(windowMs), "--json"]);
+		assert.equal(run.status, 0, run.stderr);
+		const body = JSON.parse(run.stdout);
+		assert.equal(body.spatial.window_ms, windowMs);
+		assert.equal(body.spatial.reports, expectedReports, `window ${windowMs}`);
+		assert.match(body.text, new RegExp(`^space \\d+ Hz, ${expectedReports} reports`));
+	}
 });

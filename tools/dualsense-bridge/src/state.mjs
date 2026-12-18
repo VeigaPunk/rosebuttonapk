@@ -3,12 +3,14 @@
 import { decodeInputReport, decodeInputWire, parseCalibration, toHex } from "./reports.mjs";
 import { clampWindow, computePhysics, RollingWindow, sampleFromInput } from "./physics.mjs";
 import { ForceState } from "./force.mjs";
+import { isUsableInput } from "./spatial.mjs";
 import { parseCommand } from "./commands.mjs";
 import { defaultProfile, ProfileSession, profileSummary } from "./profile.mjs";
 
 export const BRIDGE_SCHEMA = "rosebutton.bridge.v1";
 export const BRIDGE_VERSION = "0.1.0";
 const MAX_RAW_FRAMES = 512;
+const RAW_FRAME_TTL_MS = 30_000;
 
 export const COMPONENT_DEFINITIONS = Object.freeze([
 	{
@@ -87,22 +89,39 @@ export class BridgeState {
 		}
 	}
 
+	_pruneRawFrames(now = Date.now()) {
+		while (this.rawFrames.length > MAX_RAW_FRAMES) this.rawFrames.shift();
+		const cutoff = now - RAW_FRAME_TTL_MS;
+		while (this.rawFrames.length > 0 && this.rawFrames[0].atMs < cutoff) this.rawFrames.shift();
+	}
+
 	setCalibration(input) {
 		const calibration = parseCalibration(input);
 		this.calibration = calibration;
 		// Rebuild the rolling window from bounded raw frames so samples calibrated with the old
-		// unit never mix with the new one (matches BridgeRuntime.applyCalibrationLocked).
+		// unit never mix with the new one (matches BridgeRuntime.applyCalibrationLocked), drop
+		// raw frames older than the 30 s TTL, and refresh the exposed input from the replayed
+		// frame so /state.input is decoded under the new calibration.
+		const now = Date.now();
+		this._pruneRawFrames(now);
 		this.window.clear();
 		this.physics = null;
+		let lastReplayed = null;
 		for (const frame of this.rawFrames) {
+			if (frame.atMs < now - RAW_FRAME_TTL_MS) continue;
 			try {
 				const decoded = decodeInputWire(frame.wire, { calibration, productId: frame.productId });
+				if (!isUsableInput(decoded)) continue;
 				const sample = sampleFromInput(decoded);
-				if (sample && sample.sensorTicks !== 0) this.window.add(sample);
+				if (sample) {
+					this.window.add(sample);
+					lastReplayed = decoded;
+				}
 			} catch {
 				// frame no longer decodes under the new calibration
 			}
 		}
+		this.input = lastReplayed;
 		if (this.window.count > 0) this.physics = this.window.physics(this.windowMs);
 		this._emit();
 		return this.calibration;
@@ -116,12 +135,15 @@ export class BridgeState {
 
 	_applyInput(input, raw = null) {
 		this.input = input;
-		const sample = sampleFromInput(input);
+		// Zero-timestamp / simple / audio-variant frames carry no usable IMU sample: Kotlin
+		// BridgeRuntime skips adding them to the physics window and raw-frame ring.
+		const usable = isUsableInput(input);
+		const sample = usable ? sampleFromInput(input) : null;
 		if (sample) {
 			this.window.add(sample);
-			if (raw && sample.sensorTicks !== 0) {
-				this.rawFrames.push({ wire: raw.wire, productId: raw.productId });
-				if (this.rawFrames.length > MAX_RAW_FRAMES) this.rawFrames.shift();
+			if (raw) {
+				this.rawFrames.push({ wire: raw.wire, productId: raw.productId, atMs: Date.now() });
+				this._pruneRawFrames();
 			}
 			this.physics = this.window.physics(this.windowMs);
 		} else if (this.window.count > 0) {

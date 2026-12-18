@@ -38,7 +38,8 @@ node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]
 ```
 
 Default root is resolved from the script location (`tools/verify/../..`), default
-evidence is `/fast/scratch/rosebuttonapk/evidence/host-verify.json`.
+evidence is `/fast/scratch/rosebuttonapk/evidence/host-verify.json`. Gradle/self-improve
+scratch defaults under `/fast/scratch/rosebuttonapk/tmp/` and honors `RBAPK_TMP` when set.
 
 Checks (in order):
 
@@ -48,7 +49,7 @@ Checks (in order):
 | `selfImproveTests` | `node --test --test-reporter=tap tools/selfimprove/test/*.test.mjs`; same TAP requirements | `SKIP` if `tools/selfimprove` is absent; `FAIL` if the slice exists without `test/*.test.mjs` |
 | `selfImproveSelftest` | `node tools/selfimprove/run.mjs --selftest --out <scratch>/selfimprove-out` (cwd scratch, timeout 180 s); requires exit 0, parseable JSON summary with `ok:true`, `schema` starting `rosebutton.selfimprove.`, >= 10 all-pass checks including adversarial ids matching golden/tamper/throw/timeout/nonfinite/metric/adversarial | `SKIP` if `tools/selfimprove/run.mjs` absent |
 | `profileCheck` | `node tools/profile-check.mjs profiles/android.toml --json` (must exit 0 and emit JSON with `ok !== false`) | `SKIP` if checker absent |
-| `syncAssetsCheck` | `node tools/sync-assets.mjs --check` | `SKIP` if script absent |
+| `syncAssetsCheck` | `node tools/sync-assets.mjs --check` (requires python3 + fontTools for the deterministic font subset, and rosebutton's node_modules with vite/typescript/rolldown for the fresh build + JS minify) | `SKIP` if script absent |
 | `gradleBuild` | `ANDROID_HOME=/home/vgpnk/Android/Sdk TMPDIR=/fast/scratch/rosebuttonapk/tmp/verify/gradle ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain` (timeout 900 s) | `FAIL` if `gradlew` missing |
 | `androidUnitTests` | parses `app/build/test-results/testDebugUnitTest/TEST-*.xml`; requires executed tests (`tests - skipped`) > 0 and 0 failures/errors; if round-2 production files exist, also requires `SpatialTest` (`Spatial.kt`), `OpenDesign*Test` (`OpenDesignModels.kt`) and `Settings*Test` (`Settings.kt`) suites | `FAIL` if gradle failed, no results, or required suites missing |
 | `apkExists` | `app/build/outputs/apk/debug/app-debug.apk` exists and non-empty | `FAIL` |
@@ -59,10 +60,10 @@ Checks (in order):
 | `spatialFixturesParity` | when `fixtures/spatial/expected.json` exists: runs bridge CLI `spatial --input @fixtures/<name>.hex --calibration @fixtures/calibration.hex --json` for all 39 report fixtures and compares `text` exactly + snapshot fields with tolerance 1e-9 (extra top-level `extensions` allowed; unexpected fields rejected); also asserts 39 fixtures/golden entries match 1:1 | `SKIP` if `fixtures/spatial/expected.json` absent on base; `FAIL` if `tools/dualsense-bridge/src/spatial.mjs` exists without golden, or golden exists but CLI missing |
 | `commandGrammarCli` | bridge CLI `command "rumble 200 120 100" --json` (48 B USB / 78 B BT frames, flags, interpretation, args/duration) and `command "rumble 999 0 100" --json` (exit 1, JSON `{ok:false, code:"E_RANGE", message}`) | `SKIP` if bridge CLI absent |
 | `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls); requires exit 0 and evidence `ok:true` with `counts.fail === 0` | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
-| `releaseApkExists` | `dist/rosebuttonapk-0.2.1-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
+| `releaseApkExists` | `dist/rosebuttonapk-0.2.2-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
 | `releaseApkSignature` | `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`; exit 0, v2 or v3 scheme verified true, signer DN present and not `Android Debug`, records public DN + cert SHA-256 | `SKIP` when no release APK; `FAIL` if release present but tool/signature fails |
 | `releaseApkZipalign` | `zipalign -c -v 4 <apk>` exit 0 | `SKIP` when no release APK |
-| `releaseApkBadging` | `aapt2 dump badging` on release APK: package `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity`, no `application-debuggable`, versionCode 3 / versionName 0.2.1, permissions only `INTERNET` | `SKIP` when no release APK |
+| `releaseApkBadging` | `aapt2 dump badging` on release APK: package `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity`, no `application-debuggable`, versionCode 4 / versionName 0.2.2, permissions only `INTERNET` | `SKIP` when no release APK |
 
 Evidence JSON (`rosebutton.verify.host.v2`, additive over v1) contains `ok`, `counts`,
 every check's `status`/`detail` (with command, exit code, duration and clipped output on
@@ -166,7 +167,10 @@ tools/verify/verify-emulator.sh [--apk <path>] [--port <n>] [--adb-port <n>]
 
 Environment overrides: `ANDYPIP_STATE`, `ANDYPIP_INSTANCE`, `ANDYPIP_PORT`,
 `ANDYPIP_ADB_PORT`, `APK_PATH`, `EVIDENCE_DIR`, `VERIFY_BRIDGE_PORT`,
-`VERIFY_RELAY_PORT`, `REQUIRE_RELEASE=1`, `RBAPK_LIVE_DUAL=1`.
+`VERIFY_RELAY_PORT`, `ANDYPIP_DATA_IMAGE=<path>` (pass `-data <path>` to `andypip-rom run`
+for a pre-created sparse userdata image on disk-constrained hosts; allocation stays tiny
+and the emulator no longer needs the 6+ GB data-partition headroom),
+`REQUIRE_RELEASE=1`, `RBAPK_LIVE_DUAL=1`.
 
 Isolation defaults: emulator `5730/5731`, private adb server `15730`, host forward
 `5190` -> guest `5190`, reserved relay port `5189` (validated for distinctness and
@@ -198,7 +202,7 @@ placeholder until the run completes, then:
    `am start -W -n dev.rosebutton.apk/.MainActivity`, waits up to 30 s for the
    activity to appear resumed in `dumpsys activity activities`, and checks installed
    package metadata via `dumpsys package` (`apkMetadata`: version name/code,
-   debuggable flag; release 0.2.1/non-debuggable required when the APK path is a release
+   debuggable flag; release 0.2.2/non-debuggable required when the APK path is a release
    build or `REQUIRE_RELEASE=1`);
 3. forwards `tcp:5190` via the private adb (`andypip-rom adb forward tcp:5190 tcp:5190`)
    and waits for `GET /health` on `127.0.0.1:5190`;
