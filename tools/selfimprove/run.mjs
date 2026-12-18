@@ -26,6 +26,8 @@ import {
   requireColorApi,
   runColorGuardPass,
   digestColorRecords,
+  checkNotationCoverage,
+  EXPECTED_NOTATIONS,
   runColorBlock,
   runPixelBlock,
   createBaselinePixelSampler,
@@ -248,6 +250,7 @@ export function prepareSandbox({ sandboxDir, colorPath, candidatePath }) {
   fs.mkdirSync(sandboxDir, { recursive: true });
   fs.copyFileSync(path.join(HERE, "worker.mjs"), path.join(sandboxDir, "worker.mjs"));
   fs.copyFileSync(path.join(HERE, "protocol.mjs"), path.join(sandboxDir, "protocol.mjs"));
+  fs.copyFileSync(path.join(HERE, "primitives.mjs"), path.join(sandboxDir, "primitives.mjs"));
   copyColorTree(colorPath, sandboxDir);
   let candidateBytes;
   if (candidatePath) {
@@ -461,7 +464,10 @@ class WorkerClient {
   }
 
   async close() {
-    if (this.closed) return;
+    if (this.closed) {
+      if (this.failure) throw this.failure;
+      return;
+    }
     try {
       if (!this.failure) this.send({ cmd: "quit" });
     } catch {}
@@ -539,6 +545,17 @@ export function computeParentGolden(color, corpus, committedGolden) {
   try { digest = digestColorRecords(pass.records); } catch (error) {
     throw new DriverError("E_BASELINE_GUARD", `baseline golden canonicalization failed: ${bound(error?.message ?? error)}`, EXIT_GUARD);
   }
+  const coverage = checkNotationCoverage(pass.records);
+  if (!coverage.ok) {
+    const parts = [];
+    if (coverage.missing.length > 0) parts.push(`missing ${coverage.missing.join(",")}`);
+    if (coverage.extra.length > 0) parts.push(`unexpected ${coverage.extra.join(",")}`);
+    throw new DriverError(
+      "E_BASELINE_GUARD",
+      `baseline notation coverage ${coverage.count}/${EXPECTED_NOTATIONS.length}: ${parts.join("; ")}`,
+      EXIT_GUARD,
+    );
+  }
   if (committedGolden && digest !== committedGolden.digest) {
     throw new DriverError(
       "E_BASELINE_GUARD",
@@ -553,6 +570,48 @@ export function computeParentGolden(color, corpus, committedGolden) {
   }
   if (workloadTexts.length === 0) throw new DriverError("E_FIXTURE", "no parseable color in fixture corpus", EXIT_USAGE);
   return { digest, workloadTexts, pass };
+}
+
+function hashFileSha256(filePath) {
+  const hash = crypto.createHash("sha256");
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest("hex");
+}
+
+function hashFileSha256Safe(filePath) {
+  try { return hashFileSha256(filePath); } catch { return null; }
+}
+
+function hashDirectorySha256(directory) {
+  const hash = crypto.createHash("sha256");
+  const files = [];
+  const walk = (current, prefix) => {
+    const entries = fs.readdirSync(current, { withFileTypes: true });
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full, rel);
+      else if (entry.isFile()) files.push([rel, full]);
+    }
+  };
+  walk(directory, "");
+  files.sort((left, right) => left[0].localeCompare(right[0]));
+  for (const [rel, full] of files) {
+    const bytes = fs.readFileSync(full);
+    hash.update(rel);
+    hash.update("\0");
+    hash.update(String(bytes.length));
+    hash.update("\0");
+    hash.update(bytes);
+  }
+  return hash.digest("hex");
+}
+
+function bwrapVersion(bwrapPath) {
+  if (!bwrapPath) return null;
+  const result = spawnSync(bwrapPath, ["--version"], { encoding: "utf8", timeout: 2000 });
+  if (result.error || result.status !== 0) return null;
+  return String(result.stdout || "").trim() || null;
 }
 
 export function buildPixelFixture(pngPath, sampleGolden) {
@@ -1092,6 +1151,14 @@ export async function executeRun(rawOptions = {}) {
       candidate: {
         id: options.candidate ? path.basename(options.candidate) : "good-memo.mjs",
         source: options.candidate ? "file" : "builtin",
+        sha256: hashFileSha256Safe(options.candidate ?? BUILTIN_CANDIDATE),
+      },
+      artifact: {
+        engine_sha256: hashFileSha256Safe(path.resolve(HERE, "..", "..", "web", "self-improve", "engine.mjs")),
+        candidate_sha256: hashFileSha256Safe(options.candidate ?? BUILTIN_CANDIDATE),
+        color_core_sha256: (() => { try { return hashDirectorySha256(path.dirname(options.colorPath)); } catch { return null; } })(),
+        node_version: process.version,
+        bwrap_version: isolation.mode === "bwrap" ? bwrapVersion(isolation.bwrapPath) : null,
       },
       strategies: listStrategies(),
     };
@@ -1231,6 +1298,12 @@ export async function executeSelftest(options = {}) {
         sextetRound && sextetRound.guard_pass && sextetRound.kept &&
         s.pixel && s.pixel.kept && s.pixelSlice && s.pixelSlice.kept &&
         s.pixelSextet && s.pixelSextet.kept &&
+        /^[0-9a-f]{64}$/.test(s.candidate && s.candidate.sha256 || "") &&
+        /^[0-9a-f]{64}$/.test(s.artifact && s.artifact.engine_sha256 || "") &&
+        /^[0-9a-f]{64}$/.test(s.artifact && s.artifact.color_core_sha256 || "") &&
+        s.artifact && s.artifact.candidate_sha256 === s.candidate.sha256 &&
+        s.artifact.node_version === process.version &&
+        (s.isolation !== "bwrap" || typeof s.artifact.bwrap_version === "string") &&
         fs.existsSync(path.join(res.outDir, "summary.json")) &&
         fs.existsSync(path.join(res.outDir, "history.json"));
       return {
@@ -1356,23 +1429,33 @@ export function wrap(base) {
     });
 
     await check("worker_primitive_tamper_rejected", async () => {
-      const top = await executeRun({
-        ...baseOpts,
-        candidate: path.join(CANDIDATES_DIR, "tamper-primitive.mjs"),
-        outDir: path.join(workRoot, "tamper-primitive"),
-        iterations: 4,
-      });
-      const late = await executeRun({
-        ...baseOpts,
-        candidate: path.join(CANDIDATES_DIR, "tamper-late.mjs"),
-        outDir: path.join(workRoot, "tamper-late"),
-        iterations: 4,
-      });
-      const topOk = top.exitCode === EXIT_GUARD && top.summary.ok === false &&
-        top.summary.error && top.summary.error.code === "E_TAMPER" && /primitive/i.test(top.summary.error.message);
-      const lateDetail = late.summary.error?.message ?? late.summary.rounds?.[0]?.guard_errors?.join(" ") ?? "";
-      const lateOk = late.exitCode === EXIT_GUARD && late.summary.ok === false && /primitive|tamper/i.test(lateDetail);
-      return { ok: topOk && lateOk, detail: topOk && lateOk ? "import-time and call-time builtin tampering rejected" : `top=${topOk} late=${lateOk} ${bound(JSON.stringify(late.summary.error))}` };
+      const runs = [
+        ["tamper-primitive.mjs", "tamper-primitive"],
+        ["tamper-late.mjs", "tamper-late"],
+        ["tamper-add-prop.mjs", "tamper-add-prop"],
+        ["tamper-unlisted.mjs", "tamper-unlisted"],
+      ];
+      const results = {};
+      for (const [file, dir] of runs) {
+        results[dir] = await executeRun({
+          ...baseOpts,
+          candidate: path.join(CANDIDATES_DIR, file),
+          outDir: path.join(workRoot, dir),
+          iterations: 4,
+        });
+      }
+      const rejected = (res) => {
+        const detail = res.summary.error?.message ?? res.summary.rounds?.[0]?.guard_errors?.join(" ") ?? "";
+        return res.exitCode === EXIT_GUARD && res.summary.ok === false && /primitive|tamper/i.test(detail);
+      };
+      const allOk = Object.values(results).every(rejected);
+      const labels = Object.keys(results).join(", ");
+      return {
+        ok: allOk,
+        detail: allOk
+          ? `import-time, call-time, added-property and unlisted-builtin tampering rejected (${labels})`
+          : `results=${Object.entries(results).map(([k, v]) => `${k}:${v.exitCode}:${v.summary.error?.code ?? v.summary.rounds?.[0]?.reason}`).join(" ")}`,
+      };
     });
 
     await check("throwing_candidate_fail_closed", async () => {
@@ -1401,6 +1484,18 @@ export function wrap(base) {
       const ok = res.exitCode === EXIT_TIMEOUT && res.summary.ok === false &&
         res.summary.error && res.summary.error.code === "E_TIMEOUT" && elapsed < 5000;
       return { ok, detail: ok ? `hanging candidate killed in ${elapsed.toFixed(0)} ms, exit 2` : `exit=${res.exitCode} elapsed=${elapsed.toFixed(0)}ms ${bound(JSON.stringify(res.summary.error))}` };
+    });
+
+    await check("notation_coverage_37", async () => {
+      const full = computeParentGolden(color, fixtures.corpus, fixtures.colorGolden);
+      let partialRejected = false;
+      try {
+        computeParentGolden(color, { texts: ["#000000"], rgba8: fixtures.corpus.rgba8 }, null);
+      } catch (error) {
+        partialRejected = error instanceof DriverError && error.code === "E_BASELINE_GUARD" && /notation coverage/.test(error.message);
+      }
+      const ok = Boolean(full.digest) && partialRejected;
+      return { ok, detail: ok ? "committed corpus covers all 37 notations; partial corpus rejected fail-closed" : `digest=${Boolean(full.digest)} partialRejected=${partialRejected}` };
     });
 
     await check("tampered_color_core_rejected", async () => {

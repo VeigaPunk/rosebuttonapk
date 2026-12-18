@@ -22,8 +22,11 @@ function coordKey(value) {
 function colorKey(color) {
   if (!isPlain(color) || !Array.isArray(color.coordinates)) return null;
   const coords = color.coordinates;
-  if (coords.length !== 3 && coords.length !== 4) return null;
-  return `${color.space}|${coords.map(coordKey).join("|")}|${coordKey(color.alpha)}`;
+  const length = coords.length;
+  if (length !== 3 && length !== 4) return null;
+  let key = `${color.space}`;
+  for (let i = 0; i < length; i += 1) key += `|${coordKey(coords[i])}`;
+  return `${key}|${coordKey(color.alpha)}`;
 }
 
 function cloneParsed(result) {
@@ -71,17 +74,19 @@ export function wrap(base) {
   return {
     parseColor(text) {
       if (typeof text !== "string") return base.parseColor(text);
-      if (parseCache.has(text)) return cloneParsed(parseCache.get(text));
+      const cached = parseCache.get(text);
+      if (cached !== undefined) return cloneParsed(cached.value);
       const result = base.parseColor(text);
-      setBounded(parseCache, text, cloneParsed(result));
+      setBounded(parseCache, text, { value: cloneParsed(result) });
       return result;
     },
     formatAll(color) {
       const key = colorKey(color);
       if (key === null) return base.formatAll(color);
-      if (formatCache.has(key)) return cloneRows(formatCache.get(key));
+      const cached = formatCache.get(key);
+      if (cached !== undefined) return cloneRows(cached.rows);
       const rows = base.formatAll(color);
-      setBounded(formatCache, key, cloneRows(rows));
+      setBounded(formatCache, key, { rows: cloneRows(rows) });
       return rows;
     },
     fromRgba8(...args) {

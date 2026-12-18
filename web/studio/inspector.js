@@ -7,6 +7,7 @@
 // The color core is imported by its packaged asset-relative path: after sync the page lives
 // in assets/studio/ beside assets/rosebuttonxxt/; in Node a scratch layout mirrors that tree.
 import { formatAll, fromRgba8, parseColor, registry } from "../rosebuttonxxt/src/color/index.js";
+import { decodePngStraight } from "../rosebuttonxxt/xxt-png.mjs";
 
 export const IMAGE_LIMITS = Object.freeze({
   maxPixels: 4194304,
@@ -47,6 +48,77 @@ export function sniffImageType(bytes) {
   ) {
     return "webp";
   }
+  return null;
+}
+
+function readJpegDimensions(view) {
+  if (view.length < 4 || view[0] !== 0xff || view[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 3 < view.length) {
+    if (view[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    while (offset < view.length && view[offset] === 0xff) offset += 1;
+    if (offset >= view.length) return null;
+    const marker = view[offset];
+    offset += 1;
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (marker === 0xd9 || marker === 0xda) return null;
+    if (offset + 2 > view.length) return null;
+    const length = (view[offset] << 8) | view[offset + 1];
+    if (length < 2 || offset + length > view.length) return null;
+    const isSof = (marker >= 0xc0 && marker <= 0xc3)
+      || (marker >= 0xc5 && marker <= 0xc7)
+      || (marker >= 0xc9 && marker <= 0xcb)
+      || (marker >= 0xcd && marker <= 0xcf);
+    if (isSof) {
+      if (length < 7) return null;
+      const height = (view[offset + 3] << 8) | view[offset + 4];
+      const width = (view[offset + 5] << 8) | view[offset + 6];
+      return { width, height };
+    }
+    offset += length;
+  }
+  return null;
+}
+
+function readWebpDimensions(view) {
+  if (view.length < 20) return null;
+  if (view[0] !== 0x52 || view[1] !== 0x49 || view[2] !== 0x46 || view[3] !== 0x46
+    || view[8] !== 0x57 || view[9] !== 0x45 || view[10] !== 0x42 || view[11] !== 0x50) {
+    return null;
+  }
+  const fourcc = String.fromCharCode(view[12], view[13], view[14], view[15]);
+  if (fourcc === "VP8 ") {
+    if (view.length < 30 || view[23] !== 0x9d || view[24] !== 0x01 || view[25] !== 0x2a) return null;
+    const width = (view[26] | (view[27] << 8)) & 0x3fff;
+    const height = (view[28] | (view[29] << 8)) & 0x3fff;
+    return { width, height };
+  }
+  if (fourcc === "VP8L") {
+    if (view.length < 25 || view[20] !== 0x2f) return null;
+    const bits = (view[21] | (view[22] << 8) | (view[23] << 16) | (view[24] << 24)) >>> 0;
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >>> 14) & 0x3fff) + 1;
+    return { width, height };
+  }
+  if (fourcc === "VP8X") {
+    if (view.length < 30) return null;
+    const width = (view[24] | (view[25] << 8) | (view[26] << 16)) + 1;
+    const height = (view[27] | (view[28] << 8) | (view[29] << 16)) + 1;
+    return { width, height };
+  }
+  return null;
+}
+
+/** Parse JPEG/WebP dimensions from headers before browser decode rejects dimension bombs. */
+export function sniffImageDimensions(bytes) {
+  const view = toByteView(bytes);
+  if (!view) return null;
+  const format = sniffImageType(view);
+  if (format === "jpeg") return readJpegDimensions(view);
+  if (format === "webp") return readWebpDimensions(view);
   return null;
 }
 
@@ -109,19 +181,17 @@ export function alphaStats(data) {
   if (pixels === 0) {
     return { min: 0, max: 0, transparentShare: 0, opaqueShare: 0, translucentShare: 0 };
   }
-  let min = 255;
-  let max = 0;
-  let transparent = 0;
-  let opaque = 0;
-  let translucent = 0;
+  const histogram = new Uint32Array(256);
   for (let index = 3; index < length; index += 4) {
-    const alpha = data[index];
-    if (alpha < min) min = alpha;
-    if (alpha > max) max = alpha;
-    if (alpha === 0) transparent += 1;
-    else if (alpha === 255) opaque += 1;
-    else translucent += 1;
+    histogram[data[index]] += 1;
   }
+  let min = 0;
+  while (min < 256 && histogram[min] === 0) min += 1;
+  let max = 255;
+  while (max > 0 && histogram[max] === 0) max -= 1;
+  const transparent = histogram[0];
+  const opaque = histogram[255];
+  const translucent = pixels - transparent - opaque;
   return {
     min,
     max,
@@ -172,25 +242,88 @@ export function paletteFromRgba(data, width, height, options = {}) {
     }
   }
 
-  const histogram = new Map();
-  let sampledPixels = 0;
+  // Packed-RGBA keys in a typed array: sorting Uint32Array is numeric ascending, so a
+  // run-length scan visits keys in the exact tie-break order (count desc, key asc) and a
+  // size-K heap keeps the top palette without allocating per-sample Map entries.
+  const gridWidth = Math.ceil(width / step);
+  const gridHeight = Math.ceil(height / step);
+  const keys = new Uint32Array(gridWidth * gridHeight);
+  let keyIndex = 0;
   for (let y = 0; y < height; y += step) {
     const rowOffset = y * width * 4;
     for (let x = 0; x < width; x += step) {
       const offset = rowOffset + x * 4;
-      const key = ((data[offset] << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3]) >>> 0;
-      histogram.set(key, (histogram.get(key) || 0) + 1);
-      sampledPixels += 1;
+      keys[keyIndex] = ((data[offset] << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3]) >>> 0;
+      keyIndex += 1;
     }
   }
-
-  const entries = Array.from(histogram, ([key, count]) => ({ key, count }));
+  const sampledPixels = keyIndex;
+  const sorted = keyIndex === keys.length ? keys : keys.subarray(0, keyIndex);
+  sorted.sort();
+  const heapCount = new Uint32Array(topK);
+  const heapKey = new Uint32Array(topK);
+  let heapSize = 0;
+  const isWorse = (countA, keyA, countB, keyB) => countA < countB || (countA === countB && keyA > keyB);
+  const swapHeap = (a, b) => {
+    const count = heapCount[a];
+    const key = heapKey[a];
+    heapCount[a] = heapCount[b];
+    heapKey[a] = heapKey[b];
+    heapCount[b] = count;
+    heapKey[b] = key;
+  };
+  const siftUp = (index) => {
+    let current = index;
+    while (current > 0) {
+      const parent = (current - 1) >> 1;
+      if (!isWorse(heapCount[current], heapKey[current], heapCount[parent], heapKey[parent])) break;
+      swapHeap(current, parent);
+      current = parent;
+    }
+  };
+  const siftDown = (index) => {
+    let current = index;
+    for (;;) {
+      const left = current * 2 + 1;
+      if (left >= heapSize) break;
+      let worst = left;
+      const right = left + 1;
+      if (right < heapSize && isWorse(heapCount[right], heapKey[right], heapCount[left], heapKey[left])) {
+        worst = right;
+      }
+      if (!isWorse(heapCount[worst], heapKey[worst], heapCount[current], heapKey[current])) break;
+      swapHeap(worst, current);
+      current = worst;
+    }
+  };
+  let index = 0;
+  while (index < keyIndex) {
+    const key = sorted[index];
+    let next = index + 1;
+    while (next < keyIndex && sorted[next] === key) next += 1;
+    const count = next - index;
+    if (heapSize < topK) {
+      heapCount[heapSize] = count;
+      heapKey[heapSize] = key;
+      siftUp(heapSize);
+      heapSize += 1;
+    } else if (!isWorse(count, key, heapCount[0], heapKey[0])) {
+      heapCount[0] = count;
+      heapKey[0] = key;
+      siftDown(0);
+    }
+    index = next;
+  }
+  const entries = new Array(heapSize);
+  for (let entry = 0; entry < heapSize; entry += 1) {
+    entries[entry] = { key: heapKey[entry], count: heapCount[entry] };
+  }
   entries.sort((a, b) => (b.count - a.count) || (a.key - b.key));
   const limit = Math.min(topK, entries.length);
   const palette = new Array(limit);
-  for (let index = 0; index < limit; index += 1) {
-    const { key, count } = entries[index];
-    palette[index] = {
+  for (let entry = 0; entry < limit; entry += 1) {
+    const { key, count } = entries[entry];
+    palette[entry] = {
       rgba: [(key >>> 24) & 0xff, (key >>> 16) & 0xff, (key >>> 8) & 0xff, key & 0xff],
       count,
       share: count / sampledPixels,
@@ -236,7 +369,16 @@ export function regionMeans(data, width, height, rows = 3, cols = 3) {
         let aSum = 0;
         for (let y = y0; y < y1; y += 1) {
           let offset = (y * width + x0) * 4;
-          for (let x = x0; x < x1; x += 1) {
+          let x = x0;
+          // Unroll four pixels per iteration; integer sums are identical to the scalar loop.
+          for (; x + 3 < x1; x += 4) {
+            rSum += data[offset] + data[offset + 4] + data[offset + 8] + data[offset + 12];
+            gSum += data[offset + 1] + data[offset + 5] + data[offset + 9] + data[offset + 13];
+            bSum += data[offset + 2] + data[offset + 6] + data[offset + 10] + data[offset + 14];
+            aSum += data[offset + 3] + data[offset + 7] + data[offset + 11] + data[offset + 15];
+            offset += 16;
+          }
+          for (; x < x1; x += 1) {
             rSum += data[offset];
             gSum += data[offset + 1];
             bSum += data[offset + 2];
@@ -363,14 +505,106 @@ function createReadCanvas(width, height) {
   return { canvas, context };
 }
 
-function readCanvasPixels(image, width, height) {
+// Straight-alpha readback through WebGL: upload the decoded image with premultiplication and
+// color conversion disabled, attach it to a framebuffer and read RGBA bytes back. A 2D canvas
+// premultiplies during drawImage/getImageData ([68,85,102,128] -> [68,86,102,128],
+// [0,0,255,0] -> [0,0,0,0]), so the 2D path is only a last-resort fallback and is reported as
+// non-straight. Returns null when WebGL or the texture size is unavailable.
+function readWebglPixels(source, width, height) {
+  if (typeof document === "undefined" || !document || typeof document.createElement !== "function") {
+    return null;
+  }
+  let gl = null;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    gl = canvas.getContext("webgl", {
+      alpha: true,
+      antialias: false,
+      depth: false,
+      premultipliedAlpha: false,
+      preserveDrawingBuffer: true,
+      stencil: false,
+    });
+  } catch (_error) {
+    gl = null;
+  }
+  if (!gl) return null;
+  let texture = null;
+  let framebuffer = null;
+  try {
+    const maxTexture = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    if (Number.isFinite(maxTexture) && maxTexture > 0 && (width > maxTexture || height > maxTexture)) {
+      return null;
+    }
+    const viewportDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    if (viewportDims && (width > viewportDims[0] || height > viewportDims[1])) return null;
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    if (typeof gl.UNPACK_COLORSPACE_CONVERSION_WEBGL === "number") {
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    }
+    texture = gl.createTexture();
+    if (!texture) return null;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    if (gl.getError() !== gl.NO_ERROR) return null;
+    framebuffer = gl.createFramebuffer();
+    if (!framebuffer) return null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+    const bytes = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    if (gl.getError() !== gl.NO_ERROR) return null;
+    return new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  } catch (_error) {
+    return null;
+  } finally {
+    try {
+      if (framebuffer) gl.deleteFramebuffer(framebuffer);
+      if (texture) gl.deleteTexture(texture);
+      const lose = gl.getExtension("WEBGL_lose_context");
+      if (lose) lose.loseContext();
+    } catch (_error) {
+      // Ignore cleanup failures.
+    }
+  }
+}
+
+function readRgbaPixels(image, width, height) {
+  const exact = readWebglPixels(image, width, height);
+  if (exact) return { rgba: exact, straight: true, decoder: "webgl-straight" };
   const { context } = createReadCanvas(width, height);
   context.drawImage(image, 0, 0, width, height);
   const imageData = context.getImageData(0, 0, width, height);
   if (!imageData || !imageData.data) {
     throw new Error("Unable to decode image: the canvas returned no pixel data.");
   }
-  return new Uint8ClampedArray(imageData.data);
+  return { rgba: new Uint8ClampedArray(imageData.data), straight: false, decoder: "canvas-2d" };
+}
+
+async function decodePngBytesExact(bytes) {
+  let decoded;
+  try {
+    decoded = await decodePngStraight(bytes, { maxPixels: IMAGE_LIMITS.maxPixels });
+  } catch (error) {
+    if (error && error.code === "PNG_TOO_LARGE") {
+      throw new Error(
+        `Image is too large: ${error.width}x${error.height} exceeds 2048x2048 (${IMAGE_LIMITS.maxPixels} pixels).`,
+      );
+    }
+    return null;
+  }
+  if (!decoded) return null;
+  assertPixelLimit(decoded.width, decoded.height);
+  if (!decoded.rgba || decoded.rgba.length !== decoded.width * decoded.height * 4) return null;
+  return { width: decoded.width, height: decoded.height, rgba: decoded.rgba, format: "png", decoder: "png-straight" };
 }
 
 function loadImageElement(blob) {
@@ -396,10 +630,12 @@ function loadImageElement(blob) {
 /**
  * Decode PNG, JPEG or WebP bytes in the browser to straight RGBA pixels.
  * Magic bytes decide the format and Blob MIME type; mimeHint is advisory only.
- * Uses createImageBitmap with color management and premultiplication disabled when
- * available, falling back to HTMLImageElement plus an object URL. Draws at 1:1 into an
- * OffscreenCanvas (DOM canvas fallback), returns a Uint8ClampedArray copy, and closes the
- * bitmap when finished.
+ * PNG bytes decode exactly through the shared straight-alpha PNG decoder when possible;
+ * JPEG/WebP and fallback PNGs use createImageBitmap (color conversion and premultiplication
+ * disabled) or HTMLImageElement plus WebGL UNPACK_PREMULTIPLY_ALPHA_WEBGL=false readback.
+ * Only when WebGL is unavailable does a 2D canvas fallback run, which premultiplies alpha and
+ * is labeled `canvas-2d` so callers can report the decoder honestly. Closes the bitmap when
+ * finished.
  */
 export async function decodeImageBytes(input, mimeHint) {
   const bytes = toByteView(input);
@@ -419,6 +655,13 @@ export async function decodeImageBytes(input, mimeHint) {
     throw new Error("Cannot decode image: Blob support is unavailable.");
   }
   void mimeHint;
+  if (format === "png") {
+    const exact = await decodePngBytesExact(bytes);
+    if (exact) return exact;
+  } else {
+    const headerDims = sniffImageDimensions(bytes);
+    if (headerDims) assertPixelLimit(headerDims.width, headerDims.height);
+  }
   const blob = new Blob([bytes], { type: mimeForFormat(format) });
   let image = null;
   let isBitmap = false;
@@ -442,8 +685,8 @@ export async function decodeImageBytes(input, mimeHint) {
     }
     const { width, height } = imageSize(image);
     assertPixelLimit(width, height);
-    const rgba = readCanvasPixels(image, width, height);
-    return { width, height, rgba, format, decoder: "canvas" };
+    const pixels = readRgbaPixels(image, width, height);
+    return { width, height, rgba: pixels.rgba, format, decoder: pixels.decoder };
   } finally {
     if (isBitmap && image && typeof image.close === "function") {
       try {
@@ -455,13 +698,17 @@ export async function decodeImageBytes(input, mimeHint) {
   }
 }
 
-/** Decode an already-loaded HTMLImageElement (for example the bundled sample.png). */
+/**
+ * Decode an already-loaded HTMLImageElement (for example the bundled sample.png or a
+ * same-origin generated image). Uses the straight-alpha WebGL readback and reports a 2D canvas
+ * fallback as `canvas-2d` because 2D canvas premultiplies alpha.
+ */
 export async function decodeCanvasImage(image) {
   if (!image) {
     throw new Error("Unable to decode image: no image was provided.");
   }
   const { width, height } = imageSize(image);
   assertPixelLimit(width, height);
-  const rgba = readCanvasPixels(image, width, height);
-  return { width, height, rgba, format: null, decoder: "canvas" };
+  const pixels = readRgbaPixels(image, width, height);
+  return { width, height, rgba: pixels.rgba, format: null, decoder: pixels.decoder };
 }

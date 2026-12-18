@@ -238,9 +238,132 @@ function validateImageDimensions(width, height, name) {
   }
 }
 
+// Read JPEG SOFn, WebP VP8X/VP8/VP8L or PNG IHDR dimensions from the file header without decoding
+// so dimension bombs are rejected before the browser allocates a decoded bitmap. Returns null
+// when the header is malformed, unsupported or truncated so callers fall through to the browser.
+function readU16Be(bytes, offset) {
+  return (bytes[offset] << 8) | bytes[offset + 1];
+}
+
+function readU16Le(bytes, offset) {
+  return bytes[offset] | (bytes[offset + 1] << 8);
+}
+
+function readU32Be(bytes, offset) {
+  return ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+}
+
+function readU32Le(bytes, offset) {
+  return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+}
+
+function readJpegDimensions(bytes) {
+  if (!bytes || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 2 <= bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    let markerOffset = offset + 1;
+    while (markerOffset < bytes.length && bytes[markerOffset] === 0xff) markerOffset += 1;
+    if (markerOffset >= bytes.length) return null;
+    const marker = bytes[markerOffset];
+    offset = markerOffset + 1;
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (marker === 0xd9 || marker === 0xda || marker === 0x00) return null;
+    if (offset + 2 > bytes.length) return null;
+    const length = readU16Be(bytes, offset);
+    if (length < 2 || offset + length > bytes.length) return null;
+    const segment = offset + 2;
+    if (
+      (marker >= 0xc0 && marker <= 0xc3)
+      || (marker >= 0xc5 && marker <= 0xc7)
+      || (marker >= 0xc9 && marker <= 0xcb)
+      || (marker >= 0xcd && marker <= 0xcf)
+    ) {
+      if (length < 7) return null;
+      const height = readU16Be(bytes, segment + 1);
+      const width = readU16Be(bytes, segment + 3);
+      if (width <= 0 || height <= 0) return null;
+      return { width, height };
+    }
+    offset += length;
+  }
+  return null;
+}
+
+function readWebpDimensions(bytes) {
+  if (
+    !bytes || bytes.length < 12
+    || bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46
+    || bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+  ) {
+    return null;
+  }
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const tag = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+    const size = readU32Le(bytes, offset + 4);
+    const payload = offset + 8;
+    const available = bytes.length - payload;
+    if (tag === "VP8X") {
+      if (available < 10) return null;
+      const width = 1 + (bytes[payload + 4] | (bytes[payload + 5] << 8) | (bytes[payload + 6] << 16));
+      const height = 1 + (bytes[payload + 7] | (bytes[payload + 8] << 8) | (bytes[payload + 9] << 16));
+      return { width, height };
+    }
+    if (tag === "VP8 ") {
+      if (available < 10) return null;
+      if ((bytes[payload] & 1) !== 0) return null;
+      if (bytes[payload + 3] !== 0x9d || bytes[payload + 4] !== 0x01 || bytes[payload + 5] !== 0x2a) return null;
+      const width = readU16Le(bytes, payload + 6) & 0x3fff;
+      const height = readU16Le(bytes, payload + 8) & 0x3fff;
+      if (width <= 0 || height <= 0) return null;
+      return { width, height };
+    }
+    if (tag === "VP8L") {
+      if (available < 5) return null;
+      if (bytes[payload] !== 0x2f) return null;
+      const bits = readU32Le(bytes, payload + 1);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >>> 14) & 0x3fff) + 1;
+      return { width, height };
+    }
+    if (size > available) return null;
+    offset = payload + size + (size & 1);
+  }
+  return null;
+}
+
+function readPngDimensions(bytes) {
+  if (!bytes || bytes.length < 24) return null;
+  if (
+    bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47
+    || bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a
+  ) {
+    return null;
+  }
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) return null;
+  const width = readU32Be(bytes, 16);
+  const height = readU32Be(bytes, 20);
+  if (width <= 0 || height <= 0) return null;
+  return { width, height };
+}
+
+function imageHeaderDimensions(bytes, format) {
+  if (format === "jpeg") return readJpegDimensions(bytes);
+  if (format === "webp") return readWebpDimensions(bytes);
+  if (format === "png") return readPngDimensions(bytes);
+  return null;
+}
+
+function validateImageHeaderDimensions(bytes, format, name) {
+  const header = imageHeaderDimensions(bytes, format);
+  if (header) validateImageDimensions(header.width, header.height, name);
+}
+
 // PNGs decode straight from bytes so alpha is never premultiplied by a canvas. Valid interlaced
-// PNGs and files the browser rejects from this strict decoder fall back to the browser decoder
-// below (WebGL straight readback when available, otherwise the premultiplied 2D canvas path).
+// PNGs and environments without DecompressionStream return null and fall back to the browser
+// decoder below (WebGL straight readback when available, otherwise the premultiplied 2D canvas
+// path). Corrupt PNGs rejected by the strict decoder surface their error instead of falling back.
 async function decodePngExact(bytes, name) {
   let decoded;
   try {
@@ -249,7 +372,7 @@ async function decodePngExact(bytes, name) {
     if (error && error.code === "PNG_TOO_LARGE") {
       throw new Error(`Cannot decode ${name}: ${error.width}×${error.height} is too large. The maximum supported size is 2048×2048 pixels (${MAX_PIXELS} pixels).`);
     }
-    return null;
+    throw new Error(`Cannot decode ${name}: ${messageOf(error)}`);
   }
   if (!decoded) return null;
   validateImageDimensions(decoded.width, decoded.height, name);
@@ -261,11 +384,13 @@ async function decodePngExact(bytes, name) {
 
 // Read straight RGBA through WebGL with UNPACK_PREMULTIPLY_ALPHA_WEBGL disabled. A 2D canvas
 // premultiplies during drawImage/getImageData, which shifts semi-transparent channels and zeroes
-// RGB under alpha 0 ([68,85,102,128] -> [68,86,102,128], [0,0,255,0] -> [0,0,0,0]). Returns null
-// when WebGL or the texture size is unavailable so callers fall back to the canvas reader.
+// RGB under alpha 0 ([68,85,102,128] -> [68,86,102,128], [0,0,255,0] -> [0,0,0,0]). Returns
+// { rgba } on success or { rgba: null, reason } when WebGL or the texture size is unavailable so
+// callers fall back to the canvas reader.
 function readWebglPixels(source, width, height) {
+  const unavailable = (reason) => ({ rgba: null, reason });
   if (typeof document === "undefined" || !document || typeof document.createElement !== "function") {
-    return null;
+    return unavailable("webgl-unavailable");
   }
   let gl = null;
   try {
@@ -283,41 +408,48 @@ function readWebglPixels(source, width, height) {
   } catch {
     gl = null;
   }
-  if (!gl) return null;
+  if (!gl) return unavailable("webgl-unavailable");
   let texture = null;
   let framebuffer = null;
   try {
     const maxTexture = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
     if (Number.isFinite(maxTexture) && maxTexture > 0 && (width > maxTexture || height > maxTexture)) {
-      return null;
+      return unavailable("texture-too-large");
     }
     const viewportDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
-    if (viewportDims && (width > viewportDims[0] || height > viewportDims[1])) return null;
+    if (viewportDims && (width > viewportDims[0] || height > viewportDims[1])) {
+      return unavailable("texture-too-large");
+    }
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     if (typeof gl.UNPACK_COLORSPACE_CONVERSION_WEBGL === "number") {
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     }
     texture = gl.createTexture();
-    if (!texture) return null;
+    if (!texture) return unavailable("webgl-read-failed");
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    if (gl.getError() !== gl.NO_ERROR) return null;
+    if (gl.getError() !== gl.NO_ERROR) return unavailable("webgl-read-failed");
     framebuffer = gl.createFramebuffer();
-    if (!framebuffer) return null;
+    if (!framebuffer) return unavailable("webgl-read-failed");
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      return unavailable("webgl-read-failed");
+    }
     const bytes = new Uint8Array(width * height * 4);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
-    if (gl.getError() !== gl.NO_ERROR) return null;
-    return new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (gl.getError() !== gl.NO_ERROR) return unavailable("webgl-read-failed");
+    return {
+      rgba: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      reason: "",
+    };
   } catch {
-    return null;
+    return unavailable("webgl-read-failed");
   } finally {
     try {
       if (framebuffer) gl.deleteFramebuffer(framebuffer);
@@ -330,10 +462,15 @@ function readWebglPixels(source, width, height) {
   }
 }
 
+const PREMULTIPLIED_FALLBACK_NOTE = "straight-alpha unavailable (2D canvas premultiplied)";
+
 // Prefer the straight-alpha WebGL reader and fall back to the 2D canvas path when unavailable.
 function readRgbaPixels(source, width, height, name) {
   const exact = readWebglPixels(source, width, height);
-  if (exact) return { rgba: exact, straight: true };
+  if (exact.rgba) return { rgba: exact.rgba, straight: true, fallbackNote: "" };
+  const fallbackNote = exact.reason === "texture-too-large"
+    ? `${PREMULTIPLIED_FALLBACK_NOTE}; WebGL texture size limit`
+    : PREMULTIPLIED_FALLBACK_NOTE;
   let context = null;
   if (typeof OffscreenCanvas === "function") {
     try {
@@ -372,7 +509,7 @@ function readRgbaPixels(source, width, height, name) {
   if (!image || !image.data || image.data.length !== width * height * 4) {
     throw new Error(`Cannot decode ${name}: the image pixels could not be read.`);
   }
-  return { rgba: image.data, straight: false };
+  return { rgba: image.data, straight: false, fallbackNote };
 }
 
 function decodeWithImageElement(url, name) {
@@ -388,7 +525,8 @@ function decodeWithImageElement(url, name) {
           width,
           height,
           rgba: pixels.rgba,
-          decoder: pixels.straight ? "html-image-webgl-straight" : "html-image",
+          decoder: pixels.straight ? "html-image-webgl-straight" : "html-image-premultiplied",
+          fallbackNote: pixels.fallbackNote || "",
         });
       } catch (error) {
         reject(error);
@@ -400,6 +538,7 @@ function decodeWithImageElement(url, name) {
 }
 
 async function decodeImageBlob(blob, name, previewUrl, bytes, format) {
+  if (bytes) validateImageHeaderDimensions(bytes, format, name);
   if (format === "png" && bytes) {
     const exact = await decodePngExact(bytes, name);
     if (exact) return exact;
@@ -425,7 +564,8 @@ async function decodeImageBlob(blob, name, previewUrl, bytes, format) {
       width,
       height,
       rgba: pixels.rgba,
-      decoder: pixels.straight ? "createImageBitmap-webgl-straight" : "createImageBitmap",
+      decoder: pixels.straight ? "createImageBitmap-webgl-straight" : "createImageBitmap-premultiplied",
+      fallbackNote: pixels.fallbackNote || "",
     };
   } finally {
     if (typeof bitmap?.close === "function") {
@@ -438,10 +578,19 @@ async function decodeImageBlob(blob, name, previewUrl, bytes, format) {
   }
 }
 
+function decoderFallbackNote(image) {
+  if (!image || typeof image.decoder !== "string" || !image.decoder.endsWith("-premultiplied")) return "";
+  return image.fallbackNote || PREMULTIPLIED_FALLBACK_NOTE;
+}
+
 function updatePixelSourceLabel(image) {
-  pixelSource.textContent = image
-    ? `Source: ${image.name} · ${image.width}×${image.height} px`
-    : "Source: sample.png unavailable";
+  if (!image) {
+    pixelSource.textContent = "Source: sample.png unavailable";
+    return;
+  }
+  const note = decoderFallbackNote(image);
+  pixelSource.textContent = `Source: ${image.name} · ${image.width}×${image.height} px${note ? ` · ${note}` : ""}`;
+  if (note) announce(pixelSource.textContent);
 }
 
 function showPixelError(message) {
@@ -489,7 +638,8 @@ function updatePixel() {
   }
   const { x, y } = coords;
   if (x < 0 || y < 0 || x >= image.width || y >= image.height) {
-    pixelReadout.textContent = `Preview ${image.width}×${image.height} · valid X 0–${image.width - 1}, Y 0–${image.height - 1}`;
+    const note = decoderFallbackNote(image);
+    pixelReadout.textContent = `Preview ${image.width}×${image.height} · valid X 0–${image.width - 1}, Y 0–${image.height - 1}${note ? ` · ${note}` : ""}`;
     showPixelError(`Cannot determine: pixel (${x}, ${y}) is outside the ${image.width}×${image.height} image. Choose X 0–${image.width - 1} and Y 0–${image.height - 1}.`);
     return;
   }
@@ -518,7 +668,10 @@ function updatePixel() {
   pixelMarker.hidden = false;
   pixelMarker.style.left = `${((result.device.x + 0.5) / image.width) * 100}%`;
   pixelMarker.style.top = `${((result.device.y + 0.5) / image.height) * 100}%`;
-  pixelReadout.textContent = `Sampled device pixel (${result.device.x}, ${result.device.y}) of ${image.width}×${image.height} · rgba(${result.rgba.join(", ")})`;
+  const fallbackNote = decoderFallbackNote(image);
+  const readout = `Sampled device pixel (${result.device.x}, ${result.device.y}) of ${image.width}×${image.height} · rgba(${result.rgba.join(", ")})${fallbackNote ? ` · ${fallbackNote}` : ""}`;
+  pixelReadout.textContent = readout;
+  if (fallbackNote) announce(readout);
   markReadyIfComplete();
 }
 
@@ -555,7 +708,8 @@ function handlePreviewLoad() {
       height,
       rgba: pixels.rgba,
       format: "png",
-      decoder: pixels.straight ? "html-image-webgl-straight" : "html-image",
+      decoder: pixels.straight ? "html-image-webgl-straight" : "html-image-premultiplied",
+      fallbackNote: pixels.fallbackNote || "",
       previewSrc: sampleAssetUrl,
       name: "sample.png",
       kind: "sample",
@@ -622,6 +776,12 @@ async function onPixelFileChange() {
     showPixelError(`Cannot read ${name}: unsupported image format. Choose a PNG, JPEG or WebP image.`);
     return;
   }
+  try {
+    validateImageHeaderDimensions(bytes, format, name);
+  } catch (error) {
+    showPixelError(messageOf(error));
+    return;
+  }
   let blob;
   let previewUrl;
   try {
@@ -653,6 +813,7 @@ async function onPixelFileChange() {
     rgba: decoded.rgba,
     format,
     decoder: decoded.decoder,
+    fallbackNote: decoded.fallbackNote || "",
     previewSrc: previewUrl,
     name,
     kind: "file",
@@ -705,6 +866,7 @@ async function loadHandoffImage(path) {
       rgba: decoded.rgba,
       format: "png",
       decoder: decoded.decoder,
+      fallbackNote: decoded.fallbackNote || "",
       previewSrc: href,
       name: path.slice(GENERATED_PREFIX.length),
       kind: "generated",

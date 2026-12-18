@@ -14,6 +14,20 @@ const PAID_PRICE_LOW_USD = 0.008704;
 const DEFAULT_EVIDENCE = '/fast/scratch/rosebuttonapk/evidence/image-verify.json';
 const MOCK_SENTINEL = 'test-sentinel-token-verify-image';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_SOI = Buffer.from([0xff, 0xd8]);
+const RIFF_MAGIC = Buffer.from('RIFF', 'latin1');
+const WEBP_MAGIC = Buffer.from('WEBP', 'latin1');
+const JPEG_SOF_MARKERS = new Set([
+  0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+]);
+const SIDECAR_MAX_BYTES = 256 * 1024;
+const SIDECAR_SECRET_KEY = /^(?:authorization|proxy-authorization|api[_-]?key|access[_-]?token|token|bearer|secret|key|password|credential|signed[_-]?url|signature)$/i;
+const SIDECAR_SECRET_VALUE_PATTERNS = [
+  { label: 'bearer_token', regex: /\bbearer\s+\S+/i },
+  { label: 'op_uri', regex: /\bop:\/\//i },
+  { label: 'api_key_pattern', regex: /\bsk-[A-Za-z0-9_-]{16,}/i },
+  { label: 'signed_url_query', regex: /https?:\/\/[^\s]+\?[^\s]+/i },
+];
 
 // ---------------------------------------------------------------------------
 // CRC32 + independent strict PNG decoder
@@ -402,6 +416,546 @@ function flipChunkCrc(png, targetType) {
   throw new Error(`chunk ${targetType} not found`);
 }
 
+// ---------------------------------------------------------------------------
+// Magic sniffing + strict JPEG/WebP header parsers (zero deps)
+// ---------------------------------------------------------------------------
+function sniffImageFormat(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE)) return 'png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
+  if (
+    buf.length >= 12
+    && buf.subarray(0, 4).equals(RIFF_MAGIC)
+    && buf.subarray(8, 12).equals(WEBP_MAGIC)
+  ) return 'webp';
+  return null;
+}
+
+function mimeForImageFormat(format) {
+  if (format === 'png') return 'image/png';
+  if (format === 'jpeg') return 'image/jpeg';
+  if (format === 'webp') return 'image/webp';
+  return null;
+}
+
+function assertPixelLimit(kind, width, height) {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error(`${kind} invalid dimensions: zero width or height (${width}x${height})`);
+  }
+  if (width > MAX_PIXELS / height) {
+    throw new Error(`${kind} image ${width}x${height} exceeds MAX_PIXELS (${MAX_PIXELS})`);
+  }
+}
+
+function parseJpegHeader(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) {
+    throw new Error('JPEG bad SOI/magic');
+  }
+  let offset = 2;
+  let sof = null;
+  let sawSos = false;
+  let sawEoi = false;
+  let inScan = false;
+
+  const readSegmentLength = (label) => {
+    if (offset + 2 > buf.length) {
+      throw new Error(`JPEG truncated ${label} length at offset ${offset}`);
+    }
+    const len = buf.readUInt16BE(offset);
+    if (len < 2) {
+      throw new Error(`JPEG malformed ${label} segment length ${len} at offset ${offset}`);
+    }
+    if (offset + len > buf.length) {
+      throw new Error(`JPEG truncated ${label} segment: declares ${len} bytes at offset ${offset}, buffer has ${buf.length - offset}`);
+    }
+    return len;
+  };
+
+  while (offset < buf.length) {
+    if (inScan) {
+      let next = offset;
+      while (next < buf.length) {
+        if (buf[next] !== 0xff) {
+          next++;
+          continue;
+        }
+        let k = next + 1;
+        while (k < buf.length && buf[k] === 0xff) k++;
+        if (k >= buf.length) {
+          throw new Error('JPEG truncated entropy scan: dangling 0xFF marker prefix');
+        }
+        const m = buf[k];
+        if (m === 0x00) {
+          next = k + 1;
+          continue;
+        }
+        if (m >= 0xd0 && m <= 0xd7) {
+          next = k + 1;
+          continue;
+        }
+        if (m === 0xd9) {
+          sawEoi = true;
+          offset = k + 1;
+          inScan = false;
+          break;
+        }
+        offset = next;
+        inScan = false;
+        break;
+      }
+      if (sawEoi) break;
+      if (inScan) throw new Error('JPEG truncated entropy scan: missing EOI');
+      continue;
+    }
+
+    if (buf[offset] !== 0xff) {
+      throw new Error(`JPEG malformed: expected marker prefix 0xFF at offset ${offset}`);
+    }
+    while (offset < buf.length && buf[offset] === 0xff) offset++;
+    if (offset >= buf.length) throw new Error('JPEG truncated: dangling 0xFF marker prefix');
+    const marker = buf[offset++];
+    if (marker === 0x00) throw new Error('JPEG malformed: stuffed 0x00 outside scan data');
+    if (marker === 0xd8) throw new Error('JPEG duplicate SOI marker');
+    if (marker === 0xd9) {
+      if (!sof) throw new Error('JPEG missing SOF marker before EOI');
+      sawEoi = true;
+      break;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+
+    if (marker === 0xda) {
+      if (!sof) throw new Error('JPEG SOS marker appears before SOF (missing SOF)');
+      const len = readSegmentLength('SOS');
+      if (len < 6) throw new Error(`JPEG malformed SOS segment length ${len}`);
+      const ns = buf[offset + 2];
+      if (ns < 1 || ns > 4) throw new Error(`JPEG malformed SOS component count ${ns}`);
+      if (len !== 6 + 2 * ns) {
+        throw new Error(`JPEG malformed SOS segment length ${len} for ${ns} component(s)`);
+      }
+      offset += len;
+      sawSos = true;
+      inScan = true;
+      continue;
+    }
+
+    if (JPEG_SOF_MARKERS.has(marker)) {
+      if (sawSos) throw new Error('JPEG SOF marker appears after SOS');
+      if (sof) throw new Error('JPEG duplicate SOF marker');
+      const len = readSegmentLength('SOF');
+      if (len < 8) throw new Error(`JPEG malformed SOF segment length ${len}`);
+      const precision = buf[offset + 2];
+      const height = buf.readUInt16BE(offset + 3);
+      const width = buf.readUInt16BE(offset + 5);
+      const components = buf[offset + 7];
+      if (precision < 2 || precision > 16) {
+        throw new Error(`JPEG unsupported SOF sample precision ${precision}`);
+      }
+      if (components < 1 || components > 4) {
+        throw new Error(`JPEG malformed SOF component count ${components}`);
+      }
+      if (len !== 8 + 3 * components) {
+        throw new Error(`JPEG malformed SOF segment length ${len} for ${components} component(s)`);
+      }
+      if (width <= 0 || height <= 0) {
+        throw new Error(`JPEG invalid dimensions: zero width or height (${width}x${height})`);
+      }
+      assertPixelLimit('JPEG', width, height);
+      sof = { marker, precision, width, height, components };
+      offset += len;
+      continue;
+    }
+
+    const len = readSegmentLength(`marker 0x${marker.toString(16).padStart(2, '0')}`);
+    offset += len;
+  }
+
+  if (!sawEoi) throw new Error('JPEG truncated: missing EOI marker');
+  if (!sof) throw new Error('JPEG missing SOF marker');
+  if (!sawSos) throw new Error('JPEG missing SOS marker');
+  return {
+    format: 'jpeg',
+    mime: 'image/jpeg',
+    width: sof.width,
+    height: sof.height,
+    precision: sof.precision,
+    sof_marker: sof.marker,
+  };
+}
+
+function parseWebpHeader(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  if (
+    buf.length < 12
+    || !buf.subarray(0, 4).equals(RIFF_MAGIC)
+    || !buf.subarray(8, 12).equals(WEBP_MAGIC)
+  ) {
+    throw new Error('WebP bad RIFF/WEBP magic');
+  }
+  const riffSize = buf.readUInt32LE(4);
+  if (riffSize < 4) {
+    throw new Error(`WebP invalid RIFF size ${riffSize}: smaller than WEBP fourcc`);
+  }
+  if (riffSize + 8 !== buf.length) {
+    throw new Error(`WebP inconsistent RIFF size: declares ${riffSize} bytes (${riffSize + 8} total) but buffer has ${buf.length}`);
+  }
+  let offset = 12;
+  const end = buf.length;
+  let canvas = null;
+  let firstImageDims = null;
+  let sawImageChunk = false;
+  let sawAnmf = false;
+  const chunkNames = [];
+  let index = 0;
+
+  const setImageDims = (label, width, height) => {
+    if (width <= 0 || height <= 0) {
+      throw new Error(`WebP ${label} invalid dimensions: zero width or height (${width}x${height})`);
+    }
+    assertPixelLimit('WebP', width, height);
+    sawImageChunk = true;
+    if (!firstImageDims) firstImageDims = { width, height, chunk: label };
+  };
+
+  while (offset < end) {
+    if (offset + 8 > end) throw new Error(`WebP truncated chunk header at offset ${offset}`);
+    const fourcc = buf.toString('latin1', offset, offset + 4);
+    if (!/^[\x20-\x7e]{4}$/.test(fourcc)) {
+      throw new Error(`WebP invalid chunk fourcc at offset ${offset}`);
+    }
+    const size = buf.readUInt32LE(offset + 4);
+    const payloadStart = offset + 8;
+    const payloadEnd = payloadStart + size;
+    if (payloadEnd > end) {
+      throw new Error(`WebP truncated chunk ${fourcc.trim()}: declares ${size} bytes at offset ${offset}, buffer ends early`);
+    }
+    const paddedEnd = payloadEnd + (size & 1);
+    if (paddedEnd > end) {
+      throw new Error(`WebP misplaced padding: chunk ${fourcc.trim()} has odd size ${size} but is missing its pad byte`);
+    }
+    if ((size & 1) === 1 && buf[payloadEnd] !== 0x00) {
+      throw new Error(`WebP invalid padding byte 0x${buf[payloadEnd].toString(16).padStart(2, '0')} after chunk ${fourcc.trim()}`);
+    }
+    chunkNames.push(fourcc.trim());
+    index++;
+
+    if (fourcc === 'VP8X') {
+      if (index !== 1) throw new Error('WebP VP8X chunk must be the first chunk');
+      if (canvas) throw new Error('WebP duplicate VP8X chunk');
+      if (size < 10) throw new Error(`WebP truncated VP8X chunk: payload ${size} < 10`);
+      const width = 1 + (buf[payloadStart + 4] | (buf[payloadStart + 5] << 8) | (buf[payloadStart + 6] << 16));
+      const height = 1 + (buf[payloadStart + 7] | (buf[payloadStart + 8] << 8) | (buf[payloadStart + 9] << 16));
+      assertPixelLimit('WebP', width, height);
+      canvas = { width, height };
+    } else if (fourcc === 'VP8 ') {
+      if (size < 10) throw new Error(`WebP truncated VP8 chunk: payload ${size} < 10`);
+      if (buf[payloadStart + 3] !== 0x9d || buf[payloadStart + 4] !== 0x01 || buf[payloadStart + 5] !== 0x2a) {
+        throw new Error('WebP invalid VP8 start code signature');
+      }
+      if ((buf[payloadStart] & 0x01) !== 0) {
+        throw new Error('WebP invalid VP8 frame: keyframe bit not set');
+      }
+      const width = buf.readUInt16LE(payloadStart + 6) & 0x3fff;
+      const height = buf.readUInt16LE(payloadStart + 8) & 0x3fff;
+      setImageDims('VP8', width, height);
+    } else if (fourcc === 'VP8L') {
+      if (size < 5) throw new Error(`WebP truncated VP8L chunk: payload ${size} < 5`);
+      if (buf[payloadStart] !== 0x2f) throw new Error('WebP invalid VP8L signature byte');
+      const bits = buf.readUInt32LE(payloadStart + 1);
+      if ((bits >>> 29) !== 0) throw new Error('WebP unsupported VP8L version');
+      const width = 1 + (bits & 0x3fff);
+      const height = 1 + ((bits >>> 14) & 0x3fff);
+      setImageDims('VP8L', width, height);
+    } else if (fourcc === 'ANMF') {
+      if (size < 16) throw new Error(`WebP truncated ANMF chunk: payload ${size} < 16`);
+      const width = 1 + (buf[payloadStart + 6] | (buf[payloadStart + 7] << 8) | (buf[payloadStart + 8] << 16));
+      const height = 1 + (buf[payloadStart + 9] | (buf[payloadStart + 10] << 8) | (buf[payloadStart + 11] << 16));
+      if (width <= 0 || height <= 0) {
+        throw new Error(`WebP ANMF invalid dimensions: zero width or height (${width}x${height})`);
+      }
+      assertPixelLimit('WebP', width, height);
+      sawImageChunk = true;
+      sawAnmf = true;
+    }
+    offset = paddedEnd;
+  }
+
+  if (offset !== end) throw new Error(`WebP inconsistent chunk layout: ended at ${offset}, expected ${end}`);
+  if (sawAnmf && !canvas) throw new Error('WebP ANMF chunk requires VP8X canvas');
+  if (!sawImageChunk) throw new Error('WebP missing image-bearing chunk (VP8/VP8L/ANMF)');
+  const dims = canvas || firstImageDims;
+  if (!dims) throw new Error('WebP missing dimensions');
+  return {
+    format: 'webp',
+    mime: 'image/webp',
+    width: dims.width,
+    height: dims.height,
+    has_canvas: Boolean(canvas),
+    chunks: chunkNames,
+  };
+}
+
+function parseImageHeader(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  const format = sniffImageFormat(buf);
+  if (format === 'png') {
+    const img = decodePng(buf);
+    return { format, mime: 'image/png', width: img.width, height: img.height };
+  }
+  if (format === 'jpeg') return parseJpegHeader(buf);
+  if (format === 'webp') return parseWebpHeader(buf);
+  throw new Error('image magic not recognized (expected PNG, JPEG, or WebP)');
+}
+
+// ---------------------------------------------------------------------------
+// Minimal in-script JPEG/WebP byte-vector builders (no fixtures, no binaries)
+// ---------------------------------------------------------------------------
+function jpegSegment(marker, payload) {
+  const out = Buffer.alloc(payload.length + 4);
+  out[0] = 0xff;
+  out[1] = marker;
+  out.writeUInt16BE(payload.length + 2, 2);
+  payload.copy(out, 4);
+  return out;
+}
+
+function jpegSofPayload({ width, height, precision = 8, components = 1 }) {
+  const payload = Buffer.alloc(6 + 3 * components);
+  payload[0] = precision;
+  payload.writeUInt16BE(height, 1);
+  payload.writeUInt16BE(width, 3);
+  payload[5] = components;
+  for (let i = 0; i < components; i++) {
+    payload[6 + i * 3] = i + 1;
+    payload[6 + i * 3 + 1] = 0x11;
+    payload[6 + i * 3 + 2] = 0;
+  }
+  return payload;
+}
+
+function encodeMinimalJpeg({ width, height, precision = 8, sofMarker = 0xc0, components = 1, fillBytes = false }) {
+  const parts = [JPEG_SOI];
+  parts.push(jpegSegment(0xe0, Buffer.from('JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00', 'latin1')));
+  const dqtPayload = Buffer.alloc(65);
+  for (let i = 1; i < 65; i++) dqtPayload[i] = i;
+  parts.push(jpegSegment(0xdb, dqtPayload));
+  const sofSegment = jpegSegment(sofMarker, jpegSofPayload({ width, height, precision, components }));
+  if (fillBytes) parts.push(Buffer.from([0xff]), sofSegment);
+  else parts.push(sofSegment);
+  const sosPayload = Buffer.alloc(1 + 2 * components + 3);
+  sosPayload[0] = components;
+  for (let i = 0; i < components; i++) {
+    sosPayload[1 + i * 2] = i + 1;
+    sosPayload[2 + i * 2] = 0;
+  }
+  sosPayload[1 + 2 * components] = 0;
+  sosPayload[2 + 2 * components] = 63;
+  sosPayload[3 + 2 * components] = 0;
+  parts.push(jpegSegment(0xda, sosPayload));
+  parts.push(Buffer.from([0x12, 0x34, 0xff, 0x00, 0x56, 0x78]));
+  parts.push(Buffer.from([0xff, 0xd9]));
+  return Buffer.concat(parts);
+}
+
+function riffChunkHeader(fourcc, size) {
+  const header = Buffer.alloc(8);
+  header.write(fourcc, 0, 4, 'ascii');
+  header.writeUInt32LE(size, 4);
+  return header;
+}
+
+function riffChunk(fourcc, payload) {
+  const parts = [riffChunkHeader(fourcc, payload.length), payload];
+  if (payload.length % 2 === 1) parts.push(Buffer.from([0x00]));
+  return Buffer.concat(parts);
+}
+
+function encodeWebp(chunks) {
+  const body = Buffer.concat(chunks);
+  return encodeWebpBody(body);
+}
+
+function encodeWebpBody(body) {
+  const header = Buffer.alloc(12);
+  header.write('RIFF', 0, 4, 'ascii');
+  header.writeUInt32LE(4 + body.length, 4);
+  header.write('WEBP', 8, 4, 'ascii');
+  return Buffer.concat([header, body]);
+}
+
+function encodeVp8Payload({ width, height, keyframe = true }) {
+  const payload = Buffer.alloc(10);
+  payload[0] = keyframe ? 0x10 : 0x11;
+  payload[3] = 0x9d;
+  payload[4] = 0x01;
+  payload[5] = 0x2a;
+  payload.writeUInt16LE(width & 0x3fff, 6);
+  payload.writeUInt16LE(height & 0x3fff, 8);
+  return payload;
+}
+
+function encodeVp8lPayload({ width, height }) {
+  const payload = Buffer.alloc(5);
+  payload[0] = 0x2f;
+  const bits = (((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14)) >>> 0;
+  payload.writeUInt32LE(bits, 1);
+  return payload;
+}
+
+function encodeVp8xPayload({ width, height }) {
+  const payload = Buffer.alloc(10);
+  const w = (width - 1) & 0xffffff;
+  const h = (height - 1) & 0xffffff;
+  payload[4] = w & 0xff;
+  payload[5] = (w >> 8) & 0xff;
+  payload[6] = (w >> 16) & 0xff;
+  payload[7] = h & 0xff;
+  payload[8] = (h >> 8) & 0xff;
+  payload[9] = (h >> 16) & 0xff;
+  return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Generated-asset sidecar contract validator (mirrors GeneratedImageStore.kt)
+// ---------------------------------------------------------------------------
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function assertSafeSidecarProvenance(value, path = '$') {
+  if (typeof value === 'string') {
+    for (const pattern of SIDECAR_SECRET_VALUE_PATTERNS) {
+      if (pattern.regex.test(value)) {
+        throw new Error(`sidecar unsafe provenance value (pattern=${pattern.label}) at ${path}`);
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) assertSafeSidecarProvenance(value[i], `${path}[${i}]`);
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, nested] of Object.entries(value)) {
+      if (SIDECAR_SECRET_KEY.test(key)) {
+        throw new Error(`sidecar unsafe provenance key (pattern=secret_key) at ${path}.${key}`);
+      }
+      assertSafeSidecarProvenance(nested, `${path}.${key}`);
+    }
+  }
+}
+
+function validateGeneratedAssetSidecar(sidecar, assetBytes, options = {}) {
+  if (!isPlainObject(sidecar)) throw new Error('sidecar required field: root must be a JSON object');
+  const serialized = `${JSON.stringify(sidecar, null, 2)}\n`;
+  const sidecarBytes = Buffer.byteLength(serialized, 'utf8');
+  if (sidecarBytes > SIDECAR_MAX_BYTES) {
+    throw new Error(`sidecar size cap exceeded: ${sidecarBytes} bytes > ${SIDECAR_MAX_BYTES} bytes (256 KiB)`);
+  }
+  if (!Number.isInteger(sidecar.schema_version) || sidecar.schema_version !== 1) {
+    throw new Error('sidecar required field schema_version must be integer 1');
+  }
+  if (sidecar.kind !== 'image') throw new Error('sidecar required field kind must be "image"');
+  if (sidecar.synthetic !== true) throw new Error('sidecar required field synthetic must be true');
+  if (sidecar.provider !== 'amr') throw new Error('sidecar required field provider must be "amr"');
+  if (typeof sidecar.model !== 'string' || sidecar.model.trim().length === 0) {
+    throw new Error('sidecar required field model must be a non-empty string');
+  }
+  if (!isPlainObject(sidecar.request)) throw new Error('sidecar required field request must be an object');
+  if (typeof sidecar.request.prompt !== 'string' || sidecar.request.prompt.trim().length === 0) {
+    throw new Error('sidecar required field request.prompt must be a non-empty string');
+  }
+  if (
+    typeof sidecar.provider_task_id !== 'string'
+    || !/^[A-Za-z0-9._-]{1,128}$/.test(sidecar.provider_task_id)
+    || sidecar.provider_task_id === '.'
+    || sidecar.provider_task_id === '..'
+  ) {
+    throw new Error('sidecar required field provider_task_id is missing or invalid');
+  }
+  if (typeof sidecar.evidence !== 'string' || sidecar.evidence.trim().length === 0) {
+    throw new Error('sidecar required field evidence must be a non-empty string');
+  }
+  if (!isPlainObject(sidecar.opdomp)) throw new Error('sidecar required field opdomp must be an object');
+
+  const isoInstant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+  const timestampKeys = ['started_at', 'finished_at', 'created_at', 'updated_at'];
+  if (!timestampKeys.some((key) => key in sidecar)) {
+    throw new Error('sidecar required timestamps (started_at/finished_at or created_at/updated_at)');
+  }
+  for (const key of timestampKeys) {
+    if (!(key in sidecar)) continue;
+    if (typeof sidecar[key] !== 'string' || !isoInstant.test(sidecar[key])) {
+      throw new Error(`sidecar invalid ISO timestamp in ${key}`);
+    }
+  }
+
+  const output = sidecar.output;
+  if (!isPlainObject(output)) throw new Error('sidecar required field output must be an object');
+  const name = output.name;
+  if (
+    typeof name !== 'string'
+    || !/^[A-Za-z0-9._-]{1,80}$/.test(name)
+    || name === '.'
+    || name === '..'
+    || name.includes('..')
+    || name.includes('/')
+    || name.includes('\\')
+  ) {
+    throw new Error('sidecar output.name must be a safe basename without traversal');
+  }
+  if (options.expectedName !== undefined && name !== options.expectedName) {
+    throw new Error(`sidecar output.name ${JSON.stringify(name)} does not match expected asset name ${JSON.stringify(options.expectedName)}`);
+  }
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0 || dot === name.length - 1) throw new Error('sidecar output.name missing file extension');
+  const ext = name.slice(dot + 1).toLowerCase();
+  const extMime = ext === 'png' ? 'image/png'
+    : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg'
+      : ext === 'webp' ? 'image/webp'
+        : null;
+  if (!extMime) throw new Error(`sidecar output.name unsupported extension "${ext}"`);
+
+  if (typeof output.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(output.sha256)) {
+    throw new Error('sidecar output.sha256 must be a lowercase 64-hex digest');
+  }
+  if (!Number.isInteger(output.bytes) || output.bytes <= 0) {
+    throw new Error('sidecar output.bytes must be a positive integer');
+  }
+  const buf = Buffer.isBuffer(assetBytes) ? assetBytes : Buffer.from(assetBytes);
+  const header = parseImageHeader(buf);
+  if (output.bytes !== buf.length) {
+    throw new Error(`sidecar output.bytes ${output.bytes} does not match asset byte length ${buf.length}`);
+  }
+  const actualSha = sha256Hex(buf);
+  if (output.sha256 !== actualSha) {
+    throw new Error('sidecar output.sha256 does not match asset bytes');
+  }
+  if (header.mime !== extMime) {
+    throw new Error(`sidecar extension/magic mismatch: name implies ${extMime}, asset magic is ${header.mime}`);
+  }
+  for (const dimKey of ['width', 'height']) {
+    const val = output[dimKey];
+    if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0) {
+      throw new Error(`sidecar output.${dimKey} must be a positive integer (got ${JSON.stringify(val)})`);
+    }
+  }
+  if (output.width !== header.width || output.height !== header.height) {
+    throw new Error(`sidecar output dimensions ${output.width}x${output.height} do not match header ${header.width}x${header.height}`);
+  }
+  assertSafeSidecarProvenance(sidecar);
+  return {
+    name,
+    format: header.format,
+    mime: header.mime,
+    width: header.width,
+    height: header.height,
+    bytes: buf.length,
+    sha256: actualSha,
+    sidecar_bytes: sidecarBytes,
+  };
+}
+
 function sha256Hex(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
@@ -522,6 +1076,9 @@ function createEvidence({ root, mode }) {
     fixtures: [],
     pixel_parity: {},
     color_parity: {},
+    jpeg_webp: {},
+    generated_asset_contract: {},
+    studio_inspector: {},
     mock_amr: { requests: 0, gets: 0, posts: 0 },
     secret_scan: { ok: false },
     paid: { enabled: false, submit_count: 0, post_count: 0, pricing_usd_low: PAID_PRICE_LOW_USD },
@@ -1262,6 +1819,633 @@ async function checkMockAmr({ fixturesDir, evidence }) {
   return { detail: `catalog gpt-image-2.6-flare validated (15 aspect/resolution pairs, quality low default, png default, pricing low $0.008704, size enum, route ${route}); ${dryRunResults.length} dry-run validator cases passed; loopback GET status=200 GETs=${state.gets} POSTs=${state.posts} token_echoed=false` };
 }
 
+async function checkJpegWebpHeaderContracts({ root, evidence }) {
+  const problems = [];
+  const vectors = [];
+  const recordVector = (name, buf, expected) => {
+    const format = sniffImageFormat(buf);
+    const mime = mimeForImageFormat(format);
+    let header = null;
+    let error = null;
+    try {
+      header = parseImageHeader(buf);
+    } catch (err) {
+      error = sanitizeSecretText(err?.message || String(err));
+      problems.push(`${name}: valid vector failed header parse: ${error}`);
+    }
+    const ok = Boolean(header)
+      && format === expected.format
+      && mime === expected.mime
+      && header.mime === expected.mime
+      && header.width === expected.width
+      && header.height === expected.height;
+    if (header && !ok) {
+      problems.push(`${name}: expected ${expected.format}/${expected.mime} ${expected.width}x${expected.height}, got ${format}/${mime} ${header.width}x${header.height}`);
+    }
+    vectors.push({
+      name,
+      format,
+      mime,
+      width: header?.width ?? null,
+      height: header?.height ?? null,
+      bytes: buf.length,
+      expected,
+      ok,
+      error,
+      buf,
+    });
+  };
+
+  const pngBytes = encodePng({ width: 17, height: 9, bitDepth: 8, colorType: 2, raw: makeRgb8Raw(17, 9, [200, 30, 40]) });
+  const jpeg17 = encodeMinimalJpeg({ width: 17, height: 9, sofMarker: 0xc0, fillBytes: true });
+  const jpeg1024 = encodeMinimalJpeg({ width: 1024, height: 768, sofMarker: 0xc2 });
+  const webpVp8 = encodeWebp([riffChunk('VP8 ', encodeVp8Payload({ width: 17, height: 9 }))]);
+  const webpVp8l = encodeWebp([riffChunk('VP8L', encodeVp8lPayload({ width: 1024, height: 768 }))]);
+  const webpVp8x = encodeWebp([
+    riffChunk('VP8X', encodeVp8xPayload({ width: 1024, height: 768 })),
+    riffChunk('VP8L', encodeVp8lPayload({ width: 1024, height: 768 })),
+  ]);
+
+  recordVector('png_17x9', pngBytes, { format: 'png', mime: 'image/png', width: 17, height: 9 });
+  recordVector('jpeg_17x9_sof0_fill', jpeg17, { format: 'jpeg', mime: 'image/jpeg', width: 17, height: 9 });
+  recordVector('jpeg_1024x768_sof2', jpeg1024, { format: 'jpeg', mime: 'image/jpeg', width: 1024, height: 768 });
+  recordVector('webp_vp8_17x9', webpVp8, { format: 'webp', mime: 'image/webp', width: 17, height: 9 });
+  recordVector('webp_vp8l_1024x768', webpVp8l, { format: 'webp', mime: 'image/webp', width: 1024, height: 768 });
+  recordVector('webp_vp8x_1024x768', webpVp8x, { format: 'webp', mime: 'image/webp', width: 1024, height: 768 });
+
+  const inspectorPath = join(root, 'app/src/main/assets/studio/inspector.js');
+  if (!existsSync(inspectorPath)) {
+    throw new Error(`studio inspector asset missing at ${inspectorPath}`);
+  }
+  const inspector = await import(pathToFileURL(inspectorPath).href);
+  if (typeof inspector.sniffImageType !== 'function' || typeof inspector.mimeForFormat !== 'function') {
+    throw new Error('studio inspector.js does not export sniffImageType/mimeForFormat');
+  }
+  const inspectorCases = [];
+  for (const vec of vectors) {
+    if (!vec.buf) continue;
+    const sniffed = inspector.sniffImageType(new Uint8Array(vec.buf));
+    const inspectedMime = inspector.mimeForFormat(sniffed);
+    const ok = sniffed === vec.format && inspectedMime === vec.mime;
+    if (!ok) {
+      problems.push(`${vec.name}: inspector sniff/mime got ${JSON.stringify(sniffed)}/${JSON.stringify(inspectedMime)}, expected ${vec.format}/${vec.mime}`);
+    }
+    inspectorCases.push({ name: vec.name, sniffed, mime: inspectedMime, ok });
+  }
+  const unknownSniff = inspector.sniffImageType(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]));
+  const unknownOk = unknownSniff === null && inspector.mimeForFormat(unknownSniff) === '';
+  if (!unknownOk) problems.push('inspector sniffImageType(rejected GIF magic) must return null and mimeForFormat(null) must return empty string');
+  inspectorCases.push({ name: 'unsupported_gif_magic', sniffed: unknownSniff, mime: inspector.mimeForFormat(unknownSniff), ok: unknownOk });
+
+  const zeroWidthJpeg = encodeMinimalJpeg({ width: 0, height: 9 });
+  const oversizedJpeg = encodeMinimalJpeg({ width: 8192, height: 4097 });
+  const jpegSofAfterSos = Buffer.concat([
+    JPEG_SOI,
+    jpegSegment(0xda, Buffer.from([1, 1, 0, 0, 63, 0])),
+    jpegSegment(0xc0, jpegSofPayload({ width: 17, height: 9, components: 1 })),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+  const jpegMissingSof = Buffer.concat([
+    JPEG_SOI,
+    jpegSegment(0xe0, Buffer.from('JFIF\0', 'latin1')),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+  const jpegTruncatedSof = Buffer.concat([
+    JPEG_SOI,
+    Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x09]),
+  ]);
+  const jpegMalformedLength = Buffer.concat([
+    JPEG_SOI,
+    Buffer.from([0xff, 0xc0, 0x00, 0x01, 0x00]),
+  ]);
+  const jpegTruncatedSegment = Buffer.concat([
+    JPEG_SOI,
+    Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]),
+  ]);
+
+  const zeroDimsWebp = encodeWebp([riffChunk('VP8 ', encodeVp8Payload({ width: 0, height: 9 }))]);
+  const oversizedWebp = encodeWebp([
+    riffChunk('VP8X', encodeVp8xPayload({ width: 8192, height: 4097 })),
+    riffChunk('VP8 ', encodeVp8Payload({ width: 17, height: 9 })),
+  ]);
+  const badVp8SigPayload = encodeVp8Payload({ width: 17, height: 9 });
+  badVp8SigPayload[5] = 0x2b;
+  const invalidVp8SigWebp = encodeWebp([riffChunk('VP8 ', badVp8SigPayload)]);
+  const badVp8lSigPayload = encodeVp8lPayload({ width: 17, height: 9 });
+  badVp8lSigPayload[0] = 0x2e;
+  const invalidVp8lSigWebp = encodeWebp([riffChunk('VP8L', badVp8lSigPayload)]);
+  const missingImageChunkWebp = encodeWebp([riffChunk('VP8X', encodeVp8xPayload({ width: 17, height: 9 }))]);
+  const oddVp8Payload = Buffer.concat([encodeVp8Payload({ width: 17, height: 9 }), Buffer.from([0x00])]);
+  const missingPadWebp = encodeWebpBody(Buffer.concat([riffChunkHeader('VP8 ', oddVp8Payload.length), oddVp8Payload]));
+  const badPadWebp = encodeWebpBody(Buffer.concat([
+    riffChunkHeader('VP8 ', oddVp8Payload.length),
+    oddVp8Payload,
+    Buffer.from([0x7f]),
+  ]));
+  const vp8Payload = encodeVp8Payload({ width: 17, height: 9 });
+  const truncatedChunkWebp = encodeWebpBody(Buffer.concat([
+    riffChunkHeader('VP8 ', vp8Payload.length),
+    vp8Payload.subarray(0, 6),
+  ]));
+  const badRiffSizeWebp = Buffer.from(webpVp8);
+  badRiffSizeWebp.writeUInt32LE(badRiffSizeWebp.readUInt32LE(4) + 10, 4);
+  const badWebpMagic = Buffer.from(webpVp8);
+  badWebpMagic.write('WEBQ', 8, 4, 'ascii');
+  const badJpegMagic = Buffer.from([0x00, 0xd8, 0xff, 0xe0]);
+  const badPngMagic = Buffer.from(pngBytes);
+  badPngMagic[0] = 0x00;
+  const truncatedPng = pngBytes.subarray(0, 20);
+  const zeroDimsPng = encodePng({ width: 0, height: 4, raw: Buffer.alloc(0) });
+  const oversizedPng = encodePng({ width: 8192, height: 4097, raw: Buffer.alloc(0) });
+
+  const negativeCases = [
+    { name: 'png_bad_magic', format: 'png', buffer: badPngMagic, pattern: /magic/i },
+    { name: 'png_truncated_ihdr', format: 'png', buffer: truncatedPng, pattern: /truncated/i },
+    { name: 'png_zero_dims', format: 'png', buffer: zeroDimsPng, pattern: /zero/i },
+    { name: 'png_oversized_over_max_pixels', format: 'png', buffer: oversizedPng, pattern: /MAX_PIXELS|pixel/i },
+    { name: 'jpeg_bad_magic', format: 'jpeg', buffer: badJpegMagic, pattern: /magic/i },
+    { name: 'jpeg_truncated_sof', format: 'jpeg', buffer: jpegTruncatedSof, pattern: /JPEG truncated SOF/i },
+    { name: 'jpeg_zero_dims', format: 'jpeg', buffer: zeroWidthJpeg, pattern: /zero/i },
+    { name: 'jpeg_oversized_over_max_pixels', format: 'jpeg', buffer: oversizedJpeg, pattern: /MAX_PIXELS|pixel/i },
+    { name: 'jpeg_sof_after_sos', format: 'jpeg', buffer: jpegSofAfterSos, pattern: /SOS|SOF/i },
+    { name: 'jpeg_missing_sof', format: 'jpeg', buffer: jpegMissingSof, pattern: /missing SOF/i },
+    { name: 'jpeg_malformed_length', format: 'jpeg', buffer: jpegMalformedLength, pattern: /malformed.*length|length/i },
+    { name: 'jpeg_truncated_segment', format: 'jpeg', buffer: jpegTruncatedSegment, pattern: /truncated/i },
+    { name: 'jpeg_missing_eoi', format: 'jpeg', buffer: jpeg17.subarray(0, jpeg17.length - 2), pattern: /truncated|EOI|missing/i },
+    { name: 'webp_bad_magic', format: 'webp', buffer: badWebpMagic, pattern: /magic/i },
+    { name: 'webp_bad_riff_size', format: 'webp', buffer: badRiffSizeWebp, pattern: /RIFF size/i },
+    { name: 'webp_truncated_chunk', format: 'webp', buffer: truncatedChunkWebp, pattern: /truncated chunk/i },
+    { name: 'webp_zero_dims', format: 'webp', buffer: zeroDimsWebp, pattern: /zero/i },
+    { name: 'webp_oversized_over_max_pixels', format: 'webp', buffer: oversizedWebp, pattern: /MAX_PIXELS|pixel/i },
+    { name: 'webp_invalid_vp8_signature', format: 'webp', buffer: invalidVp8SigWebp, pattern: /VP8.*signature/i },
+    { name: 'webp_invalid_vp8l_signature', format: 'webp', buffer: invalidVp8lSigWebp, pattern: /VP8L.*signature/i },
+    { name: 'webp_missing_image_chunk', format: 'webp', buffer: missingImageChunkWebp, pattern: /image-bearing chunk/i },
+    { name: 'webp_misplaced_padding', format: 'webp', buffer: missingPadWebp, pattern: /padding/i },
+    { name: 'webp_invalid_padding_byte', format: 'webp', buffer: badPadWebp, pattern: /padding/i },
+  ];
+
+  const negativeResults = [];
+  for (const testCase of negativeCases) {
+    let rejected = false;
+    let error = null;
+    let patternOk = false;
+    try {
+      parseImageHeader(testCase.buffer);
+      problems.push(`${testCase.name}: malformed ${testCase.format} was accepted`);
+    } catch (err) {
+      rejected = true;
+      error = sanitizeSecretText(err?.message || String(err)).slice(0, 160);
+      patternOk = testCase.pattern.test(err?.message || '');
+      if (!rejected || !patternOk) {
+        problems.push(`${testCase.name}: error "${error}" did not match ${testCase.pattern}`);
+      }
+    }
+    negativeResults.push({
+      name: testCase.name,
+      format: testCase.format,
+      rejected,
+      error,
+      pattern: String(testCase.pattern),
+      ok: rejected && patternOk,
+    });
+  }
+
+  const validSummary = vectors.map(({ buf, ...rest }) => rest);
+  const inspectorOk = inspectorCases.every((c) => c.ok);
+  evidence.jpeg_webp = {
+    max_pixels: MAX_PIXELS,
+    magic: { png: '89504e470d0a1a0a', jpeg: 'ffd8ff', webp: 'RIFF....WEBP' },
+    valid_vectors: validSummary,
+    inspector: {
+      path: inspectorPath,
+      checked: inspectorCases.length - 1,
+      agreed: inspectorCases.filter((c) => c.ok && c.name !== 'unsupported_gif_magic').length,
+      unsupported_gif_rejected: unknownOk,
+      cases: inspectorCases,
+      ok: inspectorOk,
+    },
+    negative_cases: negativeResults,
+    limits: {
+      pixel_decode: false,
+      note: 'JPEG/WebP headers and container chunks validated structurally; no JPEG/WebP pixel decode in Node',
+    },
+    ok: problems.length === 0,
+  };
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  return { detail: `${vectors.length} valid PNG/JPEG/WebP vectors verified (17x9 and 1024x768); inspector sniffImageType/mimeForFormat agreed ${inspectorCases.length - 1}/${inspectorCases.length - 1}; ${negativeResults.length} malformed cases rejected` };
+}
+
+async function checkStudioInspectorParity({ root, golden, evidence }) {
+  const inspectorPath = join(root, 'app/src/main/assets/studio/inspector.js');
+  if (!existsSync(inspectorPath)) throw new Error(`studio inspector missing at ${inspectorPath}`);
+  const mod = await import(pathToFileURL(inspectorPath).href);
+  const problems = [];
+  const same = (label, actual, expected) => {
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      problems.push(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+      return false;
+    }
+    return true;
+  };
+  const width = 4;
+  const height = 2;
+  const data = new Uint8ClampedArray([
+    68, 85, 102, 128, 0, 0, 255, 0, 68, 85, 102, 128, 255, 255, 255, 255,
+    0, 0, 255, 0, 10, 20, 30, 255, 68, 85, 102, 128, 0, 0, 0, 0,
+  ]);
+  const expectedPalette = [
+    { rgba: [68, 85, 102, 128], count: 3, share: 3 / 8 },
+    { rgba: [0, 0, 255, 0], count: 2, share: 2 / 8 },
+    { rgba: [0, 0, 0, 0], count: 1, share: 1 / 8 },
+    { rgba: [10, 20, 30, 255], count: 1, share: 1 / 8 },
+    { rgba: [255, 255, 255, 255], count: 1, share: 1 / 8 },
+  ];
+  const palette = mod.paletteFromRgba(data, width, height, { topK: 8 });
+  same('paletteFromRgba(topK=8)', palette, expectedPalette);
+  same('paletteFromRgba(topK=2)', mod.paletteFromRgba(data, width, height, { topK: 2 }), expectedPalette.slice(0, 2));
+  same('alphaStats', mod.alphaStats(data), {
+    min: 0,
+    max: 255,
+    transparentShare: 3 / 8,
+    opaqueShare: 2 / 8,
+    translucentShare: 3 / 8,
+  });
+  const regions = mod.regionMeans(data, width, height, 2, 2).map((cell) => [cell.row, cell.col, cell.count, cell.rgba]);
+  same('regionMeans(2x2)', regions, [
+    [0, 0, 2, [34, 43, 179, 64]],
+    [0, 1, 2, [162, 170, 179, 192]],
+    [1, 0, 2, [5, 10, 143, 128]],
+    [1, 1, 2, [34, 43, 51, 64]],
+  ]);
+  const small = new Uint8ClampedArray([10, 20, 30, 40]);
+  const emptyCells = mod.regionMeans(small, 1, 1, 3, 3);
+  const nonEmpty = emptyCells.filter((cell) => cell.count > 0);
+  if (emptyCells.length !== 9 || nonEmpty.length !== 1 || nonEmpty[0].row !== 2 || nonEmpty[0].col !== 2 ||
+      JSON.stringify(nonEmpty[0].rgba) !== JSON.stringify([10, 20, 30, 40])) {
+    problems.push(`regionMeans empty-cell contract failed: ${JSON.stringify(emptyCells)}`);
+  }
+  same('sampleRgba(1,0)', mod.sampleRgba(data, width, height, 1, 0), { ok: true, rgba: [0, 0, 255, 0] });
+  const outside = mod.sampleRgba(data, width, height, width, 0);
+  if (outside.ok !== false || !/outside|Cannot determine/i.test(outside.message || '')) {
+    problems.push(`sampleRgba out-of-range contract failed: ${JSON.stringify(outside)}`);
+  }
+  const fractional = mod.sampleRgba(data, width, height, 0.5, 0);
+  if (fractional.ok !== false || !/whole numbers|Cannot determine/i.test(fractional.message || '')) {
+    problems.push(`sampleRgba fractional-coordinate contract failed: ${JSON.stringify(fractional)}`);
+  }
+  const analysis = mod.analyzeRgba(data, width, height, { topK: 8 });
+  same('analyzeRgba summary', {
+    width: analysis.width,
+    height: analysis.height,
+    pixelCount: analysis.pixelCount,
+    alpha: analysis.alpha,
+    palette: analysis.palette,
+    regions: analysis.regions,
+  }, {
+    width,
+    height,
+    pixelCount: width * height,
+    alpha: mod.alphaStats(data),
+    palette: expectedPalette,
+    regions: mod.regionMeans(data, width, height, 3, 3),
+  });
+  const rows = mod.formatRgbaRows(68, 85, 102, 128);
+  const rowIds = Array.isArray(rows) ? rows.map((row) => row.id) : [];
+  if (!Array.isArray(rows) || rows.length !== 43 || !arraysEqual(rowIds, golden.registry_ids)) {
+    problems.push(`formatRgbaRows must return 43 rows in registry order, got ${rows.length}`);
+  } else {
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    if (byId.get('hex8')?.text !== '#44556680') problems.push(`formatRgbaRows hex8 expected #44556680, got ${JSON.stringify(byId.get('hex8')?.text)}`);
+    if (byId.get('rgb')?.text !== 'rgb(68 85 102 / 0.502)') problems.push(`formatRgbaRows rgb expected rgb(68 85 102 / 0.502), got ${JSON.stringify(byId.get('rgb')?.text)}`);
+    if (typeof byId.get('nearest-name')?.text !== 'string' || byId.get('nearest-name').text.length === 0) {
+      problems.push('formatRgbaRows nearest-name missing');
+    }
+  }
+  const sniff = mod.sniffImageType;
+  const mime = mod.mimeForFormat;
+  if (typeof sniff !== 'function' || typeof mime !== 'function') {
+    problems.push('studio inspector must export sniffImageType and mimeForFormat');
+  } else {
+    const png = Buffer.from(PNG_SIGNATURE);
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+    const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x04, 0x00, 0x00, 0x00]), Buffer.from('WEBP')]);
+    same('sniffImageType formats', [sniff(png), sniff(jpeg), sniff(webp), sniff(Buffer.from('GIF89a'))], ['png', 'jpeg', 'webp', null]);
+    same('mimeForFormat', [mime('png'), mime('jpeg'), mime('webp'), mime('gif')], ['image/png', 'image/jpeg', 'image/webp', '']);
+  }
+  let dimensionHeaders = null;
+  if (typeof mod.sniffImageDimensions === 'function') {
+    const jpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x09, 0x00, 0x11, ...Array(10).fill(0)]);
+    const webpHeader = Buffer.alloc(30);
+    webpHeader.write('RIFF', 0, 'latin1');
+    webpHeader.writeUInt32LE(22, 4);
+    webpHeader.write('WEBP', 8, 'latin1');
+    webpHeader.write('VP8 ', 12, 'latin1');
+    webpHeader.writeUInt32LE(10, 16);
+    webpHeader[23] = 0x9d;
+    webpHeader[24] = 0x01;
+    webpHeader[25] = 0x2a;
+    webpHeader[26] = 17;
+    webpHeader[27] = 0;
+    webpHeader[28] = 9;
+    webpHeader[29] = 0;
+    dimensionHeaders = {
+      jpeg: mod.sniffImageDimensions(jpegHeader),
+      webp: mod.sniffImageDimensions(webpHeader),
+    };
+    same('sniffImageDimensions jpeg 17x9', dimensionHeaders.jpeg, { width: 17, height: 9 });
+    same('sniffImageDimensions webp 17x9', dimensionHeaders.webp, { width: 17, height: 9 });
+  }
+  evidence.studio_inspector = {
+    inspector: inspectorPath,
+    palette_entries: Array.isArray(palette) ? palette.length : null,
+    alpha: mod.alphaStats(data),
+    regions: regions.length,
+    rows: rowIds.length,
+    sniff_dimensions: dimensionHeaders,
+    ok: problems.length === 0,
+  };
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  return {
+    detail: `studio inspector pure contracts exact (palette topK, alphaStats, regionMeans incl. empty cells, sampleRgba, analyzeRgba, 43-notation formatRgbaRows, sniff/mime${dimensionHeaders ? ', header dimensions' : ''})`,
+  };
+}
+
+async function checkGeneratedAssetSidecarContract({ evidence }) {
+  const problems = [];
+  const pngBytes = encodePng({ width: 17, height: 9, bitDepth: 8, colorType: 2, raw: makeRgb8Raw(17, 9, [200, 30, 40]) });
+  const jpegBytes = encodeMinimalJpeg({ width: 1024, height: 768, sofMarker: 0xc0 });
+  const webpBytes = encodeWebp([
+    riffChunk('VP8X', encodeVp8xPayload({ width: 1024, height: 768 })),
+    riffChunk('VP8L', encodeVp8lPayload({ width: 1024, height: 768 })),
+  ]);
+
+  const buildSidecar = (assetName, bytes, header) => ({
+    schema_version: 1,
+    kind: 'image',
+    role: 'cover',
+    platform: null,
+    provider: 'amr',
+    model: 'gpt-image-2.6-flare',
+    request: {
+      prompt: 'A solid pure red image (#FF0000), flat uniform, no gradients, no texture, no text.',
+      negative_prompt: null,
+      width: null,
+      height: null,
+      duration_seconds: null,
+      seed: null,
+      references: [],
+      aspect_ratio: '1:1',
+      resolution: '1K',
+      quality: 'low',
+      output_format: assetName.endsWith('.png') ? 'png' : assetName.endsWith('.webp') ? 'webp' : 'jpeg',
+    },
+    provider_task_id: 'task-verify-image-0001',
+    output: {
+      name: assetName,
+      sha256: sha256Hex(bytes),
+      bytes: bytes.length,
+      width: header.width,
+      height: header.height,
+      duration_seconds: null,
+      postprocess: [],
+    },
+    synthetic: true,
+    started_at: '2026-12-17T00:00:00Z',
+    finished_at: '2026-12-17T00:00:01Z',
+    evidence: 'empirically_tested',
+    opdomp: { tool: 'rosebuttonapk', transport: 'native' },
+  });
+
+  const assetSpecs = [
+    { name: 'image.png', bytes: pngBytes },
+    { name: 'image.jpg', bytes: jpegBytes },
+    { name: 'image.webp', bytes: webpBytes },
+  ];
+  const validCases = [];
+  const bases = new Map();
+  for (const spec of assetSpecs) {
+    const header = parseImageHeader(spec.bytes);
+    const sidecar = buildSidecar(spec.name, spec.bytes, header);
+    bases.set(spec.name, { sidecar, bytes: spec.bytes, header });
+    const summary = validateGeneratedAssetSidecar(sidecar, spec.bytes, { expectedName: spec.name });
+    const ok = summary.mime === header.mime
+      && summary.format === header.format
+      && summary.width === header.width
+      && summary.height === header.height
+      && summary.bytes === spec.bytes.length
+      && summary.name === spec.name;
+    if (!ok) problems.push(`${spec.name}: validator summary mismatch for ${header.format} ${header.width}x${header.height}`);
+    validCases.push({
+      name: spec.name,
+      format: header.format,
+      mime: header.mime,
+      width: header.width,
+      height: header.height,
+      asset_bytes: spec.bytes.length,
+      sidecar_bytes: summary.sidecar_bytes,
+      ok,
+    });
+  }
+
+  const pngBase = bases.get('image.png');
+  const clone = (value) => structuredClone(value);
+  const negativeCases = [
+    {
+      name: 'oversize_sidecar',
+      expected: 'sidecar_size_cap',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /sidecar size cap/i,
+      mutate: (s) => { s.request.prompt = 'a'.repeat(270 * 1024); },
+    },
+    {
+      name: 'wrong_name',
+      expected: 'expected_asset_name',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /expected asset name/i,
+      mutate: (s) => { s.output.name = 'other.png'; },
+    },
+    {
+      name: 'traversal_name',
+      expected: 'safe_basename',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /safe basename|traversal/i,
+      mutate: (s) => { s.output.name = '../x.png'; },
+    },
+    {
+      name: 'sha256_mismatch',
+      expected: 'sha256_match',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /sha256/i,
+      mutate: (s) => { s.output.sha256 = '0'.repeat(64); },
+    },
+    {
+      name: 'bytes_mismatch',
+      expected: 'bytes_match',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /output\.bytes/i,
+      mutate: (s) => { s.output.bytes = s.output.bytes + 1; },
+    },
+    {
+      name: 'extension_magic_mismatch',
+      expected: 'extension_magic_mime',
+      asset: pngBase,
+      expectedName: 'image.jpg',
+      pattern: /extension\/magic mismatch/i,
+      mutate: (s) => { s.output.name = 'image.jpg'; },
+    },
+    {
+      name: 'width_zero',
+      expected: 'positive_dimensions',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /output\.width.*positive integer/i,
+      mutate: (s) => { s.output.width = 0; },
+    },
+    {
+      name: 'height_negative',
+      expected: 'positive_dimensions',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /output\.height.*positive integer/i,
+      mutate: (s) => { s.output.height = -3; },
+    },
+    {
+      name: 'width_non_integer',
+      expected: 'positive_dimensions',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /output\.width.*positive integer/i,
+      mutate: (s) => { s.output.width = 17.5; },
+    },
+    {
+      name: 'dimension_mismatch',
+      expected: 'header_dimensions',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /do not match header/i,
+      mutate: (s) => { s.output.width = s.output.width + 1; },
+    },
+    {
+      name: 'missing_required_provider',
+      expected: 'required_field',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /required field provider/i,
+      mutate: (s) => { delete s.provider; },
+    },
+    {
+      name: 'missing_required_output',
+      expected: 'required_field',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /required field output/i,
+      mutate: (s) => { delete s.output; },
+    },
+    {
+      name: 'secret_marker_extra_field',
+      expected: 'unsafe_provenance_bearer_token',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /unsafe provenance.*bearer_token/i,
+      mutate: (s) => { s.note = `Bearer ${'dummy-token-value'} `; },
+    },
+    {
+      name: 'secret_key_field',
+      expected: 'unsafe_provenance_secret_key',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /unsafe provenance key.*secret_key/i,
+      mutate: (s) => { s.Authorization = 'dummy'; },
+    },
+    {
+      name: 'api_key_marker',
+      expected: 'unsafe_provenance_api_key_pattern',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /unsafe provenance.*api_key_pattern/i,
+      mutate: (s) => { s.request.parameters = { provider_note: `sk-${'A1b2C3d4E5f6G7h8I9j0K1'}` }; },
+    },
+    {
+      name: 'op_uri_marker',
+      expected: 'unsafe_provenance_op_uri',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /unsafe provenance.*op_uri/i,
+      mutate: (s) => { s.opdomp = { tool: 'rosebuttonapk', transport: 'native', source: `op://${'vault/item/credential'}` }; },
+    },
+    {
+      name: 'signed_url_query',
+      expected: 'unsafe_provenance_signed_url_query',
+      asset: pngBase,
+      expectedName: 'image.png',
+      pattern: /unsafe provenance.*signed_url_query/i,
+      mutate: (s) => { s.evidence = `https://${'cdn.example.test/a.png?Signature=abc'}`; },
+    },
+  ];
+
+  const negativeResults = [];
+  for (const testCase of negativeCases) {
+    const sidecar = clone(testCase.asset.sidecar);
+    testCase.mutate(sidecar);
+    let rejected = false;
+    let error = null;
+    let patternOk = false;
+    try {
+      validateGeneratedAssetSidecar(sidecar, testCase.asset.bytes, { expectedName: testCase.expectedName });
+      problems.push(`${testCase.name}: malformed sidecar was accepted`);
+    } catch (err) {
+      rejected = true;
+      const rawMessage = err?.message || String(err);
+      error = sanitizeSecretText(rawMessage).slice(0, 160);
+      patternOk = testCase.pattern.test(rawMessage);
+      if (!rejected || !patternOk) {
+        problems.push(`${testCase.name}: error "${error}" did not match expected ${testCase.expected}`);
+      }
+    }
+    negativeResults.push({
+      name: testCase.name,
+      expected: testCase.expected,
+      rejected,
+      error,
+      ok: rejected && patternOk,
+    });
+  }
+
+  const secretLabels = SIDECAR_SECRET_VALUE_PATTERNS.map((p) => p.label);
+  const secretNegativeNames = new Set([
+    'secret_marker_extra_field',
+    'secret_key_field',
+    'api_key_marker',
+    'op_uri_marker',
+    'signed_url_query',
+  ]);
+  const secretRejected = negativeResults.filter((r) => secretNegativeNames.has(r.name) && r.rejected).length;
+  evidence.generated_asset_contract = {
+    schema_version: 1,
+    sidecar_size_cap_bytes: SIDECAR_MAX_BYTES,
+    valid_cases: validCases,
+    negative_cases: negativeResults,
+    secret_guard: {
+      patterns: [...secretLabels, 'secret_key'],
+      negative_cases: secretNegativeNames.size,
+      rejected: secretRejected,
+      raw_values_logged: false,
+      ok: secretRejected === secretNegativeNames.size,
+    },
+    ok: problems.length === 0,
+  };
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  return { detail: `${validCases.length} valid generated image sidecars (${validCases.map((v) => v.name).join(', ')}) verified; ${negativeResults.length} negative contract cases rejected; sidecar cap ${SIDECAR_MAX_BYTES} bytes; secret/signed-URL guard labels=${[...secretLabels, 'secret_key'].join('/')}` };
+}
+
+// ---------------------------------------------------------------------------
+// Optional modes: live-free catalog GET + guarded paid generation
+// ---------------------------------------------------------------------------
 function validateImageRequest(catalog, body) {
   const schema = catalog?.input_schema || {};
   const props = schema.properties || {};
@@ -1735,6 +2919,10 @@ async function main() {
     addCheck('syntheticGeneratedContract', 'FAIL', 'golden.json unavailable');
   }
   await runCheck('mockAmr', () => checkMockAmr({ fixturesDir, evidence }));
+  await runCheck('jpegWebpHeaderContracts', () => checkJpegWebpHeaderContracts({ root, evidence }));
+  await runCheck('generatedAssetSidecarContract', () => checkGeneratedAssetSidecarContract({ evidence }));
+  if (golden) await runCheck('studioInspectorParity', () => checkStudioInspectorParity({ root, golden, evidence }));
+  else addCheck('studioInspectorParity', 'FAIL', 'golden.json unavailable');
 
   if (opts.liveFree) await runCheck('liveFree', () => checkLiveFree());
   if (opts.paid) await runCheck('paid', () => checkPaidMode({ opts, evidence }));

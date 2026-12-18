@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import {
   runColorGuardPass,
   digestColorRecords,
+  checkNotationCoverage,
+  EXPECTED_NOTATIONS,
   canonicalJSON,
   sha256Hex,
 } from "./protocol.mjs";
@@ -22,6 +24,10 @@ export async function computeCommittedGolden() {
   const color = colorModule.default && colorModule.default.parseColor ? colorModule.default : colorModule;
   const pass = runColorGuardPass(color, corpus);
   if (pass.errors.length > 0) throw new Error(`baseline guard errors: ${pass.errors.slice(0, 5).join("; ")}`);
+  const coverage = checkNotationCoverage(pass.records);
+  if (!coverage.ok) {
+    throw new Error(`notation coverage ${coverage.count}/${EXPECTED_NOTATIONS.length}: missing ${coverage.missing.join(",")} unexpected ${coverage.extra.join(",")}`);
+  }
   const canonical = canonicalJSON(pass.records);
   const digest = digestColorRecords(pass.records);
   return {
