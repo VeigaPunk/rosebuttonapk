@@ -547,7 +547,12 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   `rose-mission` (emulator 5760/5761, private adb 15760, bridge forward 5290, relay 5289,
   `ANDYPIP_GPU=swiftshader`, sparse 2 GiB ext4 userdata via the new `ANDYPIP_DATA_IMAGE`
   harness env because the emulator ignores `disk.dataPartition.size=2G` and demands ~7.4 GB on
-  `/fast`; no DualSense attached so `liveDualsense` is an expected SKIP).
+  `/fast`; no DualSense attached so `liveDualsense` is an expected SKIP). Result on the final
+  0.2.2 APK: **65 PASS / 3 FAIL / 4 SKIP** — 3 remaining harness-level FAILs
+  (`studioGenerateMock` confirm under the sticky topbar, `bridgeUiPress` release select vs
+  `press-output` android_command, `bridgeUiHostSyncToken` cascade after a WebView history
+  return), SKIPs `studioExportSave`/`xxtHandoff`/`bridgeUiHostSyncMismatch` cascade plus
+  `liveDualsense` (no hardware).
 - **Harness fixes**: `xxtColor` validator asserts the visible quick-row strings instead of the
   legacy rgb row hidden in a closed `<details>` family; `pressOut` verifies the arm (`press`)
   and release responses separately with retries; studio/bridge readiness waits prevent stale
