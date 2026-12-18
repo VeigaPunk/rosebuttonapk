@@ -1,0 +1,53 @@
+{
+  "schema": "rosebutton.release.v1",
+  "package": "dev.rosebutton.apk",
+  "version_code": 4,
+  "version_name": "0.2.2",
+  "min_sdk": 29,
+  "target_sdk": 36,
+  "launchable_activity": "dev.rosebutton.apk.MainActivity",
+  "debuggable": false,
+  "artifact": "rosebuttonapk-0.2.2-release.apk",
+  "bytes": 523269,
+  "sha256": "134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14",
+  "signed": true,
+  "signature": {
+    "verified": true,
+    "schemes": {
+      "v1": false,
+      "v2": false,
+      "v3": true,
+      "v3.1": false,
+      "v4": false
+    },
+    "signer_dn": "CN=rosebutton, O=rosebutton, C=US",
+    "signer_sha256": "c5be5a1932bd7a2e12b6f0f2a53addb7fda8e99ad826cd20a983435a4903059d"
+  },
+  "verification": {
+    "zipalign": {
+      "passed": true,
+      "alignment_bytes": 4,
+      "page_size_kb": 16
+    },
+    "apksigner": {
+      "passed": true,
+      "min_sdk_version": 29,
+      "schemes": {
+        "v1": false,
+        "v2": false,
+        "v3": true,
+        "v3.1": false,
+        "v4": false
+      }
+    },
+    "badging": {
+      "passed": true,
+      "debuggable": false,
+      "package": "dev.rosebutton.apk",
+      "version_code": 4,
+      "version_name": "0.2.2"
+    },
+    "build_tools_version": "36.0.0"
+  },
+  "generated_at": "2026-12-18T04:51:59.957Z"
+}
