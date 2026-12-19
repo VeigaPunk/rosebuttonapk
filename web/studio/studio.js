@@ -342,6 +342,7 @@ function firstPairOf(pairs) {
 
 function normalizeModel(raw) {
   if (!raw || typeof raw !== "object") return null;
+  if (raw.kind && raw.kind !== "image") return null;
   const id = String(raw.id ?? raw.model ?? "").trim();
   if (!id) return null;
   const bundled = (bundledModels.models || []).find((m) => m && m.id === id) || null;
@@ -406,7 +407,10 @@ function pairIsValid(pairs, pairText) {
 function normalizeCatalog(catalog) {
   const models = [];
   const seen = new Set();
-  for (const raw of Array.isArray(catalog.models) ? catalog.models : []) {
+  const sourceModels = Array.isArray(catalog.imageModels)
+    ? catalog.imageModels
+    : (Array.isArray(catalog.models) ? catalog.models : []);
+  for (const raw of sourceModels) {
     const model = normalizeModel(raw);
     if (!model || seen.has(model.id)) continue;
     seen.add(model.id);
