@@ -10,6 +10,10 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import dev.rosebutton.apk.media.ImageNormalize
+import dev.rosebutton.apk.media.MediaPolicy
+import dev.rosebutton.apk.media.MediaVerify
+import dev.rosebutton.apk.media.VideoCompose
 
 /** Android/UI callbacks for exporting generated images and opening allowlisted external links. */
 interface ImageExportOps {
@@ -19,6 +23,155 @@ interface ImageExportOps {
 
 interface ExternalOpenOps {
     fun open(url: String): LinkedHashMap<String, Any?>
+}
+
+/**
+ * Device media operations used by the shell verify/normalize methods. Production defaults
+ * delegate to the S3 framework implementations; JVM tests inject deterministic doubles.
+ */
+interface MediaComposeOps {
+    fun normalizeImage(
+        input: File,
+        output: File,
+        targetWidth: Int,
+        targetHeight: Int,
+        fit: String,
+        allowUpscale: Boolean,
+        focalX: Double,
+        focalY: Double,
+        targetFormats: List<String>,
+        maxBytes: Long?,
+        requestedFormat: String?,
+    ): LinkedHashMap<String, Any?>
+
+    fun probeMedia(file: File, kind: String): LinkedHashMap<String, Any?>
+
+    fun extractFrame(
+        video: File,
+        atMs: Long,
+        out: File,
+        width: Int,
+        height: Int,
+        fit: String,
+        maxBytes: Long?,
+    ): LinkedHashMap<String, Any?>
+
+    fun remux(input: File, out: File): LinkedHashMap<String, Any?>
+
+    fun muxAudio(videoIn: File, audioIn: File, out: File): LinkedHashMap<String, Any?>
+}
+
+object DefaultMediaComposeOps : MediaComposeOps {
+    override fun normalizeImage(
+        input: File,
+        output: File,
+        targetWidth: Int,
+        targetHeight: Int,
+        fit: String,
+        allowUpscale: Boolean,
+        focalX: Double,
+        focalY: Double,
+        targetFormats: List<String>,
+        maxBytes: Long?,
+        requestedFormat: String?,
+    ): LinkedHashMap<String, Any?> = ImageNormalize.normalize(
+        input, output, targetWidth, targetHeight, fit, allowUpscale, focalX, focalY,
+        targetFormats, maxBytes, requestedFormat,
+    )
+
+    override fun probeMedia(file: File, kind: String): LinkedHashMap<String, Any?> {
+        if (kind == "image") {
+            val info = OpenDesignMedia.probeFile(file, "image")
+                ?: return LinkedHashMap(Json.obj("ok" to false, "code" to "E_PROBE", "message" to "image probe failed"))
+            val format = when (info.mime) {
+                "image/png" -> "png"
+                "image/jpeg" -> "jpg"
+                "image/webp" -> "webp"
+                else -> file.extension.lowercase(Locale.ROOT)
+            }
+            return LinkedHashMap(
+                Json.obj(
+                    "ok" to true,
+                    "file" to file.name,
+                    "format" to format,
+                    "width" to info.width,
+                    "height" to info.height,
+                    "bytes" to file.length(),
+                ),
+            )
+        }
+        if (kind == "asset") {
+            val info = OpenDesignMedia.probeFile(file, "asset")
+                ?: return LinkedHashMap(Json.obj("ok" to false, "code" to "E_PROBE", "message" to "asset probe failed"))
+            return LinkedHashMap(
+                Json.obj(
+                    "ok" to true,
+                    "file" to file.name,
+                    "container" to VideoCompose.containerFromMimeAndName(info.mime, file.name),
+                    "bytes" to file.length(),
+                    "size" to file.length(),
+                    "has_video" to false,
+                    "has_audio" to false,
+                ),
+            )
+        }
+        val framework = try {
+            VideoCompose.probe(file)
+        } catch (_: Throwable) {
+            null
+        }
+        if (framework != null && framework["ok"] == true) {
+            framework["bytes"] = file.length()
+            framework["size"] = file.length()
+            return framework
+        }
+        val info = OpenDesignMedia.probeFile(file, kind)
+            ?: return framework ?: LinkedHashMap(
+                Json.obj("ok" to false, "code" to "E_PROBE", "message" to "media probe failed"),
+            )
+        val probe = LinkedHashMap<String, Any?>()
+        probe["ok"] = true
+        probe["file"] = file.name
+        probe["container"] = VideoCompose.containerFromMimeAndName(info.mime, file.name)
+        probe["duration"] = info.durationSeconds
+        probe["bytes"] = file.length()
+        probe["size"] = file.length()
+        if (kind == "video") {
+            probe["has_video"] = true
+            probe["has_audio"] = false
+            probe["width"] = info.width
+            probe["height"] = info.height
+            probe["video"] = LinkedHashMap<String, Any?>().apply {
+                put("present", true)
+                put("codec", null)
+                put("width", info.width)
+                put("height", info.height)
+            }
+        } else {
+            probe["has_video"] = false
+            probe["has_audio"] = true
+            probe["audio"] = LinkedHashMap<String, Any?>().apply {
+                put("present", true)
+                put("codec", null)
+            }
+        }
+        return probe
+    }
+
+    override fun extractFrame(
+        video: File,
+        atMs: Long,
+        out: File,
+        width: Int,
+        height: Int,
+        fit: String,
+        maxBytes: Long?,
+    ): LinkedHashMap<String, Any?> = VideoCompose.extractFrame(video, atMs, out, width, height, fit, maxBytes)
+
+    override fun remux(input: File, out: File): LinkedHashMap<String, Any?> = VideoCompose.remux(input, out)
+
+    override fun muxAudio(videoIn: File, audioIn: File, out: File): LinkedHashMap<String, Any?> =
+        VideoCompose.muxAudio(videoIn, audioIn, out)
 }
 
 /** Pure-JVM allowlist for the `openDesignOpenExternal` ids. */
@@ -92,6 +245,8 @@ class OpenDesignService(
     private val nowIso: () -> String = { OpenDesignSidecar.utcNow() },
     private val pollSleeper: (Long) -> Unit = { ms -> if (ms > 0) Thread.sleep(ms) },
     private val probeClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val directionCatalogLoader: () -> String? = { null },
+    private val mediaOps: MediaComposeOps = DefaultMediaComposeOps,
 ) {
     private val generatedStore = GeneratedImageStore(generatedRoot)
     private val budget = GenerationBudget(File(taskDir, "budget-ledger.json"))
@@ -101,6 +256,9 @@ class OpenDesignService(
 
     @Volatile
     private var currentCatalog: OpenDesignCatalog? = null
+
+    @Volatile
+    private var directionCatalogCache: DirectionCatalog? = null
 
     private class CodedFailure(val code: String, message: String) : RuntimeException(message)
 
@@ -400,6 +558,504 @@ class OpenDesignService(
         }
         sanitizeCallbackResult(result)
     }
+
+    // ------------------------------------------------------------------ media verify / normalize
+
+    @Synchronized
+    fun openDesignMediaVerifyJson(id: String?, platform: String?): String = runJson {
+        if (id == null || !GeneratedMediaRoute.isValidId(id)) invalid("invalid media id")
+        val platformId = platform?.trim()?.lowercase(Locale.ROOT)
+        if (platformId.isNullOrEmpty()) invalid("platform is required")
+        val stored = generatedStore.find(id) ?: throw CodedFailure("E_NOT_FOUND", "generated media not found")
+        val catalog = directionCatalogMap()
+        val role = mediaRole(stored)
+            ?: throw CodedFailure("E_ARGUMENT", "no portable verify role for ${stored.kind}")
+        val probe = probeMediaFor(stored)
+        MediaVerify.verify(probe, catalog, platformId, role)
+    }
+
+    @Synchronized
+    fun openDesignNormalizeMediaJson(
+        id: String?,
+        platform: String?,
+        role: String?,
+        optionsJson: String?,
+    ): String = runJson {
+        if (id == null || !GeneratedMediaRoute.isValidId(id)) invalid("invalid media id")
+        val platformId = platform?.trim()?.lowercase(Locale.ROOT)
+        if (platformId.isNullOrEmpty()) invalid("platform is required")
+        val roleId = role?.trim()?.lowercase(Locale.ROOT)
+        if (roleId.isNullOrEmpty()) invalid("role is required")
+        if (roleId !in MediaPolicy.ROLES) invalid("unknown role")
+        val options = parseNormalizeOptions(optionsJson)
+        val stored = generatedStore.find(id) ?: throw CodedFailure("E_NOT_FOUND", "generated media not found")
+        val catalog = directionCatalogMap()
+        val platformMap = MediaPolicy.findPlatform(catalog, platformId)
+            ?: invalid("unknown platform")
+        val target = MediaPolicy.targetFor(platformMap, roleId)
+            ?: invalid("no $roleId target for platform $platformId")
+        val requestedFormat = optionString(options, "format", "requestedFormat", "requested_format")
+        val fit = (optionString(options, "fit") ?: "cover").trim().lowercase(Locale.ROOT)
+        if (fit !in MediaPolicy.FITS) invalid("fit must be contain, cover or stretch")
+        val focal = optionMap(options, "focal")
+        val focalX = optionNumber(options, "focalX", "focal_x") ?: optionNumber(focal, "x") ?: 0.5
+        val focalY = optionNumber(options, "focalY", "focal_y") ?: optionNumber(focal, "y") ?: 0.5
+        if (!focalX.isFinite() || !focalY.isFinite()) invalid("focal coordinates must be finite numbers")
+        val allowUpscale = target.allowUpscale && (optionBoolean(options, "allowUpscale", "allow_upscale") ?: true)
+        val atMs = optionNumber(options, "atMs", "at_ms")?.let {
+            if (!it.isFinite() || it < 0.0) invalid("at_ms must be a non-negative number")
+            it.toLong()
+        } ?: 0L
+
+        if (target.kind == "image") {
+            return@runJson when (stored.kind) {
+                "image" -> normalizeStoredImage(
+                    stored, target, platformId, roleId, fit, allowUpscale, focalX, focalY, requestedFormat,
+                )
+                "video" -> {
+                    if (target.source != "clip_frame") invalid("role $roleId requires image media")
+                    extractStoredCover(stored, target, platformId, roleId, fit, requestedFormat, atMs)
+                }
+                else -> invalid("role $roleId requires image media")
+            }
+        }
+        if (stored.kind != "video" && stored.kind != "audio") {
+            invalid("role $roleId requires video or audio media")
+        }
+
+        val probe = probeMediaFor(stored)
+        val plan = VideoCompose.plan(probe, platformMap, roleId, options)
+        if (plan["ok"] != true) {
+            val code = (plan["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_ARGUMENT"
+            throw CodedFailure(code, plan["message"] as? String ?: "media compose plan failed")
+        }
+        if (plan["needs_host_render"] == true || plan["action"] == "needs_host_render") {
+            val reasons = (OpenDesignParse.asList(plan["reasons"]) ?: emptyList()).mapNotNull { it as? String }
+            return@runJson LinkedHashMap<String, Any?>().apply {
+                put("ok", false)
+                put("code", "E_HOST_RENDER")
+                put("message", reasons.joinToString("; ").ifBlank { "requires host render" })
+                put("id", stored.id)
+                put("kind", stored.kind)
+                put("platform", platformId)
+                put("role", roleId)
+                put("width", stored.width)
+                put("height", stored.height)
+                put("bytes", stored.bytes)
+                put("sha256", stored.sha256)
+                put("action", "needs_host_render")
+                put("needs_host_render", true)
+                put("reasons", reasons)
+                put("postprocess", emptyList<String>())
+            }
+        }
+        if (stored.kind != "video") invalid("role $roleId requires video media")
+        when (plan["action"]) {
+            "remux" -> remuxStoredVideo(stored, platformId, roleId)
+            "mux_audio" -> muxStoredAudio(stored, platformId, roleId)
+            "image_normalize" -> invalid("role $roleId requires image media")
+            else -> throw CodedFailure("E_ARGUMENT", "unsupported compose action")
+        }
+    }
+
+    private fun directionCatalogMap(): Map<String, Any?> {
+        directionCatalogCache?.let { return DirectionPlan.responseMap(it) }
+        synchronized(this) {
+            directionCatalogCache?.let { return DirectionPlan.responseMap(it) }
+            val raw = try {
+                directionCatalogLoader()
+            } catch (_: Throwable) {
+                null
+            } ?: throw CodedFailure("E_UNAVAILABLE", "direction catalog unavailable")
+            val catalog = try {
+                DirectionPlan.parse(raw)
+            } catch (e: OpenDesignException) {
+                throw CodedFailure("E_UNAVAILABLE", e.message ?: "direction catalog unavailable")
+            }
+            directionCatalogCache = catalog
+            return DirectionPlan.responseMap(catalog)
+        }
+    }
+
+    private fun mediaRole(stored: GeneratedImageStore.StoredImage): String? {
+        val role = (stored.sidecar["role"] as? String)?.trim()?.lowercase(Locale.ROOT)
+        val allowed = when (stored.kind) {
+            "image" -> setOf(MediaPolicy.ROLE_COVER, MediaPolicy.ROLE_MUSIC_COVER)
+            "video" -> setOf(MediaPolicy.ROLE_CLIP, MediaPolicy.ROLE_MUSIC_WRAP)
+            "audio" -> setOf(MediaPolicy.ROLE_AUDIO)
+            else -> emptySet()
+        }
+        if (role != null && role in allowed) return role
+        return when (stored.kind) {
+            "image" -> MediaPolicy.ROLE_COVER
+            "video" -> MediaPolicy.ROLE_CLIP
+            "audio" -> MediaPolicy.ROLE_AUDIO
+            else -> null
+        }
+    }
+
+    private fun probeMediaFor(stored: GeneratedImageStore.StoredImage): LinkedHashMap<String, Any?> {
+        val probe = try {
+            mediaOps.probeMedia(stored.file, stored.kind)
+        } catch (_: Throwable) {
+            throw CodedFailure("E_PROBE", "media probe failed")
+        }
+        if (probe["ok"] == false) {
+            val code = (probe["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_PROBE"
+            throw CodedFailure(code, (probe["message"] as? String)?.take(200) ?: "media probe failed")
+        }
+        if (!probe.containsKey("bytes")) probe["bytes"] = stored.bytes
+        return probe
+    }
+
+    private fun parseNormalizeOptions(raw: String?): Map<String, Any?> {
+        if (raw == null || raw.isBlank()) return emptyMap()
+        return try {
+            OpenDesignJson.parseObject(raw)
+        } catch (_: OpenDesignJson.ParseException) {
+            invalid("invalid options JSON")
+        }
+    }
+
+    private fun optionString(map: Map<String, Any?>?, vararg keys: String): String? {
+        if (map == null) return null
+        for (key in keys) {
+            val value = map[key] ?: continue
+            return value as? String ?: invalid("$key must be a string")
+        }
+        return null
+    }
+
+    private fun optionNumber(map: Map<String, Any?>?, vararg keys: String): Double? {
+        if (map == null) return null
+        for (key in keys) {
+            val value = map[key] ?: continue
+            val number = value as? Number ?: invalid("$key must be a number")
+            val d = number.toDouble()
+            if (!d.isFinite()) invalid("$key must be a finite number")
+            return d
+        }
+        return null
+    }
+
+    private fun optionBoolean(map: Map<String, Any?>?, vararg keys: String): Boolean? {
+        if (map == null) return null
+        for (key in keys) {
+            val value = map[key] ?: continue
+            return value as? Boolean ?: invalid("$key must be a boolean")
+        }
+        return null
+    }
+
+    private fun optionMap(map: Map<String, Any?>?, key: String): Map<String, Any?>? {
+        val value = map?.get(key) ?: return null
+        return OpenDesignParse.asMap(value) ?: invalid("$key must be an object")
+    }
+
+    private fun normalizeStoredImage(
+        stored: GeneratedImageStore.StoredImage,
+        target: MediaPolicy.Target,
+        platformId: String,
+        roleId: String,
+        fit: String,
+        allowUpscale: Boolean,
+        focalX: Double,
+        focalY: Double,
+        requestedFormat: String?,
+    ): LinkedHashMap<String, Any?> {
+        val targetWidth = target.width ?: invalid("target has no width")
+        val targetHeight = target.height ?: invalid("target has no height")
+        val dir = stored.file.parentFile ?: throw CodedFailure("E_STORAGE", "media directory unavailable")
+        val temp = File(dir, ".normalize-image.tmp")
+        runCatching { Files.deleteIfExists(temp.toPath()) }
+        val result = try {
+            mediaOps.normalizeImage(
+                stored.file, temp, targetWidth, targetHeight, fit, allowUpscale,
+                focalX, focalY, target.formats, target.maxBytes, requestedFormat,
+            )
+        } catch (_: Throwable) {
+            runCatching { Files.deleteIfExists(temp.toPath()) }
+            throw CodedFailure("E_ENCODE", "image normalization failed")
+        }
+        if (result["ok"] != true) {
+            runCatching { Files.deleteIfExists(temp.toPath()) }
+            val code = (result["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_ENCODE"
+            throw CodedFailure(code, (result["message"] as? String)?.take(200) ?: "image normalization failed")
+        }
+        val info = OpenDesignMedia.probeFile(temp, "image")
+            ?: run {
+                runCatching { Files.deleteIfExists(temp.toPath()) }
+                throw CodedFailure("E_ENCODE", "normalized image failed validation")
+            }
+        if (info.width != targetWidth || info.height != targetHeight) {
+            runCatching { Files.deleteIfExists(temp.toPath()) }
+            throw CodedFailure("E_ENCODE", "normalized image dimensions mismatch")
+        }
+        val ext = when (info.mime) {
+            "image/png" -> "png"
+            "image/jpeg" -> "jpg"
+            else -> {
+                runCatching { Files.deleteIfExists(temp.toPath()) }
+                throw CodedFailure("E_ENCODE", "normalized image format unsupported")
+            }
+        }
+        val finalFile = File(dir, "image.$ext")
+        val postprocess = (result["postprocess"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+        val updated = updatedSidecar(
+            stored.sidecar, finalFile.name, sha256File(temp), temp.length(),
+            targetWidth, targetHeight, null, postprocess, roleId, platformId,
+        )
+        return commitNormalizedMedia(stored, temp, finalFile, updated, postprocess)
+    }
+
+    private fun extractStoredCover(
+        stored: GeneratedImageStore.StoredImage,
+        target: MediaPolicy.Target,
+        platformId: String,
+        roleId: String,
+        fit: String,
+        requestedFormat: String?,
+        atMs: Long,
+    ): LinkedHashMap<String, Any?> {
+        val targetWidth = target.width ?: invalid("target has no width")
+        val targetHeight = target.height ?: invalid("target has no height")
+        val format = ImageNormalize.chooseFormat(target.formats, requestedFormat, hasAlpha = false)
+            ?: throw CodedFailure("E_FORMAT", "no supported image format for $platformId $roleId")
+        val ext = ImageNormalize.extensionFor(format)
+        val newId = OpenDesignWire.safeGenerationId()
+        val dir = generatedStore.ensureGenerationDir(newId)
+        val out = File(dir, "image.$ext")
+        try {
+            val result = try {
+                mediaOps.extractFrame(stored.file, atMs, out, targetWidth, targetHeight, fit, target.maxBytes)
+            } catch (_: Throwable) {
+                throw CodedFailure("E_DECODE", "frame extraction failed")
+            }
+            if (result["ok"] != true) {
+                val code = (result["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_DECODE"
+                throw CodedFailure(code, (result["message"] as? String)?.take(200) ?: "frame extraction failed")
+            }
+            val info = OpenDesignMedia.probeFile(out, "image")
+                ?: throw CodedFailure("E_ENCODE", "extracted cover failed validation")
+            if (info.width != targetWidth || info.height != targetHeight) {
+                throw CodedFailure("E_ENCODE", "extracted cover dimensions mismatch")
+            }
+            val postprocess = (result["postprocess"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            val sha = sha256File(out)
+            val source = stored.sidecar
+            val sourceRequest = OpenDesignParse.asMap(source["request"])
+            val rawModel = OpenDesignParse.asString(source["model"]) ?: "unknown-model"
+            val model = if (OpenDesignSchema.isValidModelId(rawModel)) rawModel else "unknown-model"
+            val sourcePrompt = OpenDesignParse.asString(sourceRequest?.get("prompt")) ?: ""
+            val startedAt = safeSidecarTimestamp(OpenDesignParse.asString(source["started_at"]))
+            val finishedAt = safeNowIso()
+            val providerTaskId = OpenDesignParse.asString(source["provider_task_id"])
+                ?.takeIf { OpenDesignStrings.isValidTaskId(it) }
+            val output = OpenDesignSidecarOutput(
+                name = out.name,
+                sha256 = sha,
+                bytes = out.length(),
+                width = info.width,
+                height = info.height,
+                postprocess = postprocess,
+            )
+            val input = OpenDesignSidecarInput(
+                model = model,
+                prompt = sourcePrompt.ifBlank { "generated cover from clip" },
+                output = output,
+                role = roleId,
+                platform = platformId,
+                providerTaskId = providerTaskId,
+                startedAt = startedAt,
+                finishedAt = finishedAt,
+                kind = "image",
+            )
+            val record = try {
+                OpenDesignSidecar.build(input)
+            } catch (_: OpenDesignException) {
+                OpenDesignSidecar.build(
+                    input.copy(prompt = "generated cover from clip", providerTaskId = null),
+                )
+            }
+            generatedStore.writeSidecar(out, record)
+            val found = generatedStore.find(newId)
+                ?: throw CodedFailure("E_STORAGE", "extracted cover failed store validation")
+            return normalizeResponse(found, postprocess)
+        } catch (t: Throwable) {
+            runCatching { dir.deleteRecursively() }
+            throw t
+        }
+    }
+
+    private fun remuxStoredVideo(
+        stored: GeneratedImageStore.StoredImage,
+        platformId: String,
+        roleId: String,
+    ): LinkedHashMap<String, Any?> {
+        val dir = stored.file.parentFile ?: throw CodedFailure("E_STORAGE", "media directory unavailable")
+        val temp = File(dir, ".normalize-video.tmp")
+        runCatching { Files.deleteIfExists(temp.toPath()) }
+        val result = try {
+            mediaOps.remux(stored.file, temp)
+        } catch (_: Throwable) {
+            runCatching { Files.deleteIfExists(temp.toPath()) }
+            throw CodedFailure("E_MUX", "remux failed")
+        }
+        return finishComposedVideo(stored, temp, listOf("remux:track-copy"), result, platformId, roleId)
+    }
+
+    private fun muxStoredAudio(
+        stored: GeneratedImageStore.StoredImage,
+        platformId: String,
+        roleId: String,
+    ): LinkedHashMap<String, Any?> {
+        val dir = stored.file.parentFile ?: throw CodedFailure("E_STORAGE", "media directory unavailable")
+        val temp = File(dir, ".normalize-video.tmp")
+        runCatching { Files.deleteIfExists(temp.toPath()) }
+        val result = try {
+            mediaOps.muxAudio(stored.file, stored.file, temp)
+        } catch (_: Throwable) {
+            runCatching { Files.deleteIfExists(temp.toPath()) }
+            throw CodedFailure("E_MUX", "audio mux failed")
+        }
+        return finishComposedVideo(stored, temp, listOf("mux_audio:pcm->aac"), result, platformId, roleId)
+    }
+
+    private fun finishComposedVideo(
+        stored: GeneratedImageStore.StoredImage,
+        temp: File,
+        postprocess: List<String>,
+        result: LinkedHashMap<String, Any?>,
+        platformId: String,
+        roleId: String,
+    ): LinkedHashMap<String, Any?> {
+        if (result["ok"] != true) {
+            runCatching { Files.deleteIfExists(temp.toPath()) }
+            val code = (result["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_MUX"
+            throw CodedFailure(code, (result["message"] as? String)?.take(200) ?: "media compose failed")
+        }
+        val dir = stored.file.parentFile ?: throw CodedFailure("E_STORAGE", "media directory unavailable")
+        val info = OpenDesignMedia.probeFile(temp, "video")
+            ?: run {
+                runCatching { Files.deleteIfExists(temp.toPath()) }
+                throw CodedFailure("E_MUX", "composed video failed validation")
+            }
+        val finalFile = File(dir, "video.mp4")
+        val updated = updatedSidecar(
+            stored.sidecar, finalFile.name, sha256File(temp), temp.length(),
+            info.width, info.height, info.durationSeconds, postprocess, roleId, platformId,
+        )
+        return commitNormalizedMedia(stored, temp, finalFile, updated, postprocess)
+    }
+
+    private fun commitNormalizedMedia(
+        stored: GeneratedImageStore.StoredImage,
+        temp: File,
+        finalFile: File,
+        updatedSidecar: Map<String, Any?>,
+        postprocess: List<String>,
+    ): LinkedHashMap<String, Any?> {
+        val dir = stored.file.parentFile ?: throw CodedFailure("E_STORAGE", "media directory unavailable")
+        val samePath = stored.file == finalFile
+        val oldSidecar = stored.sidecarFile
+        val oldSidecarBytes = try {
+            if (oldSidecar.isFile) oldSidecar.readBytes() else null
+        } catch (_: IOException) {
+            null
+        }
+        val backup = File(dir, ".normalize-backup")
+        val sidecarBackup = File(dir, ".normalize-sidecar-backup")
+        runCatching { Files.deleteIfExists(backup.toPath()) }
+        runCatching { Files.deleteIfExists(sidecarBackup.toPath()) }
+        try {
+            if (samePath) {
+                Files.move(stored.file.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } else if (oldSidecar.isFile) {
+                Files.move(oldSidecar.toPath(), sidecarBackup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            Files.move(temp.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            generatedStore.writeSidecar(finalFile, updatedSidecar)
+            val found = generatedStore.find(stored.id)
+            if (found == null || found.file != finalFile) {
+                throw CodedFailure("E_STORAGE", "normalized media failed store validation")
+            }
+            if (!samePath) {
+                runCatching { Files.deleteIfExists(stored.file.toPath()) }
+                runCatching { Files.deleteIfExists(sidecarBackup.toPath()) }
+            } else {
+                runCatching { Files.deleteIfExists(backup.toPath()) }
+            }
+            return normalizeResponse(found, postprocess)
+        } catch (t: Throwable) {
+            if (samePath) {
+                runCatching { Files.deleteIfExists(finalFile.toPath()) }
+                if (backup.isFile) {
+                    runCatching { Files.move(backup.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+                }
+                if (oldSidecarBytes != null) {
+                    runCatching { oldSidecar.writeBytes(oldSidecarBytes) }
+                } else {
+                    runCatching { Files.deleteIfExists(oldSidecar.toPath()) }
+                }
+            } else {
+                runCatching { Files.deleteIfExists(finalFile.toPath()) }
+                runCatching { Files.deleteIfExists(File(dir, finalFile.name + ".generation.json").toPath()) }
+                if (sidecarBackup.isFile) {
+                    runCatching { Files.move(sidecarBackup.toPath(), oldSidecar.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+                }
+            }
+            runCatching { Files.deleteIfExists(temp.toPath()) }
+            runCatching { Files.deleteIfExists(backup.toPath()) }
+            runCatching { Files.deleteIfExists(sidecarBackup.toPath()) }
+            throw t
+        }
+    }
+
+    private fun updatedSidecar(
+        sidecar: Map<String, Any?>,
+        outputName: String,
+        sha256: String,
+        bytes: Long,
+        width: Int?,
+        height: Int?,
+        durationSeconds: Double?,
+        postprocess: List<String>,
+        role: String,
+        platform: String,
+    ): LinkedHashMap<String, Any?> {
+        val copy = LinkedHashMap<String, Any?>(sidecar)
+        val output = LinkedHashMap<String, Any?>(OpenDesignParse.asMap(sidecar["output"]) ?: emptyMap())
+        val merged = ArrayList<String>()
+        for (item in OpenDesignParse.asList(output["postprocess"]) ?: emptyList()) {
+            (item as? String)?.let { if (it !in merged) merged.add(it) }
+        }
+        for (item in postprocess) if (item !in merged) merged.add(item)
+        output["name"] = outputName
+        output["sha256"] = sha256
+        output["bytes"] = bytes
+        output["width"] = width
+        output["height"] = height
+        output["duration_seconds"] = durationSeconds
+        output["postprocess"] = merged
+        copy["output"] = output
+        copy["role"] = role
+        copy["platform"] = platform
+        return copy
+    }
+
+    private fun normalizeResponse(
+        stored: GeneratedImageStore.StoredImage,
+        postprocess: List<String>,
+    ): LinkedHashMap<String, Any?> = Json.obj(
+        "ok" to true,
+        "id" to stored.id,
+        "kind" to stored.kind,
+        "width" to stored.width,
+        "height" to stored.height,
+        "bytes" to stored.bytes,
+        "sha256" to stored.sha256,
+        "postprocess" to postprocess,
+    )
 
     fun openDesignBudgetJson(): String = runJson { budget.stateMap() }
 
@@ -1198,7 +1854,10 @@ class OpenDesignService(
             null
         }
 
-        fun inMemory(loopbackProbe: () -> LinkedHashMap<String, Any?>): OpenDesignService = OpenDesignService(
+        fun inMemory(
+            loopbackProbe: () -> LinkedHashMap<String, Any?>,
+            directionCatalogLoader: () -> String? = { null },
+        ): OpenDesignService = OpenDesignService(
             settingsStore = SettingsStore(InMemorySettingsBackend()),
             bundledCatalogLoader = { classpathBundledCatalog() },
             generatedRoot = File("build/rosebutton-generated"),
@@ -1206,6 +1865,7 @@ class OpenDesignService(
             transportFactory = { base, key -> HttpUrlConnectionTransport(base, key) },
             networkEnabled = false,
             loopbackProbe = loopbackProbe,
+            directionCatalogLoader = directionCatalogLoader,
         )
     }
 }

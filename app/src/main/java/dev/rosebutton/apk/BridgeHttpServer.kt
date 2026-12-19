@@ -218,13 +218,43 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                 "/services" -> respondJson(output, 200, "OK", runtime.probeServicesJson())
                 "/openDesign/catalog" -> respondJson(output, 200, "OK", runtime.openDesignCatalogJson(false))
                 "/self-improve" -> respondJson(output, 200, "OK", runtime.selfImproveHistoryJson())
+                "/direction/platforms" -> respondJson(output, 200, "OK", runtime.directionPlatformsJson())
+                "/direction/plan" -> {
+                    val platform = queryParameter(query, "platform")?.trim()
+                    val role = queryParameter(query, "role")?.trim()
+                    if (platform.isNullOrEmpty() || role.isNullOrEmpty()) {
+                        respondJson(output, 400, "Bad Request", errorBody("E_ARGUMENT", "platform and role are required"))
+                    } else {
+                        val result = runtime.directionPlanJson(platform, role)
+                        if (isArgumentError(result)) {
+                            respondJson(output, 400, "Bad Request", result)
+                        } else {
+                            respondJson(output, 200, "OK", result)
+                        }
+                    }
+                }
+                "/media/list" -> respondJson(output, 200, "OK", runtime.openDesignMediaListJson())
+                "/media/meta" -> {
+                    val id = queryParameter(query, "id")
+                    if (id.isNullOrEmpty()) {
+                        respondJson(output, 400, "Bad Request", errorBody("E_ARGUMENT", "id is required"))
+                    } else {
+                        val result = runtime.openDesignMediaMetaJson(id)
+                        if (isArgumentError(result)) {
+                            respondJson(output, 400, "Bad Request", result)
+                        } else {
+                            respondJson(output, 200, "OK", result)
+                        }
+                    }
+                }
                 else -> respondJson(output, 404, "Not Found", errorBody("E_NOT_FOUND", "no such endpoint: $path"))
             }
             return
         }
         if (method == "POST") {
             when (path) {
-                "/spatial", "/settings", "/services", "/openDesign/catalog", "/self-improve" -> {
+                "/spatial", "/settings", "/services", "/openDesign/catalog", "/self-improve",
+                "/direction/platforms", "/direction/plan", "/media/list", "/media/meta" -> {
                     respondJson(output, 405, "Method Not Allowed", errorBody("E_METHOD", "method $method not allowed"))
                     return
                 }
@@ -327,6 +357,13 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
 
     private fun errorBody(code: String, message: String): String =
         Json.stringify(Json.obj("ok" to false, "code" to code, "message" to message))
+
+    private fun isArgumentError(json: String): Boolean = try {
+        val obj = JSONObject(json)
+        obj.optBoolean("ok", true) == false && obj.optString("code") == "E_ARGUMENT"
+    } catch (_: Throwable) {
+        false
+    }
 
     private fun respondJson(output: OutputStream, status: Int, reason: String, json: String) {
         respond(output, status, reason, json, "application/json; charset=utf-8")

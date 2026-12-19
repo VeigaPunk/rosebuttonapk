@@ -93,17 +93,22 @@ object GeneratedMediaRoute {
         if (body.isEmpty() || body.contains(',')) return GeneratedRangeResult(416, 0L, -1L, 0L)
         val dash = body.indexOf('-')
         if (dash < 0) return GeneratedRangeResult(416, 0L, -1L, 0L)
-        val startRaw = body.substring(0, dash).trim()
-        val endRaw = body.substring(dash + 1).trim()
+        val startRaw = body.substring(0, dash)
+        val endRaw = body.substring(dash + 1)
+        fun digitsOrNull(raw: String): Long? {
+            if (raw.isEmpty()) return null
+            for (ch in raw) if (ch !in '0'..'9') return null
+            return raw.toLongOrNull()
+        }
         if (startRaw.isEmpty()) {
-            val suffix = endRaw.toLongOrNull() ?: return GeneratedRangeResult(416, 0L, -1L, 0L)
+            val suffix = digitsOrNull(endRaw) ?: return GeneratedRangeResult(416, 0L, -1L, 0L)
             if (suffix <= 0L) return GeneratedRangeResult(416, 0L, -1L, 0L)
             val start = maxOf(0L, totalBytes - suffix)
             return GeneratedRangeResult(206, start, totalBytes - 1L, totalBytes - start)
         }
-        val start = startRaw.toLongOrNull() ?: return GeneratedRangeResult(416, 0L, -1L, 0L)
+        val start = digitsOrNull(startRaw) ?: return GeneratedRangeResult(416, 0L, -1L, 0L)
         if (start < 0L || start >= totalBytes) return GeneratedRangeResult(416, 0L, -1L, 0L)
-        val end = if (endRaw.isEmpty()) totalBytes - 1L else (endRaw.toLongOrNull() ?: return GeneratedRangeResult(416, 0L, -1L, 0L))
+        val end = if (endRaw.isEmpty()) totalBytes - 1L else (digitsOrNull(endRaw) ?: return GeneratedRangeResult(416, 0L, -1L, 0L))
         if (end < start) return GeneratedRangeResult(416, 0L, -1L, 0L)
         val clamped = minOf(end, totalBytes - 1L)
         return GeneratedRangeResult(206, start, clamped, clamped - start + 1L)

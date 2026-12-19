@@ -27,6 +27,7 @@ class SelfImproveHistoryStore(private val backend: HistoryBackend) {
         const val SCHEMA = "rosebutton.selfimprove.v1"
         const val MAX_ENTRIES = 64
         const val MAX_BYTES = 64 * 1024
+        private val TARGETS = setOf("color", "pixel", "cover", "palette")
     }
 
     /** Sanitized response shape expected by studio.js and the contract: `{ok:true,history:[...]}`. */
@@ -108,7 +109,7 @@ class SelfImproveHistoryStore(private val backend: HistoryBackend) {
         val round = OpenDesignParse.asLong(map["round"])?.takeIf { it >= 1L }
             ?: invalid("history[$index].round must be a positive integer")
         val target = map["target"] as? String ?: invalid("history[$index].target invalid")
-        if (target != "color" && target != "pixel") invalid("history[$index].target invalid")
+        if (target !in TARGETS) invalid("history[$index].target invalid")
         val candidate = map["candidate"] as? String
         if (candidate == null || candidate.isEmpty()) invalid("history[$index].candidate invalid")
         val baselineMs = metric("history[$index].baseline_ms", map["baseline_ms"])

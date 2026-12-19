@@ -89,9 +89,12 @@ class RosebuttonNative {
     }
 
     @JavascriptInterface
-    fun openDesignTaskStatus(taskId: String?): String = safe {
+    fun openDesignTaskStatus(taskId: String?): String = openDesignTaskStatus(taskId, null)
+
+    @JavascriptInterface
+    fun openDesignTaskStatus(taskId: String?, kind: String?): String = safe {
         if (taskId == null) errorJson("E_ARGUMENT", "task id is null")
-        else BridgeRuntime.openDesignTaskStatusJson(taskId)
+        else BridgeRuntime.openDesignTaskStatusJson(taskId, kind)
     }
 
     @JavascriptInterface
@@ -113,6 +116,64 @@ class RosebuttonNative {
     fun openDesignOpenExternal(id: String?): String = safe {
         if (id == null) errorJson("E_ARGUMENT", "external id is null")
         else BridgeRuntime.openDesignOpenExternalJson(id)
+    }
+
+    @JavascriptInterface
+    fun openDesignMediaList(): String = safe { BridgeRuntime.openDesignMediaListJson() }
+
+    @JavascriptInterface
+    fun openDesignMediaMeta(id: String?): String = safe {
+        if (id == null) errorJson("E_ARGUMENT", "media id is null")
+        else BridgeRuntime.openDesignMediaMetaJson(id)
+    }
+
+    @JavascriptInterface
+    fun openDesignExportMedia(id: String?, action: String?): String = safe {
+        if (id == null || action == null) errorJson("E_ARGUMENT", "media id and action are required")
+        else BridgeRuntime.openDesignExportMediaJson(id, action)
+    }
+
+    @JavascriptInterface
+    fun openDesignMediaVerify(id: String?, platform: String?): String = safe {
+        if (id == null || platform == null) errorJson("E_ARGUMENT", "media id and platform are required")
+        else BridgeRuntime.openDesignMediaVerifyJson(id, platform)
+    }
+
+    @JavascriptInterface
+    fun openDesignNormalizeMedia(id: String?, platform: String?, role: String?): String =
+        openDesignNormalizeMedia(id, platform, role, null)
+
+    @JavascriptInterface
+    fun openDesignNormalizeMedia(id: String?, platform: String?, role: String?, optionsJson: String?): String = safe {
+        if (id == null || platform == null || role == null) {
+            errorJson("E_ARGUMENT", "media id, platform and role are required")
+        } else {
+            BridgeRuntime.openDesignNormalizeMediaJson(id, platform, role, optionsJson)
+        }
+    }
+
+    @JavascriptInterface
+    fun openDesignBudget(): String = safe { BridgeRuntime.openDesignBudgetJson() }
+
+    @JavascriptInterface
+    fun openDesignSaveBudget(json: String?): String = safe {
+        if (json == null) errorJson("E_ARGUMENT", "budget JSON is null")
+        else BridgeRuntime.openDesignSaveBudgetJson(json)
+    }
+
+    @JavascriptInterface
+    fun directionPlatforms(): String = safe { BridgeRuntime.directionPlatformsJson() }
+
+    @JavascriptInterface
+    fun directionPlan(platform: String?, role: String?): String = safe {
+        if (platform == null || role == null) errorJson("E_ARGUMENT", "platform and role are required")
+        else BridgeRuntime.directionPlanJson(platform, role)
+    }
+
+    @JavascriptInterface
+    fun directionSpatial(inputJson: String?): String = safe {
+        if (inputJson == null) errorJson("E_ARGUMENT", "direction input JSON is null")
+        else BridgeRuntime.directionSpatialJson(inputJson)
     }
 
     @JavascriptInterface

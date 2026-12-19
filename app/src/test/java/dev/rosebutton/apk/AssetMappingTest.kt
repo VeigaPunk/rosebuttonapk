@@ -12,6 +12,10 @@ class AssetMappingTest {
             "https://appassets.androidplatform.net/rosebuttonxxt/index.html?v=1" to "rosebuttonxxt/index.html",
             "https://appassets.androidplatform.net/bridge/" to "bridge/index.html",
             "https://appassets.androidplatform.net/assets/app.js" to "assets/app.js",
+            "https://appassets.androidplatform.net/direction/index.html" to "direction/index.html",
+            "https://appassets.androidplatform.net/direction/direction.js" to "direction/direction.js",
+            "https://appassets.androidplatform.net/direction/direction.css" to "direction/direction.css",
+            "https://appassets.androidplatform.net/direction/platforms.json" to "direction/platforms.json",
         )
         for ((url, path) in cases) {
             val mapped = AssetRequestMapping.resolve(url, "GET")
@@ -27,6 +31,21 @@ class AssetMappingTest {
         assertEquals("font/woff2", AssetRequestMapping.mimeFor("a/font.woff2"))
         assertEquals("application/json", AssetRequestMapping.mimeFor("a/data.json"))
         assertEquals("application/manifest+json", AssetRequestMapping.mimeFor("a/site.webmanifest"))
+        val directionPage = AssetRequestMapping.resolve("https://appassets.androidplatform.net/direction/index.html", "GET")
+        assertEquals("text/html", directionPage.mime)
+        assertEquals("utf-8", directionPage.charset)
+        val directionJs = AssetRequestMapping.resolve("https://appassets.androidplatform.net/direction/direction.js", "GET")
+        assertEquals("text/javascript", directionJs.mime)
+        assertEquals("utf-8", directionJs.charset)
+        val directionCss = AssetRequestMapping.resolve("https://appassets.androidplatform.net/direction/direction.css", "GET")
+        assertEquals("text/css", directionCss.mime)
+        assertEquals("utf-8", directionCss.charset)
+        val directionJson = AssetRequestMapping.resolve("https://appassets.androidplatform.net/direction/platforms.json", "GET")
+        assertEquals("application/json", directionJson.mime)
+        assertEquals("utf-8", directionJson.charset)
+        assertEquals(200, AssetRequestMapping.resolve("https://appassets.androidplatform.net/direction/", "GET").status)
+        assertEquals("direction/index.html", AssetRequestMapping.resolve("https://appassets.androidplatform.net/direction/", "GET").assetPath)
+        assertEquals(200, AssetRequestMapping.resolve("https://appassets.androidplatform.net/direction/index.html", "HEAD").status)
         assertEquals("image/x-icon", AssetRequestMapping.mimeFor("a/favicon.ico"))
         assertEquals("application/octet-stream", AssetRequestMapping.mimeFor("a/blob.bin"))
         assertEquals("utf-8", AssetRequestMapping.resolve("https://appassets.androidplatform.net/a/index.js", "GET").charset)

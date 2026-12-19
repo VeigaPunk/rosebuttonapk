@@ -191,36 +191,43 @@ class MainActivity : android.app.Activity() {
     private fun interceptRequest(request: WebResourceRequest): WebResourceResponse? {
         val url = request.url?.toString() ?: return null
         val method = request.method ?: "GET"
+        val head = method.equals("HEAD", ignoreCase = true)
 
         val generated = GeneratedImageRoute.resolve(url, method)
         if (generated.matched) {
             if (generated.status != 200) {
-                return errorResponse(generated.status, generated.reason, "HTTP ${generated.status} ${generated.reason}")
+                return errorResponse(generated.status, generated.reason, "HTTP ${generated.status} ${generated.reason}", head)
             }
-            val id = generated.id ?: return errorResponse(403, "Forbidden", "Forbidden")
-            val stored = generatedStore.find(id) ?: return errorResponse(404, "Not Found", "Not Found")
+            val id = generated.id ?: return errorResponse(403, "Forbidden", "Forbidden", head)
+            val stored = generatedStore.find(id) ?: return errorResponse(404, "Not Found", "Not Found", head)
             return try {
-                val headers = mapOf(
-                    "Content-Length" to stored.bytes.toString(),
-                    "Cache-Control" to "no-store",
-                    "X-Content-Type-Options" to "nosniff",
-                )
-                if (method.equals("HEAD", ignoreCase = true)) {
-                    WebResourceResponse(stored.mime, null, 200, "OK", headers, ByteArrayInputStream(ByteArray(0)))
-                } else {
-                    WebResourceResponse(stored.mime, null, 200, "OK", headers, FileInputStream(stored.file))
+                val rangeHeader = request.requestHeaders?.entries
+                    ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value
+                val plan = GeneratedMediaServing.plan(stored.mime, stored.bytes, rangeHeader)
+                when {
+                    plan.status == 416 -> WebResourceResponse(
+                        "text/plain", "utf-8", 416, plan.reason, plan.headers, ByteArrayInputStream(ByteArray(0)),
+                    )
+                    head -> WebResourceResponse(
+                        stored.mime, null, plan.status, plan.reason, plan.headers, ByteArrayInputStream(ByteArray(0)),
+                    )
+                    plan.status == 206 && plan.range != null -> WebResourceResponse(
+                        stored.mime, null, 206, plan.reason, plan.headers,
+                        GeneratedMediaServing.openRange(stored.file, plan.range),
+                    )
+                    else -> WebResourceResponse(stored.mime, null, 200, "OK", plan.headers, FileInputStream(stored.file))
                 }
             } catch (_: IOException) {
-                errorResponse(404, "Not Found", "Not Found")
+                errorResponse(404, "Not Found", "Not Found", head)
             } catch (_: SecurityException) {
-                errorResponse(403, "Forbidden", "Forbidden")
+                errorResponse(403, "Forbidden", "Forbidden", head)
             }
         }
 
         val mapped = AssetRequestMapping.resolve(url, method)
         if (mapped.status == 0) return null
-        if (mapped.status != 200) return errorResponse(mapped.status, mapped.reason, "HTTP ${mapped.status} ${mapped.reason}")
-        val path = mapped.assetPath ?: return errorResponse(404, "Not Found", "Not Found")
+        if (mapped.status != 200) return errorResponse(mapped.status, mapped.reason, "HTTP ${mapped.status} ${mapped.reason}", head)
+        val path = mapped.assetPath ?: return errorResponse(404, "Not Found", "Not Found", head)
         return try {
             val stream = assets.open(path)
             val headers = mapOf(
@@ -241,14 +248,14 @@ class MainActivity : android.app.Activity() {
         }
     }
 
-    private fun errorResponse(status: Int, reason: String, body: String): WebResourceResponse =
+    private fun errorResponse(status: Int, reason: String, body: String, head: Boolean = false): WebResourceResponse =
         WebResourceResponse(
             "text/plain",
             "utf-8",
             status,
             reason,
             mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff"),
-            ByteArrayInputStream(body.toByteArray(Charsets.UTF_8)),
+            ByteArrayInputStream(if (head) ByteArray(0) else body.toByteArray(Charsets.UTF_8)),
         )
 
     @Deprecated("Deprecated in Java")

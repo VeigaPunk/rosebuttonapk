@@ -141,6 +141,38 @@ class RuntimeSpatialTest {
     }
 
     @Test
+    fun directionSpatialUsesLatestSnapshotOrInputJsonWithByteIdenticalParity() {
+        val target = """{"target":{"width":1080,"height":1920}}"""
+        val defaultRes = JSONObject(BridgeRuntime.directionSpatialJson(target))
+        assertEquals(true, defaultRes.getBoolean("ok"))
+        assertEquals("default", defaultRes.getJSONObject("spatial").getString("source"))
+        assertEquals(0, defaultRes.getJSONObject("snapshot").length())
+
+        feedRest(3)
+        val latestRes = JSONObject(BridgeRuntime.directionSpatialJson(target))
+        assertEquals(true, latestRes.getBoolean("ok"))
+        assertEquals("dualsense", latestRes.getJSONObject("spatial").getString("source"))
+        assertEquals(3, latestRes.getJSONObject("snapshot").getInt("reports"))
+        assertEquals("usb", latestRes.getJSONObject("snapshot").getString("transport"))
+        assertTrue(latestRes.getJSONObject("snapshot").getJSONObject("pose").getString("tilt").startsWith("flat face up"))
+
+        // An explicit input snapshot wins over the runtime's latest IMU snapshot, and tiny focal
+        // values stay byte-identical to the JS implementation (fixture 15: 1/1920 touch).
+        val fixture = Fixtures.read("spatial-direction/15-touch-subpixel-focal-1x1.json")
+        val root = JSONObject(fixture)
+        val input = root.getJSONObject("input").toString()
+        val expectedResponseJson = root.getString("expected_response_json")
+        assertEquals(expectedResponseJson, BridgeRuntime.directionSpatialJson(input))
+
+        // Invalid input envelopes return E_ARGUMENT without throwing.
+        for (bad in listOf("not json", "{}", """{"target":{"width":0,"height":10}}""")) {
+            val res = JSONObject(BridgeRuntime.directionSpatialJson(bad))
+            assertEquals(false, res.getBoolean("ok"))
+            assertEquals("E_ARGUMENT", res.getString("code"))
+        }
+    }
+
+    @Test
     fun calibrationChangeRebuildsWindowAndUsbDisconnectClearsState() {
         feedRest(12)
         val calHex = Fixtures.read("calibration.hex").trim()
