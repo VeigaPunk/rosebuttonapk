@@ -1,0 +1,1475 @@
+{
+  "schema": "rosebutton.direction.plan-cases.v1",
+  "catalog_schema": "rosebutton.direction.platforms.v1",
+  "source_revision": "fc168286db4899575219723a1d3b906170269c05",
+  "cases": [
+    {
+      "platform": "pornhub",
+      "role": "cover",
+      "expect": {
+        "ok": true,
+        "platform": "pornhub",
+        "role": "cover",
+        "kind": "image",
+        "width": 640,
+        "height": 360,
+        "aspect": "16:9",
+        "formats": [],
+        "max_bytes": null,
+        "source": "clip_frame",
+        "provider": null,
+        "disclosure": {
+          "surface": "web",
+          "field": "AI-generated content self-declaration (upload form)",
+          "value": "fully or partially AI-generated"
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "skipped",
+            "detail": "no format constraint"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "no byte cap"
+          },
+          {
+            "name": "provider",
+            "status": "skipped",
+            "detail": "clip_frame: no independent image generation"
+          },
+          {
+            "name": "source",
+            "status": "pass",
+            "detail": "clip_frame: extract from generated clip; never an independent generation"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "web: AI-generated content self-declaration (upload form)=fully or partially AI-generated; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "pornhub",
+      "role": "clip",
+      "expect": {
+        "ok": true,
+        "platform": "pornhub",
+        "role": "clip",
+        "kind": "video",
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "16:9",
+          "resolution": "1080p",
+          "model": "magi-2"
+        },
+        "disclosure": {
+          "surface": "web",
+          "field": "AI-generated content self-declaration (upload form)",
+          "value": "fully or partially AI-generated"
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "magi-2 16:9@1080p"
+          },
+          {
+            "name": "max_seconds",
+            "status": "skipped",
+            "detail": "no duration cap"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "web: AI-generated content self-declaration (upload form)=fully or partially AI-generated; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "pornhub",
+      "role": "music_cover",
+      "error": {
+        "code": "invalid_arguments",
+        "js_code": "E_ARGUMENT",
+        "message": "pornhub does not support music deliverables"
+      }
+    },
+    {
+      "platform": "pornhub",
+      "role": "music_wrap",
+      "error": {
+        "code": "invalid_arguments",
+        "js_code": "E_ARGUMENT",
+        "message": "pornhub has no music wrap target"
+      }
+    },
+    {
+      "platform": "pornhub",
+      "role": "audio",
+      "error": {
+        "code": "invalid_arguments",
+        "js_code": "E_ARGUMENT",
+        "message": "pornhub does not support music deliverables"
+      }
+    },
+    {
+      "platform": "spotify",
+      "role": "cover",
+      "expect": {
+        "ok": true,
+        "platform": "spotify",
+        "role": "cover",
+        "kind": "image",
+        "width": 3000,
+        "height": 3000,
+        "aspect": "1:1",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "1:1",
+          "resolution": "4K",
+          "model": "nano-banana-3"
+        },
+        "disclosure": {
+          "surface": "none",
+          "field": null,
+          "value": null
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "no byte cap"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "nano-banana-3 1:1@4K; needs_4k"
+          },
+          {
+            "name": "source",
+            "status": "pass",
+            "detail": "generated"
+          },
+          {
+            "name": "disclosure",
+            "status": "skipped",
+            "detail": "none; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "spotify",
+      "role": "clip",
+      "error": {
+        "code": "invalid_arguments",
+        "js_code": "E_ARGUMENT",
+        "message": "spotify has no clip target"
+      }
+    },
+    {
+      "platform": "spotify",
+      "role": "music_cover",
+      "expect": {
+        "ok": true,
+        "platform": "spotify",
+        "role": "music_cover",
+        "kind": "image",
+        "width": 3000,
+        "height": 3000,
+        "aspect": "1:1",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "1:1",
+          "resolution": "4K",
+          "model": "nano-banana-3"
+        },
+        "disclosure": {
+          "surface": "none",
+          "field": null,
+          "value": null
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "no byte cap"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "nano-banana-3 1:1@4K; needs_4k"
+          },
+          {
+            "name": "disclosure",
+            "status": "skipped",
+            "detail": "none; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "spotify",
+      "role": "music_wrap",
+      "error": {
+        "code": "invalid_arguments",
+        "js_code": "E_ARGUMENT",
+        "message": "spotify has no music wrap target"
+      }
+    },
+    {
+      "platform": "spotify",
+      "role": "audio",
+      "expect": {
+        "ok": true,
+        "platform": "spotify",
+        "role": "audio",
+        "kind": "audio",
+        "width": null,
+        "height": null,
+        "aspect": null,
+        "formats": [
+          "wav",
+          "flac"
+        ],
+        "max_bytes": null,
+        "source": "audio",
+        "provider": {
+          "aspect_ratio": null,
+          "resolution": null,
+          "model": "elevenlabs-music-v2"
+        },
+        "disclosure": {
+          "surface": "none",
+          "field": null,
+          "value": null
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "wav,flac"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "elevenlabs-music-v2 (raw bed; host release transcode authoritative)"
+          },
+          {
+            "name": "music_role",
+            "status": "pass",
+            "detail": "distributor"
+          },
+          {
+            "name": "audio_spec",
+            "status": "pass",
+            "detail": "pcm_s24le/pcm_s16le/flac; 44100 Hz; 24-bit; 2ch"
+          },
+          {
+            "name": "loudness",
+            "status": "pass",
+            "detail": "-14 LUFS / -1 dBTP"
+          },
+          {
+            "name": "wrap",
+            "status": "skipped",
+            "detail": "no wrap; host media release authoritative"
+          },
+          {
+            "name": "disclosure",
+            "status": "skipped",
+            "detail": "none; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "tiktok",
+      "role": "cover",
+      "expect": {
+        "ok": true,
+        "platform": "tiktok",
+        "role": "cover",
+        "kind": "image",
+        "width": 1080,
+        "height": 1920,
+        "aspect": "9:16",
+        "formats": [
+          "jpg"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "9:16",
+          "resolution": "2K",
+          "model": "gpt-image-2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "post_info.is_aigc",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "no byte cap"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "gpt-image-2 9:16@2K"
+          },
+          {
+            "name": "source",
+            "status": "pass",
+            "detail": "generated"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: post_info.is_aigc=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "tiktok",
+      "role": "clip",
+      "expect": {
+        "ok": true,
+        "platform": "tiktok",
+        "role": "clip",
+        "kind": "video",
+        "width": 1080,
+        "height": 1920,
+        "aspect": "9:16",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "9:16",
+          "resolution": "1080p",
+          "model": "magi-2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "post_info.is_aigc",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "magi-2 9:16@1080p"
+          },
+          {
+            "name": "max_seconds",
+            "status": "pass",
+            "detail": "600s"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: post_info.is_aigc=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "tiktok",
+      "role": "music_cover",
+      "expect": {
+        "ok": true,
+        "platform": "tiktok",
+        "role": "music_cover",
+        "kind": "image",
+        "width": 1080,
+        "height": 1920,
+        "aspect": "9:16",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "9:16",
+          "resolution": "2K",
+          "model": "gpt-image-2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "post_info.is_aigc",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "no byte cap"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "gpt-image-2 9:16@2K"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: post_info.is_aigc=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "tiktok",
+      "role": "music_wrap",
+      "expect": {
+        "ok": true,
+        "platform": "tiktok",
+        "role": "music_wrap",
+        "kind": "video",
+        "width": 1080,
+        "height": 1920,
+        "aspect": "9:16",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": null,
+        "disclosure": {
+          "surface": "api",
+          "field": "post_info.is_aigc",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "skipped",
+            "detail": "compose: still cover + audio mux; no AMR video generation"
+          },
+          {
+            "name": "wrap",
+            "status": "pass",
+            "detail": "frame=portrait container=mp4 (still cover + audio mux; host media render authoritative)"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: post_info.is_aigc=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "tiktok",
+      "role": "audio",
+      "expect": {
+        "ok": true,
+        "platform": "tiktok",
+        "role": "audio",
+        "kind": "audio",
+        "width": null,
+        "height": null,
+        "aspect": null,
+        "formats": [],
+        "max_bytes": null,
+        "source": "audio",
+        "provider": {
+          "aspect_ratio": null,
+          "resolution": null,
+          "model": "elevenlabs-music-v2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "post_info.is_aigc",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "skipped",
+            "detail": "no audio-only container; the bed is wrapped into the platform video"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "elevenlabs-music-v2 (raw bed; wrap/transcode required)"
+          },
+          {
+            "name": "music_role",
+            "status": "pass",
+            "detail": "wrap_video"
+          },
+          {
+            "name": "audio_spec",
+            "status": "pass",
+            "detail": "aac; 48000 Hz"
+          },
+          {
+            "name": "loudness",
+            "status": "skipped",
+            "detail": "profile null; host loudnorm default -14 LUFS / -1 dBTP if --normalize"
+          },
+          {
+            "name": "wrap",
+            "status": "pass",
+            "detail": "frame=portrait container=mp4; host media render authoritative"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: post_info.is_aigc=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "vimeo",
+      "role": "cover",
+      "expect": {
+        "ok": true,
+        "platform": "vimeo",
+        "role": "cover",
+        "kind": "image",
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "16:9",
+          "resolution": "2K",
+          "model": "gpt-image-2"
+        },
+        "disclosure": {
+          "surface": "web",
+          "field": "Includes AI-generated content that appears real",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "no byte cap"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "gpt-image-2 16:9@2K"
+          },
+          {
+            "name": "source",
+            "status": "pass",
+            "detail": "generated"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "web: Includes AI-generated content that appears real=true; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "vimeo",
+      "role": "clip",
+      "expect": {
+        "ok": true,
+        "platform": "vimeo",
+        "role": "clip",
+        "kind": "video",
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "16:9",
+          "resolution": "1080p",
+          "model": "magi-2"
+        },
+        "disclosure": {
+          "surface": "web",
+          "field": "Includes AI-generated content that appears real",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "magi-2 16:9@1080p"
+          },
+          {
+            "name": "max_seconds",
+            "status": "pass",
+            "detail": "86400s"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "web: Includes AI-generated content that appears real=true; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "vimeo",
+      "role": "music_cover",
+      "expect": {
+        "ok": true,
+        "platform": "vimeo",
+        "role": "music_cover",
+        "kind": "image",
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "16:9",
+          "resolution": "2K",
+          "model": "gpt-image-2"
+        },
+        "disclosure": {
+          "surface": "web",
+          "field": "Includes AI-generated content that appears real",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "no byte cap"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "gpt-image-2 16:9@2K"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "web: Includes AI-generated content that appears real=true; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "vimeo",
+      "role": "music_wrap",
+      "expect": {
+        "ok": true,
+        "platform": "vimeo",
+        "role": "music_wrap",
+        "kind": "video",
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": null,
+        "disclosure": {
+          "surface": "web",
+          "field": "Includes AI-generated content that appears real",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "skipped",
+            "detail": "compose: still cover + audio mux; no AMR video generation"
+          },
+          {
+            "name": "wrap",
+            "status": "pass",
+            "detail": "frame=landscape container=mp4 (still cover + audio mux; host media render authoritative)"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "web: Includes AI-generated content that appears real=true; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "vimeo",
+      "role": "audio",
+      "expect": {
+        "ok": true,
+        "platform": "vimeo",
+        "role": "audio",
+        "kind": "audio",
+        "width": null,
+        "height": null,
+        "aspect": null,
+        "formats": [],
+        "max_bytes": null,
+        "source": "audio",
+        "provider": {
+          "aspect_ratio": null,
+          "resolution": null,
+          "model": "elevenlabs-music-v2"
+        },
+        "disclosure": {
+          "surface": "web",
+          "field": "Includes AI-generated content that appears real",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "skipped",
+            "detail": "no audio-only container; the bed is wrapped into the platform video"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "elevenlabs-music-v2 (raw bed; wrap/transcode required)"
+          },
+          {
+            "name": "music_role",
+            "status": "pass",
+            "detail": "wrap_video"
+          },
+          {
+            "name": "audio_spec",
+            "status": "pass",
+            "detail": "aac; 48000 Hz"
+          },
+          {
+            "name": "loudness",
+            "status": "skipped",
+            "detail": "profile null; host loudnorm default -14 LUFS / -1 dBTP if --normalize"
+          },
+          {
+            "name": "wrap",
+            "status": "pass",
+            "detail": "frame=landscape container=mp4; host media render authoritative"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "web: Includes AI-generated content that appears real=true; operator_required"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "x",
+      "role": "cover",
+      "expect": {
+        "ok": true,
+        "platform": "x",
+        "role": "cover",
+        "kind": "image",
+        "width": 1080,
+        "height": 1920,
+        "aspect": "9:16",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": 5000000,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "9:16",
+          "resolution": "2K",
+          "model": "gpt-image-2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "made_with_ai",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "pass",
+            "detail": "5000000"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "gpt-image-2 9:16@2K"
+          },
+          {
+            "name": "source",
+            "status": "pass",
+            "detail": "generated"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: made_with_ai=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "x",
+      "role": "clip",
+      "expect": {
+        "ok": true,
+        "platform": "x",
+        "role": "clip",
+        "kind": "video",
+        "width": 1080,
+        "height": 1920,
+        "aspect": "9:16",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "9:16",
+          "resolution": "1080p",
+          "model": "magi-2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "made_with_ai",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "magi-2 9:16@1080p"
+          },
+          {
+            "name": "max_seconds",
+            "status": "skipped",
+            "detail": "no duration cap"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: made_with_ai=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "x",
+      "role": "music_cover",
+      "expect": {
+        "ok": true,
+        "platform": "x",
+        "role": "music_cover",
+        "kind": "image",
+        "width": 1280,
+        "height": 720,
+        "aspect": "16:9",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "16:9",
+          "resolution": "1.5K",
+          "model": "seedream-5.0-flash"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "made_with_ai",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "no byte cap"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "seedream-5.0-flash 16:9@1.5K"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: made_with_ai=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "x",
+      "role": "music_wrap",
+      "expect": {
+        "ok": true,
+        "platform": "x",
+        "role": "music_wrap",
+        "kind": "video",
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": null,
+        "disclosure": {
+          "surface": "api",
+          "field": "made_with_ai",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "skipped",
+            "detail": "compose: still cover + audio mux; no AMR video generation"
+          },
+          {
+            "name": "wrap",
+            "status": "pass",
+            "detail": "frame=landscape container=mp4 (still cover + audio mux; host media render authoritative); cover 1280x720 -> 1920x1080"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: made_with_ai=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "x",
+      "role": "audio",
+      "expect": {
+        "ok": true,
+        "platform": "x",
+        "role": "audio",
+        "kind": "audio",
+        "width": null,
+        "height": null,
+        "aspect": null,
+        "formats": [],
+        "max_bytes": null,
+        "source": "audio",
+        "provider": {
+          "aspect_ratio": null,
+          "resolution": null,
+          "model": "elevenlabs-music-v2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "made_with_ai",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "skipped",
+            "detail": "no audio-only container; the bed is wrapped into the platform video"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "elevenlabs-music-v2 (raw bed; wrap/transcode required)"
+          },
+          {
+            "name": "music_role",
+            "status": "pass",
+            "detail": "wrap_video"
+          },
+          {
+            "name": "audio_spec",
+            "status": "pass",
+            "detail": "aac; 48000 Hz"
+          },
+          {
+            "name": "loudness",
+            "status": "skipped",
+            "detail": "profile null; host loudnorm default -14 LUFS / -1 dBTP if --normalize"
+          },
+          {
+            "name": "wrap",
+            "status": "pass",
+            "detail": "frame=landscape container=mp4; host media render authoritative; cover 1280x720 -> 1920x1080"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: made_with_ai=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "youtube",
+      "role": "cover",
+      "expect": {
+        "ok": true,
+        "platform": "youtube",
+        "role": "cover",
+        "kind": "image",
+        "width": 3840,
+        "height": 2160,
+        "aspect": "16:9",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": 52428800,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "16:9",
+          "resolution": "4K",
+          "model": "gpt-image-2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "status.containsSyntheticMedia",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "pass",
+            "detail": "52428800"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "gpt-image-2 16:9@4K"
+          },
+          {
+            "name": "source",
+            "status": "pass",
+            "detail": "generated"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: status.containsSyntheticMedia=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "youtube",
+      "role": "clip",
+      "expect": {
+        "ok": true,
+        "platform": "youtube",
+        "role": "clip",
+        "kind": "video",
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "16:9",
+          "resolution": "1080p",
+          "model": "magi-2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "status.containsSyntheticMedia",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "magi-2 16:9@1080p"
+          },
+          {
+            "name": "max_seconds",
+            "status": "pass",
+            "detail": "43200s"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: status.containsSyntheticMedia=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "youtube",
+      "role": "music_cover",
+      "expect": {
+        "ok": true,
+        "platform": "youtube",
+        "role": "music_cover",
+        "kind": "image",
+        "width": 3840,
+        "height": 2160,
+        "aspect": "16:9",
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": 52428800,
+        "source": "generated",
+        "provider": {
+          "aspect_ratio": "16:9",
+          "resolution": "4K",
+          "model": "gpt-image-2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "status.containsSyntheticMedia",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "jpg,png"
+          },
+          {
+            "name": "max_bytes",
+            "status": "pass",
+            "detail": "52428800"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "gpt-image-2 16:9@4K"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: status.containsSyntheticMedia=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "youtube",
+      "role": "music_wrap",
+      "expect": {
+        "ok": true,
+        "platform": "youtube",
+        "role": "music_wrap",
+        "kind": "video",
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "formats": [
+          "mp4"
+        ],
+        "max_bytes": null,
+        "source": "generated",
+        "provider": null,
+        "disclosure": {
+          "surface": "api",
+          "field": "status.containsSyntheticMedia",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "pass",
+            "detail": "mp4"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "skipped",
+            "detail": "compose: still cover + audio mux; no AMR video generation"
+          },
+          {
+            "name": "wrap",
+            "status": "pass",
+            "detail": "frame=landscape container=mp4 (still cover + audio mux; host media render authoritative); cover 3840x2160 -> 1920x1080"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: status.containsSyntheticMedia=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "youtube",
+      "role": "audio",
+      "expect": {
+        "ok": true,
+        "platform": "youtube",
+        "role": "audio",
+        "kind": "audio",
+        "width": null,
+        "height": null,
+        "aspect": null,
+        "formats": [],
+        "max_bytes": null,
+        "source": "audio",
+        "provider": {
+          "aspect_ratio": null,
+          "resolution": null,
+          "model": "elevenlabs-music-v2"
+        },
+        "disclosure": {
+          "surface": "api",
+          "field": "status.containsSyntheticMedia",
+          "value": true
+        },
+        "checks": [
+          {
+            "name": "formats",
+            "status": "skipped",
+            "detail": "no audio-only container; the bed is wrapped into the platform video"
+          },
+          {
+            "name": "max_bytes",
+            "status": "skipped",
+            "detail": "not projected; host media verify enforces delivery caps"
+          },
+          {
+            "name": "provider",
+            "status": "pass",
+            "detail": "elevenlabs-music-v2 (raw bed; wrap/transcode required)"
+          },
+          {
+            "name": "music_role",
+            "status": "pass",
+            "detail": "wrap_video"
+          },
+          {
+            "name": "audio_spec",
+            "status": "pass",
+            "detail": "aac; 48000 Hz"
+          },
+          {
+            "name": "loudness",
+            "status": "pass",
+            "detail": "-14 LUFS / -1 dBTP"
+          },
+          {
+            "name": "wrap",
+            "status": "pass",
+            "detail": "frame=landscape container=mp4; host media render authoritative; cover 3840x2160 -> 1920x1080"
+          },
+          {
+            "name": "disclosure",
+            "status": "pass",
+            "detail": "api: status.containsSyntheticMedia=true"
+          }
+        ]
+      }
+    },
+    {
+      "platform": "myspace",
+      "role": "cover",
+      "error": {
+        "code": "invalid_arguments",
+        "js_code": "E_ARGUMENT",
+        "message": "unknown platform"
+      }
+    },
+    {
+      "platform": "youtube",
+      "role": "poster",
+      "error": {
+        "code": "invalid_arguments",
+        "js_code": "E_ARGUMENT",
+        "message": "unknown role"
+      }
+    }
+  ]
+}
