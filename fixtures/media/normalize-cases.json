@@ -1,0 +1,125 @@
+{
+  "schema": "rosebutton.media.normalize-cases.v1",
+  "cases": [
+    {
+      "name": "youtube-cover-contain-4096-to-3840x2160",
+      "src": [4096, 4096], "target": [3840, 2160],
+      "fit": "contain", "allow_upscale": true, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 0.52734375, "crop": [0, 0, 4096, 4096],
+        "dst": [840, 0, 2160, 2160], "pad": true,
+        "upscaled": false, "needs_upscale": false
+      }
+    },
+    {
+      "name": "youtube-cover-contain-upscale-1080p-to-4k",
+      "src": [1920, 1080], "target": [3840, 2160],
+      "fit": "contain", "allow_upscale": true, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 2.0, "crop": [0, 0, 1920, 1080],
+        "dst": [0, 0, 3840, 2160], "pad": false,
+        "upscaled": true, "needs_upscale": true
+      }
+    },
+    {
+      "name": "tiktok-cover-cover-center-4096-to-1080x1920",
+      "src": [4096, 4096], "target": [1080, 1920],
+      "fit": "cover", "allow_upscale": true, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 0.46875, "crop": [896, 0, 2304, 4096],
+        "dst": [0, 0, 1080, 1920], "pad": false,
+        "upscaled": false, "needs_upscale": false
+      }
+    },
+    {
+      "name": "tiktok-cover-cover-focal-top-left",
+      "src": [4096, 4096], "target": [1080, 1920],
+      "fit": "cover", "allow_upscale": true, "focal": [0.0, 0.0],
+      "expect": {
+        "scale_x": 0.46875, "crop": [0, 0, 2304, 4096],
+        "dst": [0, 0, 1080, 1920], "pad": false,
+        "upscaled": false, "needs_upscale": false
+      }
+    },
+    {
+      "name": "tiktok-cover-cover-focal-bottom-right",
+      "src": [4096, 4096], "target": [1080, 1920],
+      "fit": "cover", "allow_upscale": true, "focal": [1.0, 1.0],
+      "expect": {
+        "scale_x": 0.46875, "crop": [1792, 0, 2304, 4096],
+        "dst": [0, 0, 1080, 1920], "pad": false,
+        "upscaled": false, "needs_upscale": false
+      }
+    },
+    {
+      "name": "tiktok-cover-cover-upscale-landscape",
+      "src": [1920, 1080], "target": [1080, 1920],
+      "fit": "cover", "allow_upscale": true, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 1.7777777777777777, "crop": [656, 0, 608, 1080],
+        "dst": [0, 0, 1080, 1920], "pad": false,
+        "upscaled": true, "needs_upscale": true
+      }
+    },
+    {
+      "name": "spotify-cover-no-upscale-contain",
+      "src": [1024, 1024], "target": [3000, 3000],
+      "fit": "contain", "allow_upscale": false, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 1.0, "crop": [0, 0, 1024, 1024],
+        "dst": [988, 988, 1024, 1024], "pad": true,
+        "upscaled": false, "needs_upscale": true
+      }
+    },
+    {
+      "name": "spotify-cover-no-upscale-cover",
+      "src": [2000, 2000], "target": [3000, 3000],
+      "fit": "cover", "allow_upscale": false, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 1.0, "crop": [0, 0, 2000, 2000],
+        "dst": [500, 500, 2000, 2000], "pad": true,
+        "upscaled": false, "needs_upscale": true
+      }
+    },
+    {
+      "name": "spotify-cover-downscale-only",
+      "src": [4000, 4000], "target": [3000, 3000],
+      "fit": "cover", "allow_upscale": false, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 0.75, "crop": [0, 0, 4000, 4000],
+        "dst": [0, 0, 3000, 3000], "pad": false,
+        "upscaled": false, "needs_upscale": false
+      }
+    },
+    {
+      "name": "pornhub-cover-1920x1080-to-640x360",
+      "src": [1920, 1080], "target": [640, 360],
+      "fit": "cover", "allow_upscale": true, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 0.3333333333333333, "crop": [0, 0, 1920, 1080],
+        "dst": [0, 0, 640, 360], "pad": false,
+        "upscaled": false, "needs_upscale": false
+      }
+    },
+    {
+      "name": "stretch-upscale",
+      "src": [1000, 500], "target": [1080, 1920],
+      "fit": "stretch", "allow_upscale": true, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 1.08, "scale_y": 3.84, "crop": [0, 0, 1000, 500],
+        "dst": [0, 0, 1080, 1920], "pad": false,
+        "upscaled": true, "needs_upscale": true
+      }
+    },
+    {
+      "name": "stretch-no-upscale-pad",
+      "src": [1000, 500], "target": [2000, 1920],
+      "fit": "stretch", "allow_upscale": false, "focal": [0.5, 0.5],
+      "expect": {
+        "scale_x": 1.0, "scale_y": 1.0, "crop": [0, 0, 1000, 500],
+        "dst": [500, 710, 1000, 500], "pad": true,
+        "upscaled": false, "needs_upscale": true
+      }
+    }
+  ]
+}

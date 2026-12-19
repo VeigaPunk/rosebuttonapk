@@ -1,0 +1,494 @@
+{
+  "schema": "rosebutton.direction.platforms.v1",
+  "source": {
+    "repo": "trndsttr-media",
+    "revision": "fc168286db4899575219723a1d3b906170269c05",
+    "generated_at": "2026-12-18T00:00:00Z"
+  },
+  "platforms": [
+    {
+      "id": "youtube",
+      "default_frame": "landscape",
+      "profiles": {
+        "landscape": {
+          "width": 1920,
+          "height": 1080
+        },
+        "portrait": {
+          "width": 1080,
+          "height": 1920
+        },
+        "square": {
+          "width": 1080,
+          "height": 1080
+        }
+      },
+      "accepted_containers": [
+        "mp4",
+        "mov",
+        "mpeg",
+        "mpg",
+        "mpegps",
+        "avi",
+        "wmv",
+        "flv",
+        "3gp",
+        "webm"
+      ],
+      "video_codecs": [
+        "h264",
+        "hevc",
+        "mpeg1video",
+        "mpeg2video",
+        "prores",
+        "dnxhd",
+        "cfhd"
+      ],
+      "audio_codecs": [
+        "aac",
+        "opus",
+        "mp2",
+        "ac3"
+      ],
+      "max_bytes": 274877906944,
+      "max_duration_seconds": 43200,
+      "cover": {
+        "width": 3840,
+        "height": 2160,
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": 52428800,
+        "api_field": "thumbnails.set",
+        "evidence": "documented"
+      },
+      "clip": {
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "max_seconds": 43200,
+        "evidence": "documented"
+      },
+      "music": {
+        "role": "wrap_video",
+        "ingestion": "upload",
+        "accepted_containers": [
+          "mp4",
+          "mov"
+        ],
+        "audio_codecs": [
+          "aac"
+        ],
+        "sample_rate": 48000,
+        "bit_depth": null,
+        "channels": null,
+        "loudness_lufs": -14,
+        "true_peak_dbtp": -1,
+        "cover": {
+          "width": 3840,
+          "height": 2160,
+          "formats": [
+            "jpg",
+            "png"
+          ],
+          "max_bytes": 52428800
+        },
+        "wrap": {
+          "frame": "landscape",
+          "container": "mp4"
+        }
+      },
+      "disclosure": {
+        "surface": "api",
+        "field": "status.containsSyntheticMedia",
+        "value": true,
+        "evidence": "documented"
+      }
+    },
+    {
+      "id": "vimeo",
+      "default_frame": "landscape",
+      "profiles": {
+        "landscape": {
+          "width": 1920,
+          "height": 1080
+        },
+        "portrait": {
+          "width": 1080,
+          "height": 1920
+        },
+        "square": {
+          "width": 1080,
+          "height": 1080
+        }
+      },
+      "accepted_containers": [
+        "mp4",
+        "mov"
+      ],
+      "video_codecs": [
+        "h264",
+        "hevc",
+        "prores"
+      ],
+      "audio_codecs": [
+        "aac"
+      ],
+      "max_bytes": 300000000000,
+      "max_duration_seconds": 86400,
+      "cover": {
+        "width": 1920,
+        "height": 1080,
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": null,
+        "api_field": "POST /videos/{video_id}/pictures -> PUT {link} -> PATCH active=true",
+        "evidence": "documented"
+      },
+      "clip": {
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "max_seconds": 86400,
+        "evidence": "documented"
+      },
+      "music": {
+        "role": "wrap_video",
+        "ingestion": "upload",
+        "accepted_containers": [
+          "mp4",
+          "mov"
+        ],
+        "audio_codecs": [
+          "aac"
+        ],
+        "sample_rate": 48000,
+        "bit_depth": null,
+        "channels": null,
+        "loudness_lufs": null,
+        "true_peak_dbtp": null,
+        "cover": {
+          "width": 1920,
+          "height": 1080,
+          "formats": [
+            "jpg",
+            "png"
+          ],
+          "max_bytes": null
+        },
+        "wrap": {
+          "frame": "landscape",
+          "container": "mp4"
+        }
+      },
+      "disclosure": {
+        "surface": "web",
+        "field": "Includes AI-generated content that appears real",
+        "value": true,
+        "evidence": "documented"
+      }
+    },
+    {
+      "id": "tiktok",
+      "default_frame": "portrait",
+      "profiles": {
+        "landscape": {
+          "width": 1920,
+          "height": 1080
+        },
+        "portrait": {
+          "width": 1080,
+          "height": 1920
+        },
+        "square": {
+          "width": 1080,
+          "height": 1080
+        }
+      },
+      "accepted_containers": [
+        "mp4",
+        "webm",
+        "mov"
+      ],
+      "video_codecs": [
+        "h264",
+        "hevc",
+        "vp8",
+        "vp9"
+      ],
+      "audio_codecs": [],
+      "max_bytes": 4000000000,
+      "max_duration_seconds": 600,
+      "cover": {
+        "width": 1080,
+        "height": 1920,
+        "formats": [
+          "jpg"
+        ],
+        "max_bytes": null,
+        "api_field": null,
+        "evidence": "documented"
+      },
+      "clip": {
+        "width": 1080,
+        "height": 1920,
+        "aspect": "9:16",
+        "max_seconds": 600,
+        "evidence": "documented"
+      },
+      "music": {
+        "role": "wrap_video",
+        "ingestion": "upload",
+        "accepted_containers": [
+          "mp4"
+        ],
+        "audio_codecs": [
+          "aac"
+        ],
+        "sample_rate": 48000,
+        "bit_depth": null,
+        "channels": null,
+        "loudness_lufs": null,
+        "true_peak_dbtp": null,
+        "cover": {
+          "width": 1080,
+          "height": 1920,
+          "formats": [
+            "jpg",
+            "png"
+          ],
+          "max_bytes": null
+        },
+        "wrap": {
+          "frame": "portrait",
+          "container": "mp4"
+        }
+      },
+      "disclosure": {
+        "surface": "api",
+        "field": "post_info.is_aigc",
+        "value": true,
+        "evidence": "documented"
+      }
+    },
+    {
+      "id": "x",
+      "default_frame": "portrait",
+      "profiles": {
+        "landscape": {
+          "width": 1920,
+          "height": 1080
+        },
+        "portrait": {
+          "width": 1080,
+          "height": 1920
+        },
+        "square": {
+          "width": 1080,
+          "height": 1080
+        }
+      },
+      "accepted_containers": [
+        "mp4",
+        "mov",
+        "webm",
+        "mpegts"
+      ],
+      "video_codecs": [
+        "h264"
+      ],
+      "audio_codecs": [
+        "aac"
+      ],
+      "max_bytes": null,
+      "max_duration_seconds": null,
+      "cover": {
+        "width": 1080,
+        "height": 1920,
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": 5000000,
+        "api_field": "POST /2/media/metadata metadata.preview_image.media_key",
+        "evidence": "documented"
+      },
+      "clip": {
+        "width": 1080,
+        "height": 1920,
+        "aspect": "9:16",
+        "max_seconds": null,
+        "evidence": "documented"
+      },
+      "music": {
+        "role": "wrap_video",
+        "ingestion": "upload",
+        "accepted_containers": [
+          "mp4",
+          "mov"
+        ],
+        "audio_codecs": [
+          "aac"
+        ],
+        "sample_rate": 48000,
+        "bit_depth": null,
+        "channels": null,
+        "loudness_lufs": null,
+        "true_peak_dbtp": null,
+        "cover": {
+          "width": 1280,
+          "height": 720,
+          "formats": [
+            "jpg",
+            "png"
+          ],
+          "max_bytes": null
+        },
+        "wrap": {
+          "frame": "landscape",
+          "container": "mp4"
+        }
+      },
+      "disclosure": {
+        "surface": "api",
+        "field": "made_with_ai",
+        "value": true,
+        "evidence": "documented"
+      }
+    },
+    {
+      "id": "pornhub",
+      "default_frame": "landscape",
+      "profiles": {
+        "landscape": {
+          "width": 1920,
+          "height": 1080
+        },
+        "portrait": {
+          "width": 1080,
+          "height": 1920
+        },
+        "square": {
+          "width": 1080,
+          "height": 1080
+        }
+      },
+      "accepted_containers": [
+        "avi",
+        "wmv",
+        "mp4",
+        "mpg",
+        "mov"
+      ],
+      "video_codecs": [],
+      "audio_codecs": [],
+      "max_bytes": 10000000000,
+      "max_duration_seconds": null,
+      "cover": {
+        "width": 640,
+        "height": 360,
+        "formats": [],
+        "max_bytes": null,
+        "api_field": null,
+        "evidence": "documented"
+      },
+      "clip": {
+        "width": 1920,
+        "height": 1080,
+        "aspect": "16:9",
+        "max_seconds": null,
+        "evidence": "documented"
+      },
+      "music": {
+        "role": "unsupported",
+        "ingestion": "none",
+        "accepted_containers": [],
+        "audio_codecs": [],
+        "sample_rate": null,
+        "bit_depth": null,
+        "channels": null,
+        "loudness_lufs": null,
+        "true_peak_dbtp": null,
+        "cover": null,
+        "wrap": null
+      },
+      "disclosure": {
+        "surface": "web",
+        "field": "AI-generated content self-declaration (upload form)",
+        "value": "fully or partially AI-generated",
+        "evidence": "documented"
+      }
+    },
+    {
+      "id": "spotify",
+      "default_frame": "square",
+      "profiles": {
+        "square": {
+          "width": 3000,
+          "height": 3000
+        }
+      },
+      "accepted_containers": [
+        "wav",
+        "flac"
+      ],
+      "video_codecs": [],
+      "audio_codecs": [
+        "pcm_s24le",
+        "pcm_s16le",
+        "flac"
+      ],
+      "max_bytes": null,
+      "max_duration_seconds": null,
+      "cover": {
+        "width": 3000,
+        "height": 3000,
+        "formats": [
+          "jpg",
+          "png"
+        ],
+        "max_bytes": null,
+        "api_field": null,
+        "evidence": "documented"
+      },
+      "clip": null,
+      "music": {
+        "role": "distributor",
+        "ingestion": "distributor",
+        "accepted_containers": [
+          "wav",
+          "flac"
+        ],
+        "audio_codecs": [
+          "pcm_s24le",
+          "pcm_s16le",
+          "flac"
+        ],
+        "sample_rate": 44100,
+        "bit_depth": 24,
+        "channels": 2,
+        "loudness_lufs": -14,
+        "true_peak_dbtp": -1,
+        "cover": {
+          "width": 3000,
+          "height": 3000,
+          "formats": [
+            "jpg",
+            "png"
+          ],
+          "max_bytes": null
+        },
+        "wrap": null
+      },
+      "disclosure": {
+        "surface": "none",
+        "field": null,
+        "value": null,
+        "evidence": "unavailable"
+      }
+    }
+  ]
+}

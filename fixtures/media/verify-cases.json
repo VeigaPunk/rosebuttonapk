@@ -1,0 +1,390 @@
+{
+  "schema": "rosebutton.media.verify-cases.v1",
+  "cases": [
+    {
+      "name": "youtube-cover-3840x2160-pass",
+      "platform": "youtube",
+      "role": "cover",
+      "probe": {"format": "jpg", "width": 3840, "height": 2160, "bytes": 1500000},
+      "expect_ok": true,
+      "expect_checks": {
+        "dimensions": "pass",
+        "bytes": "pass",
+        "max_bytes": "pass",
+        "video_stream": "skipped"
+      }
+    },
+    {
+      "name": "youtube-cover-wrong-dims-fail",
+      "platform": "youtube",
+      "role": "cover",
+      "probe": {"format": "jpg", "width": 1920, "height": 1080, "bytes": 1000000},
+      "expect_ok": false,
+      "expect_checks": {"dimensions": "fail", "max_bytes": "pass"}
+    },
+    {
+      "name": "youtube-clip-1920x1080-pass",
+      "platform": "youtube",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 10000000, "duration": 12.5,
+        "video_codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p",
+        "audio_codec": "aac", "sample_rate": 48000, "channels": 2
+      },
+      "expect_ok": true,
+      "expect_checks": {
+        "video_stream": "pass", "audio_stream": "pass", "container": "pass",
+        "video_codec": "pass", "pix_fmt": "pass", "audio_codec": "pass",
+        "dimensions": "pass", "duration": "pass", "bytes": "pass",
+        "max_bytes": "pass", "max_duration_seconds": "pass", "sample_rate": "skipped"
+      }
+    },
+    {
+      "name": "youtube-clip-duration-over-cap-fail",
+      "platform": "youtube",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 10000000, "duration": 43201.0,
+        "video_codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"
+      },
+      "expect_ok": false,
+      "expect_checks": {"max_duration_seconds": "fail", "duration": "pass"}
+    },
+    {
+      "name": "youtube-clip-bytes-over-cap-fail",
+      "platform": "youtube",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 274877906945, "duration": 12.5,
+        "video_codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"
+      },
+      "expect_ok": false,
+      "expect_checks": {"max_bytes": "fail", "bytes": "pass"}
+    },
+    {
+      "name": "tiktok-clip-1080x1920-pass",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 100000000, "duration": 60.0,
+        "video_codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p",
+        "audio_codec": "aac", "sample_rate": 44100, "channels": 2
+      },
+      "expect_ok": true,
+      "expect_checks": {
+        "video_stream": "pass", "container": "pass", "video_codec": "pass",
+        "pix_fmt": "pass", "audio_codec": "skipped", "dimensions": "pass",
+        "sample_rate": "skipped", "channels": "skipped", "max_bytes": "pass",
+        "max_duration_seconds": "pass"
+      }
+    },
+    {
+      "name": "tiktok-clip-duration-601-fail",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 1000000, "duration": 601.0,
+        "video_codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p"
+      },
+      "expect_ok": false,
+      "expect_checks": {"max_duration_seconds": "fail"}
+    },
+    {
+      "name": "tiktok-clip-bytes-over-4b-fail",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 4000000001, "duration": 10.0,
+        "video_codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p"
+      },
+      "expect_ok": false,
+      "expect_checks": {"max_bytes": "fail"}
+    },
+    {
+      "name": "x-cover-1080x1920-at-5mb-pass",
+      "platform": "x",
+      "role": "cover",
+      "probe": {"format": "jpg", "width": 1080, "height": 1920, "bytes": 5000000},
+      "expect_ok": true,
+      "expect_checks": {"dimensions": "pass", "bytes": "pass", "max_bytes": "pass"}
+    },
+    {
+      "name": "x-cover-over-5mb-fail",
+      "platform": "x",
+      "role": "cover",
+      "probe": {"format": "jpg", "width": 1080, "height": 1920, "bytes": 5000001},
+      "expect_ok": false,
+      "expect_checks": {"dimensions": "pass", "max_bytes": "fail"}
+    },
+    {
+      "name": "x-cover-wrong-dims-fail",
+      "platform": "x",
+      "role": "cover",
+      "probe": {"format": "jpg", "width": 1280, "height": 720, "bytes": 1000},
+      "expect_ok": false,
+      "expect_checks": {"dimensions": "fail", "max_bytes": "pass"}
+    },
+    {
+      "name": "x-clip-null-caps-skipped",
+      "platform": "x",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 1000000, "duration": 30.0,
+        "video_codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p",
+        "audio_codec": "aac", "sample_rate": 48000, "channels": 2
+      },
+      "expect_ok": true,
+      "expect_checks": {
+        "container": "pass", "video_codec": "pass", "audio_codec": "pass",
+        "dimensions": "pass", "max_bytes": "skipped",
+        "max_duration_seconds": "skipped", "sample_rate": "skipped", "channels": "skipped"
+      }
+    },
+    {
+      "name": "pornhub-cover-640x360-pass",
+      "platform": "pornhub",
+      "role": "cover",
+      "probe": {"format": "jpg", "width": 640, "height": 360, "bytes": 50000},
+      "expect_ok": true,
+      "expect_checks": {"dimensions": "pass", "max_bytes": "skipped"}
+    },
+    {
+      "name": "pornhub-cover-wrong-dims-fail",
+      "platform": "pornhub",
+      "role": "cover",
+      "probe": {"format": "jpg", "width": 1280, "height": 720, "bytes": 50000},
+      "expect_ok": false,
+      "expect_checks": {"dimensions": "fail"}
+    },
+    {
+      "name": "pornhub-clip-unknown-constraints-skipped",
+      "platform": "pornhub",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 1000000, "duration": 10.0,
+        "video_codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p",
+        "audio_codec": "mp3", "sample_rate": 44100, "channels": 2
+      },
+      "expect_ok": true,
+      "expect_checks": {
+        "video_codec": "skipped", "audio_codec": "skipped",
+        "pix_fmt": "pass", "dimensions": "pass", "max_bytes": "pass",
+        "max_duration_seconds": "skipped", "sample_rate": "skipped"
+      }
+    },
+    {
+      "name": "pornhub-clip-no-audio-pass",
+      "platform": "pornhub",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 1000000, "duration": 10.0,
+        "video_codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"
+      },
+      "expect_ok": true,
+      "expect_checks": {"audio_stream": "skipped", "audio_codec": "skipped"}
+    },
+    {
+      "name": "spotify-cover-3000x3000-pass",
+      "platform": "spotify",
+      "role": "cover",
+      "probe": {"format": "png", "width": 3000, "height": 3000, "bytes": 4000000},
+      "expect_ok": true,
+      "expect_checks": {"dimensions": "pass", "max_bytes": "skipped"}
+    },
+    {
+      "name": "spotify-audio-wav-44100-24-2ch-pass",
+      "platform": "spotify",
+      "role": "audio",
+      "probe": {
+        "container": "wav", "bytes": 30000000, "duration": 180.0,
+        "audio_codec": "pcm_s24le", "sample_rate": 44100, "channels": 2
+      },
+      "expect_ok": true,
+      "expect_checks": {
+        "video_stream": "skipped", "audio_stream": "pass", "container": "pass",
+        "audio_codec": "pass", "dimensions": "skipped", "sample_rate": "pass",
+        "channels": "pass", "max_bytes": "skipped", "max_duration_seconds": "skipped"
+      }
+    },
+    {
+      "name": "spotify-audio-flac-pass",
+      "platform": "spotify",
+      "role": "audio",
+      "probe": {
+        "container": "flac", "bytes": 10000000, "duration": 180.0,
+        "audio_codec": "flac", "sample_rate": 44100, "channels": 2
+      },
+      "expect_ok": true,
+      "expect_checks": {"container": "pass", "audio_codec": "pass", "sample_rate": "pass"}
+    },
+    {
+      "name": "spotify-audio-wrong-sample-rate-fail",
+      "platform": "spotify",
+      "role": "audio",
+      "probe": {
+        "container": "wav", "bytes": 30000000, "duration": 180.0,
+        "audio_codec": "pcm_s24le", "sample_rate": 48000, "channels": 2
+      },
+      "expect_ok": false,
+      "expect_checks": {"sample_rate": "fail", "channels": "pass"}
+    },
+    {
+      "name": "spotify-audio-wrong-channels-fail",
+      "platform": "spotify",
+      "role": "audio",
+      "probe": {
+        "container": "wav", "bytes": 30000000, "duration": 180.0,
+        "audio_codec": "pcm_s24le", "sample_rate": 44100, "channels": 1
+      },
+      "expect_ok": false,
+      "expect_checks": {"channels": "fail", "sample_rate": "pass"}
+    },
+    {
+      "name": "tiktok-music-wrap-1080x1920-pass",
+      "platform": "tiktok",
+      "role": "music_wrap",
+      "probe": {
+        "container": "mp4", "bytes": 5000000, "duration": 30.0,
+        "video_codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p",
+        "audio_codec": "aac", "sample_rate": 48000, "channels": 2
+      },
+      "expect_ok": true,
+      "expect_checks": {
+        "container": "pass", "video_codec": "pass", "audio_codec": "skipped",
+        "dimensions": "pass", "sample_rate": "pass", "channels": "skipped",
+        "max_duration_seconds": "pass"
+      }
+    },
+    {
+      "name": "tiktok-music-wrap-wrong-rate-fail",
+      "platform": "tiktok",
+      "role": "music_wrap",
+      "probe": {
+        "container": "mp4", "bytes": 5000000, "duration": 30.0,
+        "video_codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p",
+        "audio_codec": "aac", "sample_rate": 44100, "channels": 2
+      },
+      "expect_ok": false,
+      "expect_checks": {"sample_rate": "fail"}
+    },
+    {
+      "name": "h264-missing-pix-fmt-skipped",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 1000000, "duration": 10.0,
+        "video_codec": "h264", "width": 1080, "height": 1920
+      },
+      "expect_ok": true,
+      "expect_checks": {"pix_fmt": "skipped"}
+    },
+    {
+      "name": "h264-yuvj420p-pix-fmt-fail",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "bytes": 1000000, "duration": 10.0,
+        "video_codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuvj420p"
+      },
+      "expect_ok": false,
+      "expect_checks": {"pix_fmt": "fail"}
+    },
+    {
+      "name": "ytchan-style-probe-mov-avc-pass",
+      "platform": "youtube",
+      "role": "clip",
+      "probe": {
+        "streams": [
+          {"codec_type": "video", "codec_name": "avc", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"},
+          {"codec_type": "audio", "codec_name": "aac", "sample_rate": "48000", "channels": 2}
+        ],
+        "format": {"container": "quicktime", "size": 5000000, "duration": "12.5"}
+      },
+      "expect_ok": true,
+      "expect_checks": {
+        "container": "pass", "video_codec": "pass", "pix_fmt": "pass",
+        "audio_codec": "pass", "dimensions": "pass", "duration": "pass"
+      }
+    },
+    {
+      "name": "image-format-webp-rejected-for-spotify",
+      "platform": "spotify",
+      "role": "cover",
+      "probe": {"format": "webp", "width": 3000, "height": 3000, "bytes": 4000000},
+      "expect_ok": false,
+      "expect_checks": {"container": "fail", "dimensions": "pass"}
+    },
+    {
+      "name": "image-format-jpeg-alias-accepted",
+      "platform": "spotify",
+      "role": "cover",
+      "probe": {"format": "jpeg", "width": 3000, "height": 3000, "bytes": 4000000},
+      "expect_ok": true,
+      "expect_checks": {"container": "pass", "dimensions": "pass"}
+    },
+    {
+      "name": "image-format-png-rejected-for-tiktok",
+      "platform": "tiktok",
+      "role": "cover",
+      "probe": {"format": "png", "width": 1080, "height": 1920, "bytes": 4000000},
+      "expect_ok": false,
+      "expect_checks": {"container": "fail", "dimensions": "pass"}
+    },
+    {
+      "name": "ytchan-shaped-image-probe-dimensions-and-format",
+      "platform": "spotify",
+      "role": "cover",
+      "probe": {
+        "streams": [{"codec_type": "video", "codec_name": "png", "width": 3000, "height": 3000}],
+        "format": {"container": "image2", "size": 4000000}
+      },
+      "expect_ok": true,
+      "expect_checks": {"container": "pass", "dimensions": "pass"}
+    },
+    {
+      "name": "stream-duration-fallback-no-format-duration",
+      "platform": "youtube",
+      "role": "clip",
+      "probe": {
+        "streams": [
+          {"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p", "duration": 12.5},
+          {"codec_type": "audio", "codec_name": "aac", "sample_rate": 48000, "channels": 2}
+        ],
+        "format": {"container": "mp4", "size": 5000000}
+      },
+      "expect_ok": true,
+      "expect_checks": {"duration": "pass", "max_duration_seconds": "pass", "container": "pass"}
+    },
+    {
+      "name": "silent-music-wrap-fails-audio-stream",
+      "platform": "tiktok",
+      "role": "music_wrap",
+      "probe": {
+        "container": "mp4", "bytes": 1000000, "duration": 10.0,
+        "video_codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p"
+      },
+      "expect_ok": false,
+      "expect_checks": {"audio_stream": "fail", "video_stream": "pass"}
+    },
+    {
+      "name": "rotation-side-data-negative-90-and-format-name",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "streams": [
+          {
+            "codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080,
+            "pix_fmt": "yuv420p", "side_data_list": [{"rotation": -90}]
+          }
+        ],
+        "format": {
+          "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+          "tags": {"major_brand": "qt"},
+          "size": 1000000, "duration": 10.0
+        }
+      },
+      "expect_ok": true,
+      "expect_checks": {"container": "pass", "dimensions": "pass"}
+    }
+  ]
+}
