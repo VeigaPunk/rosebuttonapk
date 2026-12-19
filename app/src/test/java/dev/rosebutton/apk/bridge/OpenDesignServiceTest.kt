@@ -495,7 +495,7 @@ class OpenDesignServiceTest {
         assertEquals("GET", openDesignReq.method)
         assertTrue(openDesignReq.authenticate)
         assertEquals(500, openDesignReq.connectTimeoutMs)
-        assertTrue(openDesignReq.url.endsWith("/models?expand=schema&include_audio=false"))
+        assertTrue(openDesignReq.url.endsWith("/models?expand=schema&include_audio=true"))
         val publicReq = transport.requests.first { it.url == OpenDesignUrls.DEFAULT_PUBLIC_CATALOG_URL }
         assertFalse(publicReq.authenticate)
         val relayReq = transport.requests.first { it.url.endsWith(":9001/health") }

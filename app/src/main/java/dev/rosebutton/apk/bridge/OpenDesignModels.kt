@@ -43,6 +43,8 @@ object OpenDesignCodes {
     const val OUTCOME_UNKNOWN = "outcome_unknown"
     const val NO_CREDENTIAL = "no_credential"
     const val STORAGE_ERROR = "storage_error"
+    const val BUDGET_REQUIRED = "budget_required"
+    const val BUDGET_EXCEEDED = "budget_exceeded"
 
     /** Maps core wire codes onto the JS bridge error codes listed in CONTRACT-ROUND2 §2. */
     fun jsCode(code: String): String = when (code) {
@@ -53,6 +55,8 @@ object OpenDesignCodes {
         OUTCOME_UNKNOWN -> "E_OUTCOME_UNKNOWN"
         NO_CREDENTIAL -> "E_NO_CREDENTIAL"
         STORAGE_ERROR -> "E_STORAGE"
+        BUDGET_REQUIRED -> "budget_required"
+        BUDGET_EXCEEDED -> "budget_exceeded"
         TIMEOUT, NETWORK_ERROR, RATE_LIMITED, API_ERROR, ASSET_ERROR, JOB_FAILED -> "E_NETWORK"
         else -> "E_NETWORK"
     }
@@ -475,18 +479,25 @@ data class OpenDesignEndpointSchema(
     /** Absolute provider path published by the catalog, e.g. `/api/v1/media/images/generations`. */
     val fullPath: String,
     val method: String = "POST",
-    val pairs: List<OpenDesignOutputPair>,
-    val sizes: List<String>,
-    val options: LinkedHashMap<String, OpenDesignOptionSpec>,
-    val maskMarkupSupported: Boolean,
-    val maxInputImages: Int?,
-    val promptMinLength: Int,
-    val promptMaxLength: Int?,
-    val required: List<String>,
-    val allowsOutput: Boolean,
-    val allowsSize: Boolean,
+    val pairs: List<OpenDesignOutputPair> = emptyList(),
+    val sizes: List<String> = emptyList(),
+    val options: LinkedHashMap<String, OpenDesignOptionSpec> = LinkedHashMap(),
+    val maskMarkupSupported: Boolean = false,
+    val maxInputImages: Int? = null,
+    val promptMinLength: Int = 1,
+    val promptMaxLength: Int? = null,
+    val required: List<String> = emptyList(),
+    val allowsOutput: Boolean = false,
+    val allowsSize: Boolean = false,
     val defaultPair: OpenDesignOutputPair? = null,
     val rawSchema: Map<String, Any?>? = null,
+    val kind: String = "image",
+    val maxInputVideos: Int? = null,
+    val maxInputAudios: Int? = null,
+    val maxTotalInputs: Int? = null,
+    val parametersSchema: Map<String, Any?>? = null,
+    val voiceValues: List<String> = emptyList(),
+    val operationValues: List<String> = emptyList(),
 )
 
 data class OpenDesignModel(
@@ -511,6 +522,21 @@ data class OpenDesignModel(
     val generationEndpoint: OpenDesignEndpointSchema? = null,
     val editsEndpoint: OpenDesignEndpointSchema? = null,
     val description: String? = null,
+    /** Every published endpoint path, including poll/content routes. */
+    val endpoints: List<String> = emptyList(),
+    val voices: List<String> = emptyList(),
+    val operations: List<String> = emptyList(),
+    val capabilities: Map<String, Any?> = emptyMap(),
+    val priceUnit: String? = null,
+    val durations: List<Any?> = emptyList(),
+    val resolutions: List<String> = emptyList(),
+    val ratios: List<String> = emptyList(),
+    val modes: List<String> = emptyList(),
+    val maxPromptLength: Int? = null,
+    val maxInputVideos: Int? = null,
+    val maxInputAudios: Int? = null,
+    val maxTotalInputs: Int? = null,
+    val byModalityLimits: Map<String, Any?> = emptyMap(),
 ) {
     fun isUsable(): Boolean = enabled && entitled != false
 
@@ -582,6 +608,21 @@ data class OpenDesignModel(
         "editPairsOmitted" to editPairsOmitted,
         "options" to LinkedHashMap<String, Any?>().also { out -> options.forEach { (k, v) -> out[k] = v.toMap() } },
         "editExtraOptions" to LinkedHashMap<String, Any?>().also { out -> editExtraOptions.forEach { (k, v) -> out[k] = v.toMap() } },
+        "endpoints" to endpoints,
+        "voices" to voices,
+        "operations" to operations,
+        "capabilities" to capabilities,
+        "priceUnit" to priceUnit,
+        "durations" to durations,
+        "resolutions" to resolutions,
+        "ratios" to ratios,
+        "modes" to modes,
+        "maxPromptLength" to maxPromptLength,
+        "maxInputVideos" to maxInputVideos,
+        "maxInputAudios" to maxInputAudios,
+        "maxTotalInputs" to maxTotalInputs,
+        "allowedMimeTypes" to allowedMimeTypes,
+        "description" to description,
     )
 
     companion object {
@@ -599,16 +640,34 @@ data class OpenDesignCatalog(
     val warnings: List<String> = emptyList(),
 ) {
     /** Image models only, preserving catalog order. */
-    fun imageModels(): List<OpenDesignModel> = models.filter { it.kind == "image" }
+    fun imageModels(): List<OpenDesignModel> = models.filter { it.kind == OpenDesignKinds.IMAGE }
+
+    fun modelsFor(kind: String): List<OpenDesignModel> {
+        val normalized = OpenDesignKinds.normalize(kind) ?: return emptyList()
+        return models.filter { it.kind == normalized }
+    }
+
+    fun kinds(): List<String> = OpenDesignKinds.ALL.filter { kind -> models.any { it.kind == kind } }
 
     fun usableModels(): List<OpenDesignModel> = imageModels().filter { it.isUsable() }
 
-    fun findModel(id: String): OpenDesignModel? = models.firstOrNull { it.id == id }
+    fun usableModels(kind: String): List<OpenDesignModel> = modelsFor(kind).filter { it.isUsable() }
 
-    fun requireModel(id: String): OpenDesignModel {
-        val model = findModel(id)
-        if (model == null || model.kind != "image" || !model.isUsable()) {
-            throw OpenDesignException(OpenDesignCodes.MODEL_NOT_FOUND, "model unavailable for image generation in this catalog")
+    fun findModel(id: String, kind: String? = null): OpenDesignModel? {
+        val normalized = kind?.let { OpenDesignKinds.normalize(it) }
+        if (kind != null && normalized == null) return null
+        return models.firstOrNull { it.id == id && (normalized == null || it.kind == normalized) }
+    }
+
+    fun requireModel(id: String, kind: String? = null): OpenDesignModel {
+        val normalized = kind?.let { OpenDesignKinds.normalize(it) }
+        if (kind != null && normalized == null) {
+            throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "unsupported media kind")
+        }
+        val model = findModel(id, normalized)
+        if (model == null || !model.isUsable()) {
+            val label = normalized ?: "media"
+            throw OpenDesignException(OpenDesignCodes.MODEL_NOT_FOUND, "model unavailable for $label generation in this catalog")
         }
         return model
     }
@@ -626,7 +685,9 @@ data class OpenDesignCatalog(
         out["catalog_version"] = catalogVersion
         out["generated_at"] = generatedAt
         out["defaultModel"] = defaultModelOverride ?: defaultModel ?: models.firstOrNull { it.isUsable() }?.id
-        out["models"] = imageModels().map { it.toMap() }
+        out["models"] = models.map { it.toMap() }
+        out["imageModels"] = imageModels().map { it.toMap() }
+        out["kinds"] = kinds()
         if (offline) out["offline"] = true
         if (warning != null) out["warning"] = warning
         return out
@@ -635,14 +696,13 @@ data class OpenDesignCatalog(
     companion object {
         fun parse(raw: String, source: String? = null): OpenDesignCatalog {
             val root = OpenDesignParse.parseObjectOrThrow(raw)
-            return if (root.containsKey("schemaVersion") || root.containsKey("models") && root["models"] is List<*> &&
-                (root["models"] as? List<*>)?.firstOrNull() is Map<*, *> &&
-                ((root["models"] as? List<*>)?.firstOrNull() as? Map<*, *>)?.containsKey("pairs") == true
-            ) {
-                parseBundledObject(root)
-            } else {
-                parseLiveObject(root, source ?: "public")
+            val modelsList = OpenDesignParse.asList(root["models"]) ?: emptyList()
+            val bundledShape = root.containsKey("schemaVersion") || modelsList.any { entry ->
+                val model = entry as? Map<*, *> ?: return@any false
+                model.containsKey("pairs") || model.containsKey("endpoint_details") || model.containsKey("pricing_public") ||
+                    (model["endpoints"] is List<*> && (model["endpoints"] as? List<*>)?.firstOrNull() is String)
             }
+            return if (bundledShape) parseBundledObject(root) else parseLiveObject(root, source ?: "public")
         }
 
         fun parseBundled(raw: String): OpenDesignCatalog = parseBundledObject(OpenDesignParse.parseObjectOrThrow(raw))
@@ -652,7 +712,7 @@ data class OpenDesignCatalog(
 
         private fun parseBundledObject(root: Map<String, Any?>): OpenDesignCatalog {
             val version = OpenDesignParse.asInt(root["schemaVersion"]) ?: 1
-            if (version != 1) OpenDesignParse.failCatalog()
+            if (version != 1 && version != 2) OpenDesignParse.failCatalog()
             val sourceMeta = OpenDesignParse.asMap(root["source"])
             val modelsRaw = OpenDesignParse.asList(root["models"]) ?: OpenDesignParse.failCatalog()
             val models = ArrayList<OpenDesignModel>(modelsRaw.size)
@@ -672,24 +732,34 @@ data class OpenDesignCatalog(
         }
 
         private fun parseBundledModel(row: Map<String, Any?>): OpenDesignModel {
-            val id = OpenDesignParse.asString(row["id"]) ?: OpenDesignParse.failCatalog()
+            val kindRaw = OpenDesignParse.asString(row["kind"])
+            val kind = if (kindRaw == null) OpenDesignKinds.IMAGE
+            else (OpenDesignKinds.normalize(kindRaw) ?: OpenDesignParse.failCatalog())
+            val id = OpenDesignParse.asString(row["id"] ?: row["model"]) ?: OpenDesignParse.failCatalog()
             if (!OpenDesignSchema.isValidModelId(id)) OpenDesignParse.failCatalog()
+            val endpointsRaw = OpenDesignParse.asList(row["endpoints"])
+            val hasEndpointObjects = endpointsRaw?.any { OpenDesignParse.asMap(it)?.containsKey("input_schema") == true } == true
+            val hasEndpointDetails = OpenDesignParse.asList(row["endpoint_details"])?.isNotEmpty() == true
+            val hasSchema = row.containsKey("input_schema")
+            if (kind == OpenDesignKinds.IMAGE && row.containsKey("pairs") && !hasEndpointObjects && !hasEndpointDetails && !hasSchema) {
+                return parseBundledCompactImage(row, id, kind)
+            }
+            if (hasEndpointObjects || hasEndpointDetails || hasSchema) {
+                return parseGenericRow(row, id, kind, entitledDefault = null)
+            }
+            return parseBundledCompactModel(row, id, kind)
+        }
+
+        private fun parseBundledCompactImage(row: Map<String, Any?>, id: String, kind: String): OpenDesignModel {
             val name = OpenDesignParse.asString(row["name"]) ?: id
             val entitled = OpenDesignParse.asBoolean(row["entitled"])
             val enabled = OpenDesignParse.asBoolean(row["enabled"]) ?: true
             val price = OpenDesignParse.asString(row["price"])
-            val tiers = ArrayList<OpenDesignPriceTier>()
-            OpenDesignParse.asList(row["priceTiers"])?.forEach { entry ->
-                val tier = OpenDesignParse.asMap(entry) ?: return@forEach
-                val label = OpenDesignParse.asString(tier["label"]) ?: return@forEach
-                val usd = OpenDesignParse.asDouble(tier["usd"]) ?: return@forEach
-                tiers.add(OpenDesignPriceTier(label, usd))
-            }
+            val tiers = parsePriceTiers(row["priceTiers"])
             val maxFileBytes = OpenDesignParse.asLong(row["maxFileBytes"])
             val maxInputImages = OpenDesignParse.asInt(row["maxInputImages"])
             val allowedMimes = OpenDesignParse.stringList(row["allowedMimeTypes"])
                 ?: listOf("image/webp", "image/jpeg", "image/png")
-
             val pairsRaw = OpenDesignParse.asMap(row["pairs"]) ?: emptyMap()
             val genPairsByRes = LinkedHashMap<String, List<String>>()
             for ((res, aspectsRaw) in pairsRaw) {
@@ -703,7 +773,6 @@ data class OpenDesignCatalog(
             val omitted = OpenDesignParse.stringList(row["editPairsOmitted"]) ?: emptyList()
             val options = parseBundledOptions(OpenDesignParse.asMap(row["options"]))
             val editExtra = parseBundledOptions(OpenDesignParse.asMap(row["editExtraOptions"]))
-
             val genPairs = flattenPairs(genPairsByRes, sizes)
             val omittedPairs = omitted.toSet()
             val editPairsByRes = LinkedHashMap<String, List<String>>()
@@ -717,7 +786,6 @@ data class OpenDesignCatalog(
             val editOptions = LinkedHashMap<String, OpenDesignOptionSpec>()
             editOptions.putAll(options)
             for ((k, v) in editExtra) editOptions[k] = v
-
             val genEndpoint = if (genPairs.isNotEmpty()) {
                 OpenDesignEndpointSchema(
                     route = "/images/generations",
@@ -733,6 +801,7 @@ data class OpenDesignCatalog(
                     allowsOutput = true,
                     allowsSize = sizes.isNotEmpty(),
                     defaultPair = defaultPair ?: genPairs.first(),
+                    kind = kind,
                 )
             } else null
             val editsEndpoint = if (editPairs.isNotEmpty()) {
@@ -750,31 +819,67 @@ data class OpenDesignCatalog(
                     allowsOutput = true,
                     allowsSize = editSizes.isNotEmpty(),
                     defaultPair = defaultPair?.takeIf { editPairs.contains(it) } ?: editPairs.first(),
+                    kind = kind,
                 )
             } else null
-
+            val caps = OpenDesignParse.asMap(row["capabilities"]) ?: emptyMap()
             return OpenDesignModel(
-                id = id,
-                name = name,
-                kind = OpenDesignParse.asString(row["kind"]) ?: "image",
-                entitled = entitled,
-                enabled = enabled,
-                price = price,
-                priceTiers = tiers,
-                maxFileBytes = maxFileBytes,
-                allowedMimeTypes = allowedMimes,
-                maxInputImages = maxInputImages,
-                sizes = sizes,
-                defaultPair = defaultPair ?: genPairs.firstOrNull(),
-                pairs = genPairsByRes,
-                editPairs = editPairsByRes,
-                editPairsOmitted = omitted,
-                options = options,
-                editExtraOptions = editExtra,
-                generationEndpoint = genEndpoint,
-                editsEndpoint = editsEndpoint,
-                description = OpenDesignParse.asString(row["description"]),
+                id = id, name = name, kind = kind, entitled = entitled, enabled = enabled,
+                price = price, priceTiers = tiers, maxFileBytes = maxFileBytes, allowedMimeTypes = allowedMimes,
+                maxInputImages = maxInputImages, sizes = sizes, defaultPair = defaultPair ?: genPairs.firstOrNull(),
+                pairs = genPairsByRes, editPairs = editPairsByRes, editPairsOmitted = omitted,
+                options = options, editExtraOptions = editExtra, generationEndpoint = genEndpoint,
+                editsEndpoint = editsEndpoint, description = OpenDesignParse.asString(row["description"]),
+                endpoints = OpenDesignParse.stringList(row["endpoints"]) ?: emptyList(),
+                voices = parseVoiceList(row["voices"]),
+                operations = OpenDesignParse.stringList(row["operations"]) ?: emptyList(),
+                capabilities = caps, priceUnit = OpenDesignParse.asString(row["priceUnit"]),
+                durations = parseAnyList(caps["durations"] ?: row["durations"]),
+                resolutions = parseStringCap(caps["resolutions"] ?: row["resolutions"]),
+                ratios = parseStringCap(caps["ratios"] ?: row["ratios"]),
+                modes = OpenDesignParse.stringList(caps["modes"] ?: row["modes"]) ?: emptyList(),
+                maxPromptLength = OpenDesignParse.asInt(row["maxPromptLength"]),
+                maxInputVideos = OpenDesignParse.asInt(row["maxInputVideos"]),
+                maxInputAudios = OpenDesignParse.asInt(row["maxInputAudios"]),
+                maxTotalInputs = OpenDesignParse.asInt(row["maxTotalInputs"]),
+                byModalityLimits = OpenDesignParse.asMap(row["byModalityLimits"]) ?: emptyMap(),
             )
+        }
+
+        private fun parseBundledCompactModel(row: Map<String, Any?>, id: String, kind: String): OpenDesignModel {
+            // Compact multi-kind rows without a published endpoint schema: synthesize a schema
+            // from the compact fields so dry-run validation still enforces published fields.
+            val schema = compactSchema(kind, id, row)
+            val syntheticRow = LinkedHashMap<String, Any?>(row)
+            syntheticRow["kind"] = kind
+            syntheticRow["id"] = id
+            syntheticRow["endpoints"] = listOf("/api/v1/media" + OpenDesignKinds.submitRoute(kind))
+            syntheticRow["input_schema"] = schema
+            val limits = LinkedHashMap<String, Any?>()
+            OpenDesignParse.asMap(row["limits"])?.let { limits.putAll(it) }
+            if (!limits.containsKey("max_file_bytes")) OpenDesignParse.asLong(row["maxFileBytes"])?.let { limits["max_file_bytes"] = it }
+            if (!limits.containsKey("allowed_mime_types")) OpenDesignParse.stringList(row["allowedMimeTypes"])?.let { limits["allowed_mime_types"] = it }
+            if (!limits.containsKey("max_prompt_length")) OpenDesignParse.asInt(row["maxPromptLength"])?.let { limits["max_prompt_length"] = it }
+            if (!limits.containsKey("by_modality")) OpenDesignParse.asMap(row["byModalityLimits"])?.let { limits["by_modality"] = it }
+            syntheticRow["limits"] = limits
+            val pricing = LinkedHashMap<String, Any?>()
+            OpenDesignParse.asMap(row["pricing"])?.let { pricing.putAll(it) }
+            if (!pricing.containsKey("display")) OpenDesignParse.asString(row["price"])?.let { pricing["display"] = it }
+            if (!pricing.containsKey("unit")) OpenDesignParse.asString(row["priceUnit"])?.let { pricing["unit"] = it }
+            if (!pricing.containsKey("tiers")) OpenDesignParse.asList(row["priceTiers"])?.let { pricing["tiers"] = it }
+            syntheticRow["pricing"] = pricing
+            return parseGenericRow(syntheticRow, id, kind, entitledDefault = null)
+        }
+
+        private fun parsePriceTiers(value: Any?): List<OpenDesignPriceTier> {
+            val tiers = ArrayList<OpenDesignPriceTier>()
+            OpenDesignParse.asList(value)?.forEach { entry ->
+                val tier = OpenDesignParse.asMap(entry) ?: return@forEach
+                val label = OpenDesignParse.asString(tier["label"]) ?: return@forEach
+                val usd = OpenDesignParse.asDouble(tier["rate_usd"] ?: tier["usd"]) ?: return@forEach
+                tiers.add(OpenDesignPriceTier(label, usd))
+            }
+            return tiers
         }
 
         private fun parseBundledOptions(raw: Map<String, Any?>?): LinkedHashMap<String, OpenDesignOptionSpec> {
@@ -833,14 +938,25 @@ data class OpenDesignCatalog(
             val warnings = ArrayList<String>()
             for (entry in modelsRaw) {
                 val row = OpenDesignParse.asMap(entry) ?: OpenDesignParse.failCatalog()
-                val kind = OpenDesignParse.asString(row["kind"]) ?: continue
-                if (kind != "image") continue
-                val id = OpenDesignParse.asString(row["model"] ?: row["id"]) ?: continue
-                if (!OpenDesignSchema.isValidModelId(id)) {
-                    warnings.add("skipped image model with invalid id")
+                val kindRaw = OpenDesignParse.asString(row["kind"]) ?: continue
+                val kind = OpenDesignKinds.normalize(kindRaw)
+                if (kind == null) {
+                    warnings.add("skipped model with unsupported kind")
                     continue
                 }
-                models.add(parseLiveImageRow(row, id, source))
+                val id = OpenDesignParse.asString(row["model"] ?: row["id"]) ?: continue
+                if (!OpenDesignSchema.isValidModelId(id)) {
+                    warnings.add("skipped model with invalid id")
+                    continue
+                }
+                models.add(
+                    parseGenericRow(
+                        row = row,
+                        id = id,
+                        kind = kind,
+                        entitledDefault = if (source.lowercase(Locale.ROOT) == "entitled") true else null,
+                    ),
+                )
             }
             val parsedSource = when (source.lowercase(Locale.ROOT)) {
                 "entitled" -> "entitled"
@@ -861,74 +977,133 @@ data class OpenDesignCatalog(
             )
         }
 
-        private fun parseLiveImageRow(row: Map<String, Any?>, id: String, source: String): OpenDesignModel {
+        private fun parseGenericRow(
+            row: Map<String, Any?>,
+            id: String,
+            kind: String,
+            entitledDefault: Boolean?,
+        ): OpenDesignModel {
             val enabled = row["enabled"] != false
             val name = OpenDesignParse.asString(row["name"] ?: row["display_name"]) ?: id
             val description = OpenDesignParse.asString(row["description"])
             val limits = OpenDesignParse.asMap(row["limits"]) ?: emptyMap()
-            val maxFileBytes = OpenDesignParse.asLong(limits["max_file_bytes"])
-            val maxPromptLength = OpenDesignParse.asInt(limits["max_prompt_length"])
-            val allowedMimes = OpenDesignParse.stringList(limits["allowed_mime_types"])
-                ?: listOf("image/webp", "image/jpeg", "image/png")
-            val pricing = OpenDesignParse.asMap(row["pricing"]) ?: emptyMap()
-            val price = OpenDesignParse.asString(pricing["display"])
-            val tiers = ArrayList<OpenDesignPriceTier>()
-            OpenDesignParse.asList(pricing["tiers"])?.forEach { entry ->
-                val tier = OpenDesignParse.asMap(entry) ?: return@forEach
-                val label = OpenDesignParse.asString(tier["label"]) ?: return@forEach
-                val usd = OpenDesignParse.asDouble(tier["rate_usd"] ?: tier["usd"]) ?: return@forEach
-                tiers.add(OpenDesignPriceTier(label, usd))
-            }
+            val maxFileBytes = OpenDesignParse.asLong(limits["max_file_bytes"] ?: row["maxFileBytes"])
+            val maxPromptLength = OpenDesignParse.asInt(limits["max_prompt_length"] ?: row["maxPromptLength"])
+            val allowedMimes = OpenDesignParse.stringList(limits["allowed_mime_types"] ?: row["allowedMimeTypes"])
+                ?: defaultMimesForKind(kind)
+            val byModality = OpenDesignParse.asMap(limits["by_modality"] ?: row["byModalityLimits"]) ?: emptyMap()
+            val pricing = OpenDesignParse.asMap(row["pricing"] ?: row["pricing_public"]) ?: emptyMap()
+            val price = OpenDesignParse.asString(pricing["display"] ?: row["price"])
+            val priceUnit = OpenDesignParse.asString(pricing["unit"] ?: row["priceUnit"])
+            val tiers = parsePriceTiers(pricing["tiers"] ?: row["priceTiers"])
             val caps = OpenDesignParse.asMap(row["capabilities"]) ?: emptyMap()
-            val capsMaxImages = OpenDesignParse.asInt(caps["max_input_images"])
-            val capsEdits = OpenDesignParse.asBoolean(caps["edits"])
-            val rootSchema = OpenDesignParse.asMap(row["input_schema"])
-            val endpoints = OpenDesignParse.asList(row["endpoints"]) ?: emptyList()
+            val rowVoices = parseVoiceList(row["voices"])
+            val rowOperations = OpenDesignParse.stringList(row["operations"]) ?: emptyList()
+            val durations = parseAnyList(caps["durations"] ?: row["durations"])
+            val resolutions = parseStringCap(caps["resolutions"] ?: row["resolutions"])
+            val ratios = parseStringCap(caps["ratios"] ?: row["ratios"])
+            val modes = OpenDesignParse.stringList(caps["modes"] ?: row["modes"]) ?: emptyList()
+            val capsMaxImages = OpenDesignParse.asInt(caps["max_input_images"] ?: row["maxInputImages"])
+            val capsMaxVideos = OpenDesignParse.asInt(caps["max_input_videos"] ?: row["maxInputVideos"])
+            val capsMaxAudios = OpenDesignParse.asInt(caps["max_input_audios"] ?: row["maxInputAudios"])
+            val maxTotalInputs = OpenDesignParse.asInt(caps["max_total_inputs"] ?: row["maxTotalInputs"])
 
+            val detailsByPath = LinkedHashMap<String, Map<String, Any?>>()
+            OpenDesignParse.asList(row["endpoint_details"])?.forEach { entry ->
+                val detail = OpenDesignParse.asMap(entry) ?: return@forEach
+                val path = OpenDesignParse.asString(detail["path"]) ?: return@forEach
+                detailsByPath[path] = detail
+            }
+            val rootSchema = OpenDesignParse.asMap(row["input_schema"])
+            val endpointsRaw = OpenDesignParse.asList(row["endpoints"]) ?: emptyList()
+            val allPaths = ArrayList<String>()
             var genEndpoint: OpenDesignEndpointSchema? = null
             var editsEndpoint: OpenDesignEndpointSchema? = null
-            var endpointPaths = 0
-            for (entry in endpoints) {
-                val ep = OpenDesignParse.asMap(entry) ?: continue
-                val path = OpenDesignParse.asString(ep["path"]) ?: continue
-                val method = (OpenDesignParse.asString(ep["method"]) ?: "POST").uppercase(Locale.ROOT)
-                if (method != "POST") continue
-                val edits = when {
-                    path.endsWith("/images/edits") -> true
-                    path.endsWith("/images/generations") -> false
-                    else -> continue
+            var sawSubmit = false
+
+            fun processEndpoint(
+                path: String,
+                method: String,
+                schemaHint: Map<String, Any?>?,
+                pairsHint: List<OpenDesignOutputPair>? = null,
+                defaultPairHint: OpenDesignOutputPair? = null,
+            ) {
+                if (path !in allPaths) allPaths.add(path)
+                if (method.uppercase(Locale.ROOT) != "POST") return
+                val isGen = path.endsWith("/images/generations")
+                val isEdits = path.endsWith("/images/edits")
+                val expected = OpenDesignKinds.submitRoute(kind)
+                val matches = when (kind) {
+                    OpenDesignKinds.IMAGE -> isGen || isEdits
+                    else -> path == expected || path.endsWith(expected)
                 }
-                endpointPaths++
-                val schema = OpenDesignParse.asMap(ep["input_schema"]) ?: rootSchema ?: continue
-                val built = buildLiveEndpoint(
-                    row = row,
-                    route = if (edits) "/images/edits" else "/images/generations",
+                if (!matches) return
+                val detail = detailsByPath[path]
+                val schema = schemaHint ?: rootSchema ?: detail?.let { schemaFromEndpointDetails(it) }
+                    ?: compactSchema(kind, id, row)
+                val pairs = pairsHint ?: detail?.let { parseResolutionPairs(it["resolutionPairs"]) }
+                val route = if (kind == OpenDesignKinds.IMAGE) {
+                    if (isEdits) "/images/edits" else "/images/generations"
+                } else {
+                    stripMediaPrefix(path)
+                }
+                val built = buildEndpoint(
+                    kind = kind,
+                    route = route,
                     fullPath = path,
                     schema = schema,
                     caps = caps,
-                    capsMaxImages = capsMaxImages,
+                    limits = limits,
                     maxPromptLength = maxPromptLength,
-                    edits = edits,
+                    edits = isEdits,
+                    pairsOverride = pairs,
+                    defaultPairOverride = defaultPairHint,
                 )
-                if (edits) editsEndpoint = built else genEndpoint = built
+                if (isEdits) editsEndpoint = built else genEndpoint = built
+                sawSubmit = true
             }
-            if (endpointPaths == 0) {
-                // Older/minimal catalog rows omit endpoints; derive from row-level schema.
-                val schema = rootSchema
-                if (schema != null) {
-                    val hasImages = schemaPublishes(schema, "images")
-                    if (capsEdits != false && hasImages) {
-                        editsEndpoint = buildLiveEndpoint(
-                            row, "/images/edits", "/api/v1/media/images/edits", schema, caps,
-                            capsMaxImages, maxPromptLength, edits = true,
-                        )
+
+            for (entry in endpointsRaw) {
+                when (entry) {
+                    is String -> {
+                        val method = if (entry.contains("/tasks/{taskId}")) "GET" else "POST"
+                        processEndpoint(entry, method, null)
                     }
-                genEndpoint = buildLiveEndpoint(
-                    row, "/images/generations", "/api/v1/media/images/generations", schema, caps,
-                    capsMaxImages, maxPromptLength, edits = false,
-                )
+                    is Map<*, *> -> {
+                        val ep = OpenDesignParse.asMap(entry) ?: continue
+                        val path = OpenDesignParse.asString(ep["path"]) ?: continue
+                        val method = OpenDesignParse.asString(ep["method"]) ?: "POST"
+                        processEndpoint(path, method, OpenDesignParse.asMap(ep["input_schema"]))
+                    }
                 }
             }
+
+            if (!sawSubmit) {
+                // Older/minimal catalog rows omit endpoints; derive from row-level schema.
+                val detail = detailsByPath.values.firstOrNull()
+                val schema = rootSchema ?: detail?.let { schemaFromEndpointDetails(it) }
+                    ?: compactSchema(kind, id, row)
+                val route = OpenDesignKinds.submitRoute(kind)
+                val fullPath = "/api/v1/media$route"
+                val pairs = detail?.let { parseResolutionPairs(it["resolutionPairs"]) }
+                genEndpoint = buildEndpoint(
+                    kind = kind, route = route, fullPath = fullPath, schema = schema,
+                    caps = caps, limits = limits, maxPromptLength = maxPromptLength,
+                    edits = false, pairsOverride = pairs,
+                )
+                if (fullPath !in allPaths) allPaths.add(fullPath)
+                if (kind == OpenDesignKinds.IMAGE) {
+                    val hasImages = schemaPublishes(schema, "images")
+                    if (caps["edits"] != false && hasImages) {
+                        editsEndpoint = buildEndpoint(
+                            kind = kind, route = "/images/edits", fullPath = "/api/v1/media/images/edits",
+                            schema = schema, caps = caps, limits = limits, maxPromptLength = maxPromptLength,
+                            edits = true, pairsOverride = pairs,
+                        )
+                    }
+                }
+            }
+
             val primary = genEndpoint ?: editsEndpoint
             val pairs = primary?.pairs ?: emptyList()
             val grouped = groupPairsByResolution(pairs)
@@ -942,13 +1117,20 @@ data class OpenDesignCatalog(
                 val base = genOptions[k]
                 if (base == null || base.toMap() != v.toMap()) extraOptions[k] = v
             }
+            val voices = (rowVoices + (genEndpoint?.voiceValues ?: emptyList()) + (editsEndpoint?.voiceValues ?: emptyList())).distinct()
+            val operations = (rowOperations + (genEndpoint?.operationValues ?: emptyList())).distinct()
+            val modelDurations = if (durations.isNotEmpty()) durations
+            else (genEndpoint?.options?.get("duration")?.enumValues ?: emptyList())
+            val modelResolutions = if (resolutions.isNotEmpty()) resolutions
+            else (genEndpoint?.options?.get("resolution")?.enumValues?.mapNotNull { it as? String } ?: emptyList())
+            val modelRatios = if (ratios.isNotEmpty()) ratios
+            else (genEndpoint?.options?.get("ratio")?.enumValues?.mapNotNull { it as? String } ?: emptyList())
             val maxInputImages = listOfNotNull(capsMaxImages, editsEndpoint?.maxInputImages, genEndpoint?.maxInputImages).minOrNull()
             return OpenDesignModel(
                 id = id,
                 name = name,
-                kind = "image",
-                entitled = if (row.containsKey("entitled")) OpenDesignParse.asBoolean(row["entitled"])
-                else if (source.lowercase(Locale.ROOT) == "entitled") true else null,
+                kind = kind,
+                entitled = if (row.containsKey("entitled")) OpenDesignParse.asBoolean(row["entitled"]) else entitledDefault,
                 enabled = enabled,
                 price = price,
                 priceTiers = tiers,
@@ -965,69 +1147,406 @@ data class OpenDesignCatalog(
                 generationEndpoint = genEndpoint,
                 editsEndpoint = editsEndpoint,
                 description = description,
+                endpoints = allPaths,
+                voices = voices,
+                operations = operations,
+                capabilities = caps,
+                priceUnit = priceUnit,
+                durations = modelDurations,
+                resolutions = modelResolutions,
+                ratios = modelRatios,
+                modes = modes,
+                maxPromptLength = maxPromptLength,
+                maxInputVideos = genEndpoint?.maxInputVideos ?: capsMaxVideos,
+                maxInputAudios = genEndpoint?.maxInputAudios ?: capsMaxAudios,
+                maxTotalInputs = maxTotalInputs,
+                byModalityLimits = byModality,
             )
         }
 
         private fun emptyOptionsMap(): LinkedHashMap<String, OpenDesignOptionSpec> = LinkedHashMap()
 
-        private fun buildLiveEndpoint(
-            row: Map<String, Any?>,
+        private fun buildEndpoint(
+            kind: String,
             route: String,
             fullPath: String,
             schema: Map<String, Any?>,
             caps: Map<String, Any?>,
-            capsMaxImages: Int?,
+            limits: Map<String, Any?>,
             maxPromptLength: Int?,
             edits: Boolean,
+            pairsOverride: List<OpenDesignOutputPair>? = null,
+            defaultPairOverride: OpenDesignOutputPair? = null,
         ): OpenDesignEndpointSchema {
             val props = OpenDesignParse.asMap(schema["properties"]) ?: emptyMap()
-            val op = if (edits) "edits" else "generations"
-            val groups = OpenDesignParse.asMap(caps["profiles"])
-            val group = OpenDesignParse.asMap(groups?.get(op))
-            val profiles = parseProfiles(group?.get("profiles"))
-            val schemaPairs = parseSchemaPairs(OpenDesignParse.asMap(props["output"]))
-            val pairs = if (profiles.isNotEmpty()) profiles else schemaPairs
-            val groupDefault = parsePairMap(group?.get("default"))
-            val defaultPair = groupDefault?.takeIf { p -> pairs.any { it.aspectRatio == p.aspectRatio && it.resolution == p.resolution } }
-                ?: pairs.firstOrNull()
-            val sizeEnum = OpenDesignParse.stringList(OpenDesignParse.asMap(props["size"])?.get("enum"))
-            val capsSizes = parseCapValues(caps["sizes"])
-            val sizes = sizeEnum ?: capsSizes ?: pairs.map { it.resolution }.distinct()
+            if (kind == OpenDesignKinds.IMAGE) {
+                val op = if (edits) "edits" else "generations"
+                val groups = OpenDesignParse.asMap(caps["profiles"])
+                val group = OpenDesignParse.asMap(groups?.get(op))
+                val profiles = parseProfiles(group?.get("profiles"))
+                val schemaPairs = parseSchemaPairs(OpenDesignParse.asMap(props["output"]))
+                val pairs = when {
+                    profiles.isNotEmpty() -> profiles
+                    pairsOverride != null && pairsOverride.isNotEmpty() -> pairsOverride
+                    else -> schemaPairs
+                }
+                val groupDefault = parsePairMap(group?.get("default")) ?: defaultPairOverride
+                val defaultPair = groupDefault?.takeIf { p -> pairs.any { it.aspectRatio == p.aspectRatio && it.resolution == p.resolution } }
+                    ?: pairs.firstOrNull()
+                val sizeEnum = OpenDesignParse.stringList(OpenDesignParse.asMap(props["size"])?.get("enum"))
+                val capsSizes = parseCapValues(caps["sizes"])
+                val sizes = sizeEnum ?: capsSizes ?: pairs.map { it.resolution }.distinct()
+                val options = LinkedHashMap<String, OpenDesignOptionSpec>()
+                for ((name, rawProp) in props) {
+                    if (name in reservedProps) continue
+                    val propMap = OpenDesignParse.asMap(rawProp) ?: continue
+                    options[name] = parseOptionSpec(name, propMap)
+                }
+                val promptProp = OpenDesignParse.asMap(props["prompt"])
+                val promptMin = OpenDesignParse.asInt(promptProp?.get("minLength"))?.coerceAtLeast(1) ?: 1
+                val promptMax = OpenDesignParse.asInt(promptProp?.get("maxLength")) ?: maxPromptLength
+                val imagesProp = OpenDesignParse.asMap(props["images"])
+                val schemaMaxImages = OpenDesignParse.asInt(imagesProp?.get("maxItems"))
+                val capsMaxImages = OpenDesignParse.asInt(caps["max_input_images"])
+                val maxImages = listOfNotNull(capsMaxImages, schemaMaxImages).minOrNull()
+                val required = OpenDesignParse.stringList(schema["required"])
+                    ?: if (edits) listOf("model", "prompt", "images") else listOf("model", "prompt")
+                return OpenDesignEndpointSchema(
+                    route = route,
+                    fullPath = fullPath,
+                    method = "POST",
+                    pairs = pairs,
+                    sizes = sizes,
+                    options = options,
+                    maskMarkupSupported = props.containsKey("mask_asset_id") || props.containsKey("markup_asset_id"),
+                    maxInputImages = maxImages,
+                    promptMinLength = promptMin,
+                    promptMaxLength = promptMax,
+                    required = required,
+                    allowsOutput = props.containsKey("output") || pairs.isNotEmpty(),
+                    allowsSize = props.containsKey("size"),
+                    defaultPair = defaultPair,
+                    rawSchema = schema,
+                    kind = kind,
+                )
+            }
+            val structural = structuralProps(kind)
             val options = LinkedHashMap<String, OpenDesignOptionSpec>()
             for ((name, rawProp) in props) {
-                if (name in reservedProps) continue
+                if (name in structural) continue
                 val propMap = OpenDesignParse.asMap(rawProp) ?: continue
                 options[name] = parseOptionSpec(name, propMap)
             }
             val promptProp = OpenDesignParse.asMap(props["prompt"])
-            val promptMin = OpenDesignParse.asInt(promptProp?.get("minLength"))?.coerceAtLeast(1) ?: 1
+            val defaultPromptMin = if (kind == OpenDesignKinds.AUDIO_GENERATIONS || OpenDesignKinds.isSpatial(kind)) 0 else 1
+            val promptMin = OpenDesignParse.asInt(promptProp?.get("minLength")) ?: defaultPromptMin
             val promptMax = OpenDesignParse.asInt(promptProp?.get("maxLength")) ?: maxPromptLength
             val imagesProp = OpenDesignParse.asMap(props["images"])
-            val schemaMaxImages = OpenDesignParse.asInt(imagesProp?.get("maxItems"))
+            val imageAssetIdsProp = OpenDesignParse.asMap(props["image_asset_ids"])
+            val schemaMaxImages = OpenDesignParse.asInt(imagesProp?.get("maxItems") ?: imageAssetIdsProp?.get("maxItems"))
+            val capsMaxImages = OpenDesignParse.asInt(caps["max_input_images"])
             val maxImages = listOfNotNull(capsMaxImages, schemaMaxImages).minOrNull()
-            val required = OpenDesignParse.stringList(schema["required"]) ?: if (edits) listOf("model", "prompt", "images") else listOf("model", "prompt")
+            val maxVideos = listOfNotNull(
+                OpenDesignParse.asInt(caps["max_input_videos"]),
+                OpenDesignParse.asInt(OpenDesignParse.asMap(props["videos"])?.get("maxItems")),
+            ).minOrNull()
+            val maxAudios = listOfNotNull(
+                OpenDesignParse.asInt(caps["max_input_audios"]),
+                OpenDesignParse.asInt(OpenDesignParse.asMap(props["audios"])?.get("maxItems")),
+            ).minOrNull()
+            val maxTotal = OpenDesignParse.asInt(caps["max_total_inputs"])
+            val voiceValues = parseStringEnum(props["voice"])
+            val operationValues = parseOperationValues(props["operation"])
+            val parametersSchema = OpenDesignParse.asMap(props["parameters"])
+            val required = OpenDesignParse.stringList(schema["required"]) ?: listOf("model")
             return OpenDesignEndpointSchema(
                 route = route,
                 fullPath = fullPath,
                 method = "POST",
-                pairs = pairs,
-                sizes = sizes,
+                pairs = emptyList(),
+                sizes = emptyList(),
                 options = options,
-                maskMarkupSupported = props.containsKey("mask_asset_id") || props.containsKey("markup_asset_id"),
+                maskMarkupSupported = false,
                 maxInputImages = maxImages,
                 promptMinLength = promptMin,
                 promptMaxLength = promptMax,
                 required = required,
-                allowsOutput = props.containsKey("output") || pairs.isNotEmpty(),
-                allowsSize = props.containsKey("size"),
-                defaultPair = defaultPair,
+                allowsOutput = false,
+                allowsSize = false,
+                defaultPair = null,
                 rawSchema = schema,
+                kind = kind,
+                maxInputVideos = maxVideos,
+                maxInputAudios = maxAudios,
+                maxTotalInputs = maxTotal,
+                parametersSchema = parametersSchema,
+                voiceValues = voiceValues,
+                operationValues = operationValues,
             )
         }
 
         private val reservedProps = setOf(
             "model", "prompt", "output", "size", "images", "mask_asset_id", "markup_asset_id",
         )
+
+        private fun structuralProps(kind: String): Set<String> = when (kind) {
+            OpenDesignKinds.VIDEO -> setOf("model", "prompt", "images", "videos", "audios")
+            OpenDesignKinds.AUDIO_SPEECH, OpenDesignKinds.AUDIO_MUSIC, OpenDesignKinds.AUDIO_SOUND_EFFECTS ->
+                setOf("model", "prompt", "voice", "parameters")
+            OpenDesignKinds.AUDIO_GENERATIONS -> setOf(
+                "model", "prompt", "reference_image_asset_id", "reference_audio_asset_ids", "reference_speakers",
+                "reference_video_asset_id", "dubbing_video_asset_id", "separate_audio_asset_id", "include",
+                "audio_config", "dubbing_config", "parameters",
+            )
+            OpenDesignKinds.THREE_D, OpenDesignKinds.WORLD -> setOf("model", "operation", "prompt", "image_asset_ids", "parameters")
+            else -> reservedProps
+        }
+
+        private fun defaultMimesForKind(kind: String): List<String> = when (kind) {
+            OpenDesignKinds.IMAGE -> listOf("image/webp", "image/jpeg", "image/png")
+            OpenDesignKinds.VIDEO -> listOf(
+                "image/webp", "image/jpeg", "image/png", "video/mp4", "video/quicktime", "audio/wav", "audio/mpeg",
+            )
+            OpenDesignKinds.AUDIO_SPEECH, OpenDesignKinds.AUDIO_MUSIC, OpenDesignKinds.AUDIO_SOUND_EFFECTS,
+            OpenDesignKinds.AUDIO_GENERATIONS -> listOf("audio/wav", "audio/mpeg", "image/png", "image/jpeg", "image/webp", "video/mp4", "video/quicktime")
+            else -> listOf("image/webp", "image/jpeg", "image/png")
+        }
+
+        private fun parseVoiceList(value: Any?): List<String> {
+            val out = ArrayList<String>()
+            val list = OpenDesignParse.asList(value) ?: return out
+            for (entry in list) {
+                when (entry) {
+                    is String -> if (entry.isNotBlank()) out.add(entry)
+                    is Map<*, *> -> {
+                        val map = OpenDesignParse.asMap(entry)
+                        val id = OpenDesignParse.asString(map?.get("id") ?: map?.get("voice_id") ?: map?.get("name"))
+                        if (id != null && id.isNotBlank()) out.add(id)
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun parseAnyList(value: Any?): List<Any?> {
+            val list = OpenDesignParse.asList(value)
+                ?: OpenDesignParse.asMap(value)?.get("values")?.let { OpenDesignParse.asList(it) }
+                ?: return emptyList()
+            val out = ArrayList<Any?>(list.size)
+            for (item in list) {
+                when (item) {
+                    is Number -> {
+                        val long = OpenDesignParse.asLong(item)
+                        out.add(long ?: item.toDouble())
+                    }
+                    is String -> out.add(item)
+                    else -> out.add(item)
+                }
+            }
+            return out
+        }
+
+        private fun parseStringCap(value: Any?): List<String> {
+            val list = OpenDesignParse.asList(value)
+                ?: OpenDesignParse.asMap(value)?.get("values")?.let { OpenDesignParse.asList(it) }
+                ?: return emptyList()
+            return OpenDesignParse.stringList(list) ?: emptyList()
+        }
+
+        private fun parseStringEnum(rawProp: Any?): List<String> {
+            val map = OpenDesignParse.asMap(rawProp) ?: return emptyList()
+            val enumValues = OpenDesignParse.stringList(map["enum"])
+            if (enumValues != null) return enumValues
+            val const = OpenDesignParse.asString(map["const"])
+            return if (const != null) listOf(const) else emptyList()
+        }
+
+        private fun parseOperationValues(rawProp: Any?): List<String> {
+            val map = OpenDesignParse.asMap(rawProp) ?: return emptyList()
+            val enumValues = OpenDesignParse.stringList(map["enum"])
+            if (enumValues != null) return enumValues
+            val const = OpenDesignParse.asString(map["const"])
+            return if (const != null) listOf(const) else emptyList()
+        }
+
+        private fun stripMediaPrefix(path: String): String {
+            val prefix = "/api/v1/media"
+            return if (path.startsWith(prefix)) path.removePrefix(prefix) else path
+        }
+
+        private fun parseResolutionPairs(value: Any?): List<OpenDesignOutputPair> {
+            val list = OpenDesignParse.asList(value) ?: return emptyList()
+            val out = ArrayList<OpenDesignOutputPair>()
+            for (entry in list) parsePairMap(entry)?.let { out.add(it) }
+            return out
+        }
+
+        private fun applyParamConstraints(target: MutableMap<String, Any?>, p: Map<String, Any?>) {
+            for (key in listOf(
+                "type", "enum", "const", "default", "minimum", "maximum", "minLength", "maxLength",
+                "minItems", "maxItems", "description",
+            )) {
+                if (p.containsKey(key) && !target.containsKey(key)) target[key] = p[key]
+            }
+            val t = target["type"]
+            if (t is List<*>) {
+                val types = t.mapNotNull { it as? String }.filter { it != "unknown" }
+                if (types.size == 1) target["type"] = types[0]
+                else if (types.isNotEmpty()) target["type"] = types
+            }
+        }
+
+        /** Rebuilds a JSON-Schema subset from the compact `endpoint_details.parameters` projection. */
+        private fun schemaFromEndpointDetails(detail: Map<String, Any?>): Map<String, Any?>? {
+            val params = OpenDesignParse.asList(detail["parameters"]) ?: return null
+            val root = LinkedHashMap<String, Any?>()
+            root["type"] = "object"
+            root["properties"] = LinkedHashMap<String, Any?>()
+            for (entry in params) {
+                val p = OpenDesignParse.asMap(entry) ?: continue
+                val rawPath = OpenDesignParse.asString(p["path"]) ?: continue
+                val segments = rawPath.split('.').filter { it.isNotEmpty() }
+                if (segments.isEmpty()) continue
+                var node: MutableMap<String, Any?> = root
+                for ((idx, segRaw) in segments.withIndex()) {
+                    val isArray = segRaw.endsWith("[]")
+                    val name = if (isArray) segRaw.dropLast(2) else segRaw
+                    if (name.isEmpty()) continue
+                    val props = LinkedHashMap<String, Any?>()
+                    OpenDesignParse.asMap(node["properties"])?.let { props.putAll(it) }
+                    node["properties"] = props
+                    val child = LinkedHashMap<String, Any?>()
+                    OpenDesignParse.asMap(props[name])?.let { child.putAll(it) }
+                    if (isArray) {
+                        if (!child.containsKey("type")) child["type"] = "array"
+                        val items = LinkedHashMap<String, Any?>()
+                        OpenDesignParse.asMap(child["items"])?.let { items.putAll(it) }
+                        if (!items.containsKey("type")) items["type"] = "object"
+                        val itemProps = LinkedHashMap<String, Any?>()
+                        OpenDesignParse.asMap(items["properties"])?.let { itemProps.putAll(it) }
+                        items["properties"] = itemProps
+                        child["items"] = items
+                        props[name] = child
+                        node = items
+                    } else {
+                        props[name] = child
+                        if (idx == segments.lastIndex) {
+                            applyParamConstraints(child, p)
+                            if (OpenDesignParse.asBoolean(p["required"]) == true) {
+                                val req = (OpenDesignParse.stringList(node["required"]) ?: emptyList()).toMutableList()
+                                if (name !in req) req.add(name)
+                                node["required"] = req
+                            }
+                        } else {
+                            if (!child.containsKey("type")) child["type"] = "object"
+                            node = child
+                        }
+                    }
+                }
+            }
+            return root
+        }
+
+        private fun optionSpecToSchema(value: Any?): Map<String, Any?> {
+            val spec = OpenDesignParse.asMap(value) ?: return mapOf("type" to "string")
+            val out = LinkedHashMap<String, Any?>()
+            for (key in listOf(
+                "type", "const", "enum", "default", "minimum", "min", "maximum", "max",
+                "minLength", "maxLength", "minItems", "maxItems", "properties", "items",
+            )) {
+                if (spec.containsKey(key)) {
+                    out[if (key == "min") "minimum" else if (key == "max") "maximum" else key] = spec[key]
+                }
+            }
+            if (!out.containsKey("type") && out.containsKey("enum")) out["type"] = "string"
+            return out
+        }
+
+        /** Best-effort schema for compact bundled rows that omit endpoint schemas entirely. */
+        private fun compactSchema(kind: String, id: String, row: Map<String, Any?>): Map<String, Any?> {
+            val props = LinkedHashMap<String, Any?>()
+            val required = ArrayList<String>()
+            props["model"] = mapOf("type" to "string", "const" to id)
+            required.add("model")
+            val options = OpenDesignParse.asMap(row["options"]) ?: emptyMap()
+            val caps = OpenDesignParse.asMap(row["capabilities"]) ?: emptyMap()
+            val voices = parseVoiceList(row["voices"])
+            val operations = OpenDesignParse.stringList(row["operations"]) ?: emptyList()
+            val durations = parseAnyList(caps["durations"] ?: row["durations"])
+            val resolutions = parseStringCap(caps["resolutions"] ?: row["resolutions"])
+            val ratios = parseStringCap(caps["ratios"] ?: row["ratios"])
+            when (kind) {
+                OpenDesignKinds.VIDEO -> {
+                    props["prompt"] = mapOf("type" to "string", "minLength" to 1)
+                    required.add("prompt")
+                    val roleList = OpenDesignParse.stringList(row["imageRoles"]) ?: listOf("first_frame", "last_frame", "reference")
+                    props["images"] = mapOf(
+                        "type" to "array",
+                        "maxItems" to (OpenDesignParse.asInt(caps["max_input_images"] ?: row["maxInputImages"]) ?: 10),
+                        "items" to mapOf(
+                            "type" to "object",
+                            "required" to listOf("asset_id"),
+                            "properties" to mapOf(
+                                "asset_id" to mapOf("type" to "string", "minLength" to 1),
+                                "role" to mapOf("type" to "string", "enum" to roleList),
+                            ),
+                        ),
+                    )
+                    props["videos"] = mapOf(
+                        "type" to "array",
+                        "maxItems" to (OpenDesignParse.asInt(caps["max_input_videos"]) ?: 10),
+                        "items" to mapOf("type" to "object", "required" to listOf("asset_id"), "properties" to mapOf("asset_id" to mapOf("type" to "string", "minLength" to 1))),
+                    )
+                    props["audios"] = mapOf(
+                        "type" to "array",
+                        "maxItems" to (OpenDesignParse.asInt(caps["max_input_audios"]) ?: 10),
+                        "items" to mapOf("type" to "object", "required" to listOf("asset_id"), "properties" to mapOf("asset_id" to mapOf("type" to "string", "minLength" to 1))),
+                    )
+                    if (ratios.isNotEmpty()) props["ratio"] = mapOf("type" to "string", "enum" to ratios)
+                    if (durations.isNotEmpty()) props["duration"] = mapOf("type" to "integer", "enum" to durations)
+                    if (resolutions.isNotEmpty()) props["resolution"] = mapOf("type" to "string", "enum" to resolutions)
+                    props["generate_audio"] = mapOf("type" to "boolean")
+                    for ((k, v) in options) if (!props.containsKey(k)) props[k] = optionSpecToSchema(v)
+                }
+                OpenDesignKinds.AUDIO_SPEECH, OpenDesignKinds.AUDIO_MUSIC, OpenDesignKinds.AUDIO_SOUND_EFFECTS -> {
+                    val inputName = if (kind == OpenDesignKinds.AUDIO_MUSIC) "prompt" else "text"
+                    if (voices.isNotEmpty()) {
+                        props["voice"] = mapOf("type" to "string", "enum" to voices)
+                        if (kind == OpenDesignKinds.AUDIO_SPEECH) required.add("voice")
+                    }
+                    val paramProps = LinkedHashMap<String, Any?>()
+                    paramProps[inputName] = mapOf("type" to "string", "minLength" to 1)
+                    for ((k, v) in options) paramProps[k] = optionSpecToSchema(v)
+                    props["parameters"] = mapOf("type" to "object", "properties" to paramProps, "required" to listOf(inputName))
+                    required.add("parameters")
+                }
+                OpenDesignKinds.AUDIO_GENERATIONS -> {
+                    props["prompt"] = mapOf("type" to "string")
+                    for ((k, v) in options) props[k] = optionSpecToSchema(v)
+                }
+                OpenDesignKinds.THREE_D, OpenDesignKinds.WORLD -> {
+                    val opSchema = LinkedHashMap<String, Any?>()
+                    opSchema["type"] = "string"
+                    opSchema["minLength"] = 1
+                    if (operations.isNotEmpty()) opSchema["enum"] = operations
+                    props["operation"] = opSchema
+                    required.add("operation")
+                    props["prompt"] = mapOf("type" to "string")
+                    props["image_asset_ids"] = mapOf("type" to "array", "items" to mapOf("type" to "string", "minLength" to 1))
+                    props["parameters"] = mapOf("type" to "object", "properties" to options.mapValues { optionSpecToSchema(it.value) })
+                }
+                else -> {
+                    props["prompt"] = mapOf("type" to "string", "minLength" to 1)
+                    required.add("prompt")
+                    for ((k, v) in options) props[k] = optionSpecToSchema(v)
+                }
+            }
+            val schema = LinkedHashMap<String, Any?>()
+            schema["type"] = "object"
+            schema["properties"] = props
+            schema["required"] = required
+            return schema
+        }
 
         private fun schemaPublishes(schema: Map<String, Any?>, name: String): Boolean =
             OpenDesignParse.asMap(schema["properties"])?.containsKey(name) == true
@@ -1103,11 +1622,131 @@ data class OpenDesignCatalog(
     }
 }
 
+/** Canonical media kinds across the eight AMR catalog surfaces. */
+object OpenDesignKinds {
+    const val IMAGE = "image"
+    const val VIDEO = "video"
+    const val AUDIO_SPEECH = "audio_speech"
+    const val AUDIO_MUSIC = "audio_music"
+    const val AUDIO_SOUND_EFFECTS = "audio_sound_effects"
+    const val AUDIO_GENERATIONS = "audio_generations"
+    const val THREE_D = "3d_generations"
+    const val WORLD = "world_generations"
+
+    val ALL: List<String> = listOf(
+        IMAGE, VIDEO, AUDIO_SPEECH, AUDIO_MUSIC, AUDIO_SOUND_EFFECTS, AUDIO_GENERATIONS, THREE_D, WORLD,
+    )
+
+    private val aliases = mapOf(
+        "image" to IMAGE,
+        "video" to VIDEO,
+        "audio_speech" to AUDIO_SPEECH, "audio-speech" to AUDIO_SPEECH,
+        "audio_music" to AUDIO_MUSIC, "audio-music" to AUDIO_MUSIC,
+        "audio_sound_effects" to AUDIO_SOUND_EFFECTS, "audio-sound-effects" to AUDIO_SOUND_EFFECTS,
+        "audio_generations" to AUDIO_GENERATIONS, "audio-generations" to AUDIO_GENERATIONS,
+        "3d" to THREE_D, "3d_generations" to THREE_D, "3d-generations" to THREE_D,
+        "world" to WORLD, "worlds" to WORLD, "world_generations" to WORLD, "world-generations" to WORLD,
+    )
+
+    fun normalize(raw: String?): String? = raw?.trim()?.lowercase(Locale.ROOT)?.let { aliases[it] }
+
+    fun isAudio(kind: String): Boolean = kind.startsWith("audio_")
+
+    fun isSpatial(kind: String): Boolean = kind == THREE_D || kind == WORLD
+
+    fun storeKind(kind: String): String = when (kind) {
+        IMAGE -> "image"
+        VIDEO -> "video"
+        AUDIO_SPEECH, AUDIO_MUSIC, AUDIO_SOUND_EFFECTS, AUDIO_GENERATIONS -> "audio"
+        THREE_D, WORLD -> "asset"
+        else -> "image"
+    }
+
+    fun family(kind: String): String = when (kind) {
+        IMAGE -> "images"
+        VIDEO -> "videos"
+        AUDIO_SPEECH, AUDIO_MUSIC, AUDIO_SOUND_EFFECTS, AUDIO_GENERATIONS -> "audio"
+        THREE_D -> "3d"
+        WORLD -> "worlds"
+        else -> "images"
+    }
+
+    fun submitRoute(kind: String): String = when (kind) {
+        IMAGE -> "/images/generations"
+        VIDEO -> "/videos/tasks"
+        AUDIO_SPEECH -> "/audio/speech"
+        AUDIO_MUSIC -> "/audio/music"
+        AUDIO_SOUND_EFFECTS -> "/audio/sound-effects"
+        AUDIO_GENERATIONS -> "/audio/generations"
+        THREE_D -> "/3d/tasks"
+        WORLD -> "/worlds/tasks"
+        else -> "/images/generations"
+    }
+
+    fun taskRoute(kind: String): String = when (kind) {
+        IMAGE -> "/images/tasks"
+        VIDEO -> "/videos/tasks"
+        AUDIO_SPEECH, AUDIO_MUSIC, AUDIO_SOUND_EFFECTS, AUDIO_GENERATIONS -> "/audio/tasks"
+        THREE_D -> "/3d/tasks"
+        WORLD -> "/worlds/tasks"
+        else -> "/images/tasks"
+    }
+
+    fun maxBytes(kind: String): Long = when (storeKind(kind)) {
+        "image" -> OpenDesignTransport.MAX_IMAGE_BYTES
+        "video" -> OpenDesignTransport.MAX_VIDEO_BYTES
+        "audio" -> OpenDesignTransport.MAX_AUDIO_BYTES
+        else -> OpenDesignTransport.MAX_ASSET_BYTES
+    }
+}
+
 /** JSON Schema subset used by the live expanded catalog (mirrors opdomp schema.matches). */
 object OpenDesignSchema {
     private val modelId = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
     fun isValidModelId(id: String): Boolean = modelId.matches(id)
+
+    /** Every property name a schema branch publishes, plus the schema governing it (`not` skipped). */
+    fun publishedProperties(schema: Any?): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        collectPublished(schema, out)
+        return out
+    }
+
+    private fun collectPublished(schema: Any?, into: MutableMap<String, Any?>) {
+        val map = OpenDesignParse.asMap(schema) ?: return
+        val props = OpenDesignParse.asMap(map["properties"])
+        if (props != null) {
+            for ((key, value) in props) if (!into.containsKey(key)) into[key] = value
+        }
+        for (branchKey in listOf("allOf", "anyOf", "oneOf")) {
+            val branch = OpenDesignParse.asList(map[branchKey]) ?: continue
+            for (candidate in branch) collectPublished(candidate, into)
+        }
+        for (key in listOf("if", "then", "else")) collectPublished(map[key], into)
+    }
+
+    /**
+     * Refuses any body property the selected endpoint schema does not publish, naming its
+     * path. Several live schemas omit `additionalProperties: false`, so schema validation
+     * alone would forward a typo to a paid generation.
+     */
+    fun assertPublished(schema: Any?, value: Any?, at: String = "") {
+        if (value is List<*>) {
+            val items = OpenDesignParse.asMap(schema)?.get("items")
+            for (item in value) assertPublished(items, item, "$at[]")
+            return
+        }
+        if (value !is Map<*, *>) return
+        val props = publishedProperties(schema)
+        if (props.isEmpty()) return
+        for ((k, v) in value) {
+            val key = k.toString()
+            val where = if (at.isEmpty()) key else "$at.$key"
+            val propSchema = props[key] ?: invalid("model does not publish $where")
+            assertPublished(propSchema, v, where)
+        }
+    }
 
     fun matches(schema: Any?, value: Any?): Boolean {
         val map = OpenDesignParse.asMap(schema) ?: return schema != false

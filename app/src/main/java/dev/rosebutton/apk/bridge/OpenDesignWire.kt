@@ -7,7 +7,20 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
 
-/** Parsed image request from the JS bridge `requestJson` payload. */
+/** One local reference or committed asset id, with an optional video frame role. */
+data class OpenDesignReference(
+    val source: String,
+    val role: String? = null,
+)
+
+/** One local upload slot recorded while building a request; `path` locates its body field. */
+data class OpenDesignUploadSlot(
+    val source: String,
+    val modality: String,
+    val path: List<Any>,
+)
+
+/** Parsed media request from the JS bridge `requestJson` payload. */
 data class OpenDesignRequest(
     val model: String,
     val prompt: String,
@@ -26,6 +39,42 @@ data class OpenDesignRequest(
     /** Any other top-level key; validated against published model options at build time. */
     val directOptions: Map<String, Any?> = emptyMap(),
     val confirm: Boolean = false,
+    val kind: String = OpenDesignKinds.IMAGE,
+    val role: String? = null,
+    val platform: String? = null,
+    val referenceRoles: List<String?> = emptyList(),
+    val imageReferences: List<OpenDesignReference> = emptyList(),
+    val videoReferences: List<String> = emptyList(),
+    val audioReferences: List<String> = emptyList(),
+    val durationSeconds: Any? = null,
+    val generateAudio: Boolean? = null,
+    val omniReferenceTaskType: String? = null,
+    val watermark: Boolean? = null,
+    val voice: String? = null,
+    val musicLengthMs: Any? = null,
+    val forceInstrumental: Boolean? = null,
+    val loop: Boolean? = null,
+    val promptInfluence: Any? = null,
+    val enableLogging: Boolean? = null,
+    val sampleRate: Any? = null,
+    val speechRate: Any? = null,
+    val loudnessRate: Any? = null,
+    val pitchRate: Any? = null,
+    val languageCode: String? = null,
+    val voiceSettings: Map<String, Any?>? = null,
+    val audioParams: Map<String, Any?>? = null,
+    val audioConfig: Map<String, Any?>? = null,
+    val dubbingConfig: Map<String, Any?>? = null,
+    val referenceImage: String? = null,
+    val referenceAudios: List<String> = emptyList(),
+    val referenceSpeakers: List<String> = emptyList(),
+    val referenceVideo: String? = null,
+    val dubbingVideo: String? = null,
+    val separateAudio: String? = null,
+    val include: List<String> = emptyList(),
+    val operation: String? = null,
+    val imageAssetIds: List<String> = emptyList(),
+    val parameters: Map<String, Any?>? = null,
 )
 
 data class OpenDesignPrepared(
@@ -37,6 +86,9 @@ data class OpenDesignPrepared(
     val estimatedUsd: Double?,
     val price: String?,
     val uploads: List<String> = emptyList(),
+    val kind: String = OpenDesignKinds.IMAGE,
+    val uploadSlots: List<OpenDesignUploadSlot> = emptyList(),
+    val limits: Map<String, Any?> = emptyMap(),
 )
 
 data class OpenDesignSubmitResult(
@@ -49,6 +101,7 @@ data class OpenDesignTaskAsset(
     val url: String,
     val mimeType: String? = null,
     val expiresInSeconds: Int? = null,
+    val assetId: String? = null,
 )
 
 data class OpenDesignTask(
@@ -56,6 +109,7 @@ data class OpenDesignTask(
     val status: String,
     val assets: List<OpenDesignTaskAsset> = emptyList(),
     val error: String? = null,
+    val artifacts: List<String> = emptyList(),
 )
 
 data class OpenDesignSidecarReference(
@@ -93,24 +147,56 @@ data class OpenDesignSidecarInput(
     val finishedAt: String,
     val evidence: String = "empirically_tested",
     val opdomp: Map<String, Any?> = linkedMapOf("tool" to "rosebuttonapk", "transport" to "native"),
+    /** Store kind: one of image|video|audio|asset (3D/world use asset). */
+    val kind: String = "image",
+    val durationSeconds: Double? = null,
 )
 
 /** Request/response wire helpers and invocation-local sidecar provenance. */
 object OpenDesignWire {
     const val GENERATIONS_ROUTE = "/images/generations"
     const val EDITS_ROUTE = "/images/edits"
-    const val MODELS_QUERY = "/models?expand=schema&include_audio=false"
+    const val VIDEO_TASKS_ROUTE = "/videos/tasks"
+    const val AUDIO_SPEECH_ROUTE = "/audio/speech"
+    const val AUDIO_MUSIC_ROUTE = "/audio/music"
+    const val AUDIO_SOUND_EFFECTS_ROUTE = "/audio/sound-effects"
+    const val AUDIO_GENERATIONS_ROUTE = "/audio/generations"
+    const val THREE_D_TASKS_ROUTE = "/3d/tasks"
+    const val WORLD_TASKS_ROUTE = "/worlds/tasks"
+    const val UPLOADS_ROUTE = "/uploads"
+    const val MODELS_QUERY = "/models?expand=schema&include_audio=true"
     const val MAX_PROMPT_CHARS = 32_000
     const val MAX_REFERENCES = 64
 
     private val canonicalFields = setOf(
-        "model", "prompt", "aspectRatio", "resolution", "size", "quality", "outputFormat",
-        "background", "n", "seed", "references", "mask", "markup", "extra", "confirm",
+        "model", "prompt", "kind", "role", "platform", "aspectRatio", "aspect_ratio", "ratio",
+        "resolution", "size", "quality", "outputFormat", "output_format", "background", "n", "seed",
+        "references", "referenceRoles", "imageReferences", "image_references", "videoReferences",
+        "video_references", "audioReferences", "audio_references", "images", "videos", "audios",
+        "mask", "markup", "extra", "confirm", "output",
+        "durationSeconds", "duration_seconds", "duration", "generateAudio", "generate_audio",
+        "omniReferenceTaskType", "omni_reference_task_type", "watermark",
+        "voice", "musicLengthMs", "music_length_ms", "forceInstrumental", "force_instrumental",
+        "loop", "promptInfluence", "prompt_influence", "enableLogging", "enable_logging",
+        "sampleRate", "sample_rate", "speechRate", "speech_rate", "loudnessRate", "loudness_rate",
+        "pitchRate", "pitch_rate", "languageCode", "language_code", "voiceSettings", "voice_settings",
+        "audioParams", "audio_params", "audioConfig", "audio_config", "dubbingConfig", "dubbing_config",
+        "referenceImage", "reference_image", "reference_image_asset_id",
+        "referenceAudios", "reference_audios", "reference_audio_asset_ids",
+        "referenceSpeakers", "reference_speakers", "referenceVideo", "reference_video",
+        "reference_video_asset_id", "dubbingVideo", "dubbing_video", "dubbing_video_asset_id",
+        "separateAudio", "separate_audio", "separate_audio_asset_id", "include",
+        "operation", "imageAssetIds", "image_asset_ids", "parameters",
     )
     private val reservedExtra = setOf(
         "model", "prompt", "output", "size", "images", "mask_asset_id", "markup_asset_id",
+        "kind", "role", "platform", "ratio", "duration", "resolution", "generate_audio",
+        "voice", "parameters", "operation", "image_asset_ids", "videos", "audios",
+        "reference_image_asset_id", "reference_audio_asset_ids", "reference_speakers",
+        "reference_video_asset_id", "dubbing_video_asset_id", "separate_audio_asset_id",
+        "audio_config", "dubbing_config", "include",
     )
-    private val allowedMethods = setOf("GET", "POST", "DELETE")
+    private val allowedMethods = setOf("GET", "POST", "PUT", "DELETE")
     private val bodyCodeRegex = Regex("^[A-Za-z][A-Za-z0-9_.-]{0,79}$")
     private val sha256Regex = Regex("^[0-9a-f]{64}$")
     private val safeNameRegex = Regex("^[A-Za-z0-9._-]{1,80}$")
@@ -140,35 +226,141 @@ object OpenDesignWire {
         val modelRaw = root["model"]
         val model = modelRaw as? String ?: invalid("model is required")
         if (!modelIdRegex.matches(model)) invalid("invalid model id")
-        val promptRaw = root["prompt"]
-        val prompt = promptRaw as? String ?: invalid("prompt is required")
-        if (prompt.isBlank()) invalid("prompt must not be empty")
-        if (OpenDesignStrings.codePointLength(prompt) > MAX_PROMPT_CHARS) invalid("prompt is too long")
 
-        fun optString(key: String): String? {
-            if (!root.containsKey(key)) return null
-            val value = root[key] ?: return null
-            return value as? String ?: invalid("$key must be a string")
-        }
-
-        fun optNumberOrNull(key: String): Any? {
-            if (!root.containsKey(key)) return null
-            val value = root[key] ?: return null
-            if (value !is Number) invalid("$key must be a number")
-            return value
-        }
-
-        val references: List<String> = if (!root.containsKey("references") || root["references"] == null) {
-            emptyList()
+        val kind = if (root.containsKey("kind") && root["kind"] != null) {
+            val rawKind = root["kind"] as? String ?: invalid("kind must be a string")
+            OpenDesignKinds.normalize(rawKind) ?: invalid("unsupported kind")
         } else {
-            val list = OpenDesignParse.asList(root["references"]) ?: invalid("references must be a list")
-            if (list.size > MAX_REFERENCES) invalid("too many references")
-            list.map { item ->
-                val s = item as? String ?: invalid("references must contain strings")
-                validateReferenceString(s)
+            OpenDesignKinds.IMAGE
+        }
+
+        fun firstPresent(vararg keys: String): Any? {
+            for (key in keys) if (root.containsKey(key) && root[key] != null) return root[key]
+            return null
+        }
+
+        fun hasAny(vararg keys: String): Boolean = keys.any { root.containsKey(it) && root[it] != null }
+
+        fun optString(vararg keys: String): String? {
+            var found: String? = null
+            var seen = false
+            for (key in keys) {
+                if (!root.containsKey(key)) continue
+                val value = root[key] ?: continue
+                val s = value as? String ?: invalid("$key must be a string")
+                if (seen && s != found) invalid("conflicting ${keys[0]} values")
+                found = s
+                seen = true
+            }
+            return found
+        }
+
+        fun optNumber(vararg keys: String): Any? {
+            var found: Any? = null
+            var seen = false
+            for (key in keys) {
+                if (!root.containsKey(key)) continue
+                val value = root[key] ?: continue
+                if (value !is Number) invalid("$key must be a number")
+                val d = value.toDouble()
+                if (!d.isFinite()) invalid("$key must be a finite number")
+                if (seen && (found as? Number)?.toDouble() != d) invalid("conflicting ${keys[0]} values")
+                found = value
+                seen = true
+            }
+            return found
+        }
+
+        fun optBool(vararg keys: String): Boolean? {
+            var found: Boolean? = null
+            var seen = false
+            for (key in keys) {
+                if (!root.containsKey(key)) continue
+                val value = root[key] ?: continue
+                val b = value as? Boolean ?: invalid("$key must be a boolean")
+                if (seen && found != b) invalid("conflicting ${keys[0]} values")
+                found = b
+                seen = true
+            }
+            return found
+        }
+
+        fun optMap(vararg keys: String): Map<String, Any?>? {
+            val value = firstPresent(*keys) ?: return null
+            return OpenDesignParse.asMap(value) ?: invalid("${keys[0]} must be an object")
+        }
+
+        fun optStringList(vararg keys: String): List<String> {
+            val value = firstPresent(*keys) ?: return emptyList()
+            val list = OpenDesignParse.asList(value) ?: invalid("${keys[0]} must be a list")
+            return list.map { item ->
+                val s = item as? String ?: invalid("${keys[0]} must contain strings")
+                if (s.isBlank() || s.length > 512 || s.any { it.isISOControl() }) invalid("${keys[0]} contains an invalid value")
                 s
             }
         }
+
+        fun parseRefs(value: Any?, field: String): List<OpenDesignReference> {
+            if (value == null) return emptyList()
+            val list = OpenDesignParse.asList(value) ?: invalid("$field must be a list")
+            if (list.size > MAX_REFERENCES) invalid("too many references")
+            return list.map { item ->
+                when (item) {
+                    is String -> {
+                        validateReferenceString(item)
+                        OpenDesignReference(item, null)
+                    }
+                    is Map<*, *> -> {
+                        val map = OpenDesignParse.asMap(item) ?: invalid("$field entries must be strings or objects")
+                        val source = OpenDesignParse.asString(map["source"] ?: map["file"] ?: map["asset_id"] ?: map["path"])
+                            ?: invalid("$field entries require a source")
+                        validateReferenceString(source)
+                        val roleRaw = map["role"]
+                        val role = if (roleRaw == null) null else {
+                            val r = roleRaw as? String ?: invalid("reference role must be a string")
+                            if (r.isBlank() || r.length > 64 || r.any { it.isISOControl() || it.isWhitespace() }) {
+                                invalid("reference role is invalid")
+                            }
+                            r
+                        }
+                        OpenDesignReference(source, role)
+                    }
+                    else -> invalid("$field entries must be strings or objects")
+                }
+            }
+        }
+
+        val promptRaw = root["prompt"]
+        val prompt = when (promptRaw) {
+            null -> {
+                if (kind == OpenDesignKinds.IMAGE) invalid("prompt is required")
+                ""
+            }
+            is String -> promptRaw
+            else -> invalid("prompt is required")
+        }
+        if (kind == OpenDesignKinds.IMAGE) {
+            if (prompt.isBlank()) invalid("prompt must not be empty")
+        }
+        if (OpenDesignStrings.codePointLength(prompt) > MAX_PROMPT_CHARS) invalid("prompt is too long")
+
+        val references = parseRefs(root["references"], "references")
+        val imageRefsExtra = parseRefs(
+            firstPresent("imageReferences", "image_references", "images"),
+            "imageReferences",
+        )
+        if (kind != OpenDesignKinds.VIDEO && hasAny("images")) invalid("use references for image inputs")
+        if (kind != OpenDesignKinds.VIDEO && hasAny("videos", "audios")) invalid("video/audio references apply to video requests")
+        val videoRefsParsed = parseRefs(firstPresent("videoReferences", "video_references", "videos"), "videoReferences")
+        if (videoRefsParsed.any { it.role != null }) invalid("video references do not take a role")
+        val audioRefsParsed = parseRefs(firstPresent("audioReferences", "audio_references", "audios"), "audioReferences")
+        if (audioRefsParsed.any { it.role != null }) invalid("audio references do not take a role")
+        val videoRefs = videoRefsParsed.map { it.source }
+        val audioRefs = audioRefsParsed.map { it.source }
+
+        val allReferences = references + imageRefsExtra
+        val referenceRoles = allReferences.map { it.role }
+        val referenceSources = allReferences.map { it.source }
 
         val extra: Map<String, Any?> = if (!root.containsKey("extra") || root["extra"] == null) {
             emptyMap()
@@ -186,6 +378,33 @@ object OpenDesignWire {
             root["confirm"] as? Boolean ?: invalid("confirm must be a boolean")
         }
 
+        var aspectRatio = optString("aspectRatio", "aspect_ratio", "ratio")
+        var resolution = optString("resolution")
+        if (root.containsKey("output") && root["output"] != null) {
+            val outputValue = root["output"]
+            val map = OpenDesignParse.asMap(outputValue) ?: invalid("output must be an object")
+            for (key in map.keys) {
+                if (key != "aspect_ratio" && key != "resolution") invalid("unknown output field $key")
+            }
+            map["aspect_ratio"]?.let { value ->
+                val aspect = value as? String ?: invalid("output.aspect_ratio must be a string")
+                if (aspectRatio != null && aspectRatio != aspect) invalid("conflicting aspect_ratio")
+                aspectRatio = aspect
+            }
+            map["resolution"]?.let { value ->
+                val res = value as? String ?: invalid("output.resolution must be a string")
+                if (resolution != null && resolution != res) invalid("conflicting resolution")
+                resolution = res
+            }
+        }
+
+        val role = optString("role")?.also {
+            if (it.isBlank() || it.length > 64 || it.any { c -> c.isISOControl() }) invalid("role is invalid")
+        }
+        val platform = optString("platform")?.also {
+            if (it.isBlank() || it.length > 64 || !Regex("^[A-Za-z0-9._-]+$").matches(it)) invalid("platform is invalid")
+        }
+
         val direct = LinkedHashMap<String, Any?>()
         for ((key, value) in root) {
             if (key in canonicalFields) continue
@@ -195,26 +414,63 @@ object OpenDesignWire {
         val request = OpenDesignRequest(
             model = model,
             prompt = prompt,
-            aspectRatio = optString("aspectRatio"),
-            resolution = optString("resolution"),
+            aspectRatio = aspectRatio,
+            resolution = resolution,
             size = optString("size"),
             quality = optString("quality"),
-            outputFormat = optString("outputFormat"),
+            outputFormat = optString("outputFormat", "output_format"),
             background = optString("background"),
-            n = optNumberOrNull("n"),
-            seed = optNumberOrNull("seed"),
-            references = references,
+            n = optNumber("n"),
+            seed = optNumber("seed"),
+            references = referenceSources,
             mask = optString("mask"),
             markup = optString("markup"),
             extra = extra,
             directOptions = direct,
             confirm = confirm,
+            kind = kind,
+            role = role,
+            platform = platform,
+            referenceRoles = referenceRoles,
+            imageReferences = imageRefsExtra,
+            videoReferences = videoRefs,
+            audioReferences = audioRefs,
+            durationSeconds = optNumber("durationSeconds", "duration_seconds", "duration"),
+            generateAudio = optBool("generateAudio", "generate_audio"),
+            omniReferenceTaskType = optString("omniReferenceTaskType", "omni_reference_task_type"),
+            watermark = optBool("watermark"),
+            voice = optString("voice"),
+            musicLengthMs = optNumber("musicLengthMs", "music_length_ms"),
+            forceInstrumental = optBool("forceInstrumental", "force_instrumental"),
+            loop = optBool("loop"),
+            promptInfluence = optNumber("promptInfluence", "prompt_influence"),
+            enableLogging = optBool("enableLogging", "enable_logging"),
+            sampleRate = optNumber("sampleRate", "sample_rate"),
+            speechRate = optNumber("speechRate", "speech_rate"),
+            loudnessRate = optNumber("loudnessRate", "loudness_rate"),
+            pitchRate = optNumber("pitchRate", "pitch_rate"),
+            languageCode = optString("languageCode", "language_code"),
+            voiceSettings = optMap("voiceSettings", "voice_settings"),
+            audioParams = optMap("audioParams", "audio_params"),
+            audioConfig = optMap("audioConfig", "audio_config"),
+            dubbingConfig = optMap("dubbingConfig", "dubbing_config"),
+            referenceImage = optString("referenceImage", "reference_image", "reference_image_asset_id"),
+            referenceAudios = optStringList("referenceAudios", "reference_audios", "reference_audio_asset_ids"),
+            referenceSpeakers = optStringList("referenceSpeakers", "reference_speakers"),
+            referenceVideo = optString("referenceVideo", "reference_video", "reference_video_asset_id"),
+            dubbingVideo = optString("dubbingVideo", "dubbing_video", "dubbing_video_asset_id"),
+            separateAudio = optString("separateAudio", "separate_audio", "separate_audio_asset_id"),
+            include = optStringList("include"),
+            operation = optString("operation"),
+            imageAssetIds = optStringList("imageAssetIds", "image_asset_ids"),
+            parameters = optMap("parameters"),
         )
         OpenDesignSidecar.assertRequestProvenance(
             model = request.model,
             prompt = request.prompt,
             outputName = null,
-            references = request.references,
+            references = request.references + request.videoReferences + request.audioReferences +
+                listOfNotNull(request.referenceImage, request.referenceVideo, request.dubbingVideo, request.separateAudio),
         )
         return request
     }
@@ -233,8 +489,11 @@ object OpenDesignWire {
         return Json.obj(
             "ok" to true,
             "dryRun" to true,
+            "kind" to prepared.kind,
+            "model" to prepared.model,
             "route" to prepared.fullRoute,
             "body" to prepared.body,
+            "uploads" to prepared.uploads,
             "estimated_usd" to prepared.estimatedUsd,
             "price" to prepared.price,
         )
@@ -249,9 +508,92 @@ object OpenDesignWire {
     }
 
     fun build(catalog: OpenDesignCatalog, request: OpenDesignRequest): OpenDesignPrepared {
-        val model = catalog.requireModel(request.model)
-        val edits = request.references.isNotEmpty() || request.mask != null || request.markup != null
-        if (edits && request.references.isEmpty() && (request.mask != null || request.markup != null)) {
+        val kind = OpenDesignKinds.normalize(request.kind) ?: invalid("unsupported kind")
+        val model = catalog.requireModel(request.model, kind)
+        return when (kind) {
+            OpenDesignKinds.IMAGE -> buildImage(model, request)
+            OpenDesignKinds.VIDEO -> buildVideo(model, request)
+            OpenDesignKinds.AUDIO_SPEECH, OpenDesignKinds.AUDIO_MUSIC, OpenDesignKinds.AUDIO_SOUND_EFFECTS ->
+                buildAudio(model, kind, request)
+            OpenDesignKinds.AUDIO_GENERATIONS -> buildAudioGeneration(model, request)
+            OpenDesignKinds.THREE_D, OpenDesignKinds.WORLD -> buildSpatial(kind, model, request)
+            else -> invalid("unsupported kind")
+        }
+    }
+
+    fun applyUploads(prepared: OpenDesignPrepared, assetIds: List<String>) {
+        if (assetIds.size != prepared.uploadSlots.size) invalid("upload count does not match the request")
+        for ((index, slot) in prepared.uploadSlots.withIndex()) {
+            setPath(prepared.body, slot.path, assetIds[index])
+        }
+    }
+
+    private fun setPath(target: Any?, path: List<Any>, value: Any?) {
+        if (path.isEmpty()) invalid("invalid upload path")
+        var cursor: Any? = target
+        for (i in 0 until path.size - 1) {
+            val key = path[i]
+            cursor = when (cursor) {
+                is MutableMap<*, *> -> (cursor as MutableMap<Any?, Any?>)[key]
+                is MutableList<*> -> {
+                    val idx = (key as? Number)?.toInt() ?: invalid("invalid upload path")
+                    (cursor as MutableList<Any?>)[idx]
+                }
+                else -> invalid("invalid upload path")
+            }
+        }
+        val last = path.last()
+        when (cursor) {
+            is MutableMap<*, *> -> (cursor as MutableMap<Any?, Any?>)[last] = value
+            is MutableList<*> -> {
+                val idx = (last as? Number)?.toInt() ?: invalid("invalid upload path")
+                (cursor as MutableList<Any?>)[idx] = value
+            }
+            else -> invalid("invalid upload path")
+        }
+    }
+
+    private fun attachUpload(
+        container: MutableMap<String, Any?>,
+        path: List<Any>,
+        source: String,
+        modality: String,
+        uploads: ArrayList<String>,
+        slots: ArrayList<OpenDesignUploadSlot>,
+        slotPath: List<Any> = path,
+    ) {
+        if (OpenDesignStrings.isAssetId(source)) {
+            setPath(container, path, source)
+            return
+        }
+        uploads.add(source)
+        slots.add(OpenDesignUploadSlot(source, modality, slotPath))
+        setPath(container, path, "\$upload:${slots.size - 1}")
+    }
+
+    private fun rejectFields(kind: String, vararg present: Boolean) {
+        if (present.any { it }) invalid("request contains fields that do not apply to $kind")
+    }
+
+    private fun buildImage(model: OpenDesignModel, request: OpenDesignRequest): OpenDesignPrepared {
+        rejectFields(
+            OpenDesignKinds.IMAGE,
+            request.voice != null, request.musicLengthMs != null, request.forceInstrumental != null,
+            request.loop != null, request.promptInfluence != null, request.enableLogging != null,
+            request.sampleRate != null, request.speechRate != null, request.loudnessRate != null,
+            request.pitchRate != null, request.languageCode != null, request.voiceSettings != null,
+            request.audioParams != null, request.audioConfig != null, request.dubbingConfig != null,
+            request.referenceImage != null, request.referenceAudios.isNotEmpty(), request.referenceSpeakers.isNotEmpty(),
+            request.referenceVideo != null, request.dubbingVideo != null, request.separateAudio != null,
+            request.include.isNotEmpty(), request.operation != null, request.imageAssetIds.isNotEmpty(),
+            request.durationSeconds != null, request.generateAudio != null, request.omniReferenceTaskType != null,
+            request.watermark != null, request.videoReferences.isNotEmpty(), request.audioReferences.isNotEmpty(),
+            request.parameters != null,
+        )
+        val references = if (request.imageReferences.isEmpty()) request.references
+        else (request.references + request.imageReferences.map { it.source }).distinct()
+        val edits = references.isNotEmpty() || request.mask != null || request.markup != null
+        if (edits && references.isEmpty() && (request.mask != null || request.markup != null)) {
             invalid("mask and markup require at least one reference image")
         }
         val endpoint = model.requireEndpoint(edits)
@@ -263,24 +605,36 @@ object OpenDesignWire {
         body["model"] = model.id
         body["prompt"] = request.prompt
         val uploads = ArrayList<String>()
+        val slots = ArrayList<OpenDesignUploadSlot>()
 
         if (edits) {
             val maxImages = endpoint.maxInputImages ?: model.maxInputImages
-            if (maxImages != null && request.references.size > maxImages) invalid("too many image references")
-            if (request.references.isEmpty()) invalid("at least one reference image is required")
-            body["images"] = request.references.toList()
-            for (ref in request.references) {
-                if (!OpenDesignStrings.isAssetId(ref)) uploads.add(ref)
+            if (maxImages != null && references.size > maxImages) invalid("too many image references")
+            if (references.isEmpty()) invalid("at least one reference image is required")
+            body["images"] = references.toMutableList()
+            for ((index, ref) in references.withIndex()) {
+                if (!OpenDesignStrings.isAssetId(ref)) {
+                    uploads.add(ref)
+                    slots.add(OpenDesignUploadSlot(ref, "image", listOf("images", index)))
+                }
             }
             if (request.mask != null) {
                 if (!endpoint.maskMarkupSupported) invalid("model does not publish mask_asset_id")
                 validateAssetIdLike(request.mask, "mask")
                 body["mask_asset_id"] = request.mask
+                if (!OpenDesignStrings.isAssetId(request.mask)) {
+                    uploads.add(request.mask)
+                    slots.add(OpenDesignUploadSlot(request.mask, "image", listOf("mask_asset_id")))
+                }
             }
             if (request.markup != null) {
                 if (!endpoint.maskMarkupSupported) invalid("model does not publish markup_asset_id")
                 validateAssetIdLike(request.markup, "markup")
                 body["markup_asset_id"] = request.markup
+                if (!OpenDesignStrings.isAssetId(request.markup)) {
+                    uploads.add(request.markup)
+                    slots.add(OpenDesignUploadSlot(request.markup, "image", listOf("markup_asset_id")))
+                }
             }
         }
 
@@ -326,9 +680,8 @@ object OpenDesignWire {
         if (endpoint.rawSchema != null && !OpenDesignSchema.matches(endpoint.rawSchema, body)) {
             invalid("request does not satisfy the selected model's input schema")
         }
-
         OpenDesignSidecar.assertSafeProvenance(body)
-        val estimated = estimateUsd(model, endpoint, body)
+        val estimated = estimateUsd(model, endpoint, body, OpenDesignKinds.IMAGE)
         return OpenDesignPrepared(
             model = model.id,
             edits = edits,
@@ -338,7 +691,593 @@ object OpenDesignWire {
             estimatedUsd = estimated,
             price = model.price,
             uploads = uploads,
+            kind = OpenDesignKinds.IMAGE,
+            uploadSlots = slots,
+            limits = modelLimits(model),
         )
+    }
+
+    private fun modelLimits(model: OpenDesignModel): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        model.maxFileBytes?.let { out["max_file_bytes"] = it }
+        out["allowed_mime_types"] = model.allowedMimeTypes
+        if (model.byModalityLimits.isNotEmpty()) out["by_modality"] = model.byModalityLimits
+        return out
+    }
+
+    private fun buildVideo(model: OpenDesignModel, request: OpenDesignRequest): OpenDesignPrepared {
+        val endpoint = model.requireEndpoint(false)
+        rejectFields(
+            OpenDesignKinds.VIDEO,
+            request.mask != null, request.markup != null, request.voice != null, request.musicLengthMs != null,
+            request.forceInstrumental != null, request.loop != null, request.promptInfluence != null,
+            request.enableLogging != null, request.sampleRate != null, request.speechRate != null,
+            request.loudnessRate != null, request.pitchRate != null, request.languageCode != null,
+            request.voiceSettings != null, request.audioParams != null, request.audioConfig != null,
+            request.dubbingConfig != null, request.referenceImage != null, request.referenceAudios.isNotEmpty(),
+            request.referenceSpeakers.isNotEmpty(), request.referenceVideo != null, request.dubbingVideo != null,
+            request.separateAudio != null, request.include.isNotEmpty(), request.operation != null,
+            request.imageAssetIds.isNotEmpty(), request.parameters != null,
+        )
+        if (request.prompt.isBlank()) invalid("prompt must not be empty")
+        val promptLength = OpenDesignStrings.codePointLength(request.prompt)
+        if (promptLength < endpoint.promptMinLength.coerceAtLeast(1)) invalid("prompt must not be empty")
+        if (endpoint.promptMaxLength != null && promptLength > endpoint.promptMaxLength) invalid("prompt exceeds the model prompt limit")
+
+        val body = LinkedHashMap<String, Any?>()
+        body["model"] = model.id
+        body["prompt"] = request.prompt
+        val uploads = ArrayList<String>()
+        val slots = ArrayList<OpenDesignUploadSlot>()
+
+        val parsedRefs = request.references.mapIndexed { index, source ->
+            OpenDesignReference(source, request.referenceRoles.getOrNull(index))
+        }
+        val imageRefs = if (request.imageReferences.isEmpty()) parsedRefs else {
+            val merged = ArrayList<OpenDesignReference>(parsedRefs)
+            for (ref in request.imageReferences) {
+                if (merged.none { it.source == ref.source && it.role == ref.role }) merged.add(ref)
+            }
+            merged
+        }
+        if (imageRefs.isNotEmpty()) {
+            val maxImages = endpoint.maxInputImages ?: model.maxInputImages
+            if (maxImages != null && imageRefs.size > maxImages) invalid("too many image references")
+            val allowedRoles = schemaRoleEnum(endpoint.rawSchema)
+            val list = ArrayList<Any?>()
+            for ((index, ref) in imageRefs.withIndex()) {
+                val role = ref.role ?: "reference"
+                if (allowedRoles.isNotEmpty() && role !in allowedRoles) {
+                    if (ref.role == null) {
+                        invalid("model does not publish image role reference; pass { file, role } with a published role: ${allowedRoles.joinToString(", ")}")
+                    }
+                    invalid("model does not publish image role $role")
+                }
+                val item = LinkedHashMap<String, Any?>()
+                item["role"] = role
+                list.add(item)
+                attachUpload(
+                    item, listOf("asset_id"), ref.source, "image", uploads, slots,
+                    slotPath = listOf("images", index, "asset_id"),
+                )
+            }
+            body["images"] = list
+        }
+        if (request.videoReferences.isNotEmpty()) {
+            val maxVideos = endpoint.maxInputVideos
+            if (maxVideos != null && request.videoReferences.size > maxVideos) invalid("too many video references")
+            val list = ArrayList<Any?>()
+            for ((index, ref) in request.videoReferences.withIndex()) {
+                val item = LinkedHashMap<String, Any?>()
+                list.add(item)
+                attachUpload(
+                    item, listOf("asset_id"), ref, "video", uploads, slots,
+                    slotPath = listOf("videos", index, "asset_id"),
+                )
+            }
+            body["videos"] = list
+        }
+        if (request.audioReferences.isNotEmpty()) {
+            val maxAudios = endpoint.maxInputAudios
+            if (maxAudios != null && request.audioReferences.size > maxAudios) invalid("too many audio references")
+            val list = ArrayList<Any?>()
+            for ((index, ref) in request.audioReferences.withIndex()) {
+                val item = LinkedHashMap<String, Any?>()
+                list.add(item)
+                attachUpload(
+                    item, listOf("asset_id"), ref, "audio", uploads, slots,
+                    slotPath = listOf("audios", index, "asset_id"),
+                )
+            }
+            body["audios"] = list
+        }
+        val total = endpoint.maxTotalInputs
+        if (total != null && imageRefs.size + request.videoReferences.size + request.audioReferences.size > total) {
+            invalid("too many reference inputs")
+        }
+
+        request.aspectRatio?.let { body["ratio"] = it }
+        request.durationSeconds?.let { body["duration"] = longNumber(it, "durationSeconds") }
+        request.resolution?.let { body["resolution"] = it }
+        request.generateAudio?.let { body["generate_audio"] = it }
+        request.omniReferenceTaskType?.let { body["omni_reference_task_type"] = it }
+        request.watermark?.let { body["watermark"] = it }
+        request.outputFormat?.let { body["output_format"] = it }
+        request.seed?.let { value ->
+            if (OpenDesignSchema.publishedProperties(endpoint.rawSchema).containsKey("seed")) body["seed"] = value
+            else invalid("model does not publish seed")
+        }
+        if (request.parameters != null) invalid("model does not publish parameters")
+        checkCapValue(model.durations, body["duration"], "duration")
+        checkCapValue(model.resolutions, body["resolution"], "resolution")
+        checkCapValue(model.ratios, body["ratio"], "ratio")
+        mergeTopLevelOptions(
+            body = body,
+            request = request,
+            endpoint = endpoint,
+            reserved = setOf(
+                "model", "prompt", "images", "videos", "audios", "ratio", "duration", "resolution",
+                "generate_audio", "omni_reference_task_type", "watermark", "output_format", "seed",
+            ),
+        )
+        validateBody(endpoint, body)
+        return OpenDesignPrepared(
+            model = model.id,
+            edits = false,
+            route = endpoint.route,
+            fullRoute = "POST " + endpoint.fullPath,
+            body = body,
+            estimatedUsd = estimateUsd(model, endpoint, body, OpenDesignKinds.VIDEO),
+            price = model.price,
+            uploads = uploads,
+            kind = OpenDesignKinds.VIDEO,
+            uploadSlots = slots,
+            limits = modelLimits(model),
+        )
+    }
+
+    private fun buildAudio(model: OpenDesignModel, kind: String, request: OpenDesignRequest): OpenDesignPrepared {
+        val endpoint = model.requireEndpoint(false)
+        rejectFields(
+            kind,
+            request.mask != null, request.markup != null, request.aspectRatio != null, request.resolution != null,
+            request.size != null, request.quality != null, request.background != null, request.n != null,
+            request.generateAudio != null, request.omniReferenceTaskType != null, request.watermark != null,
+            request.audioConfig != null, request.dubbingConfig != null, request.referenceImage != null,
+            request.referenceAudios.isNotEmpty(), request.referenceSpeakers.isNotEmpty(), request.referenceVideo != null,
+            request.dubbingVideo != null, request.separateAudio != null, request.include.isNotEmpty(),
+            request.operation != null, request.imageAssetIds.isNotEmpty(), request.references.isNotEmpty(),
+            request.videoReferences.isNotEmpty(), request.audioReferences.isNotEmpty(),
+        )
+        if (request.prompt.isBlank()) invalid("prompt must not be empty")
+        val promptLength = OpenDesignStrings.codePointLength(request.prompt)
+        if (promptLength < endpoint.promptMinLength.coerceAtLeast(1)) invalid("prompt must not be empty")
+        if (endpoint.promptMaxLength != null && promptLength > endpoint.promptMaxLength) invalid("prompt exceeds the model prompt limit")
+        val body = LinkedHashMap<String, Any?>()
+        body["model"] = model.id
+        val parameters = LinkedHashMap<String, Any?>()
+        val inputName = if (kind == OpenDesignKinds.AUDIO_MUSIC) "prompt" else "text"
+        request.parameters?.let { map ->
+            for ((key, value) in map) {
+                if (key == inputName) invalid("duplicate option $inputName")
+                parameters[key] = value
+            }
+        }
+        parameters[inputName] = request.prompt
+
+        val paramProps = OpenDesignParse.asMap(endpoint.parametersSchema?.get("properties")) ?: emptyMap()
+        val hasAudioParams = paramProps.containsKey("audio_params")
+        val audioParams = LinkedHashMap<String, Any?>()
+        OpenDesignParse.asMap(parameters["audio_params"])?.let {
+            audioParams.putAll(it)
+            parameters.remove("audio_params")
+        }
+        if (request.audioParams != null) {
+            for ((key, value) in request.audioParams) audioParams[key] = value
+        }
+        fun putAudioParam(key: String, value: Any?) {
+            if (value == null) return
+            val existing = audioParams[key]
+            if (existing != null && !jsonEquals(existing, value)) invalid("conflicting $key")
+            audioParams[key] = value
+        }
+        fun putParameter(key: String, value: Any?) {
+            if (value == null) return
+            val existing = parameters[key]
+            if (existing != null && !jsonEquals(existing, value)) invalid("conflicting $key")
+            parameters[key] = value
+        }
+        request.outputFormat?.let { format ->
+            if (hasAudioParams) putAudioParam("format", format) else putParameter("output_format", format)
+        }
+        request.sampleRate?.let { if (hasAudioParams) putAudioParam("sample_rate", it) else putParameter("sample_rate", it) }
+        request.speechRate?.let { if (hasAudioParams) putAudioParam("speech_rate", it) else putParameter("speech_rate", it) }
+        request.loudnessRate?.let { if (hasAudioParams) putAudioParam("loudness_rate", it) else putParameter("loudness_rate", it) }
+        request.pitchRate?.let { if (hasAudioParams) putAudioParam("pitch_rate", it) else putParameter("pitch_rate", it) }
+        request.musicLengthMs?.let { putParameter("music_length_ms", it) }
+        request.forceInstrumental?.let { putParameter("force_instrumental", it) }
+        request.loop?.let { putParameter("loop", it) }
+        request.promptInfluence?.let { putParameter("prompt_influence", it) }
+        request.enableLogging?.let { putParameter("enable_logging", it) }
+        request.durationSeconds?.let { putParameter("duration_seconds", it) }
+        request.languageCode?.let { putParameter("language_code", it) }
+        request.voiceSettings?.let { putParameter("voice_settings", it) }
+        request.seed?.let { putParameter("seed", it) }
+        if (audioParams.isNotEmpty()) {
+            if (!hasAudioParams) invalid("model does not publish audio_params")
+            parameters["audio_params"] = audioParams
+        }
+        val reserved = setOf("model", "prompt", "voice", "parameters", inputName)
+        val incoming = LinkedHashMap<String, Any?>()
+        for ((key, value) in request.directOptions) {
+            if (key in reserved) invalid("use the dedicated request field for $key")
+            if (value == null) {
+                val published = OpenDesignSchema.publishedProperties(endpoint.parametersSchema)
+                if (!published.containsKey(key)) invalid("model does not publish parameters.$key")
+                continue
+            }
+            incoming[key] = value
+        }
+        for ((key, value) in request.extra) {
+            if (key in reserved) invalid("use the dedicated request field for $key")
+            if (incoming.containsKey(key)) invalid("duplicate option $key")
+            incoming[key] = value
+        }
+        for ((key, value) in incoming) {
+            if (parameters.containsKey(key)) invalid("duplicate option $key")
+            parameters[key] = value
+        }
+        if (request.voice != null) {
+            if (model.voices.isNotEmpty() && request.voice !in model.voices) invalid("unsupported voice")
+            body["voice"] = request.voice
+        } else if ("voice" in endpoint.required || (endpoint.voiceValues.isNotEmpty() && kind == OpenDesignKinds.AUDIO_SPEECH && model.voices.isNotEmpty())) {
+            invalid("voice is required")
+        }
+        body["parameters"] = parameters
+        validateBody(endpoint, body)
+        return OpenDesignPrepared(
+            model = model.id,
+            edits = false,
+            route = endpoint.route,
+            fullRoute = "POST " + endpoint.fullPath,
+            body = body,
+            estimatedUsd = estimateUsd(model, endpoint, body, kind),
+            price = model.price,
+            uploads = emptyList(),
+            kind = kind,
+            uploadSlots = emptyList(),
+            limits = modelLimits(model),
+        )
+    }
+
+    private fun buildAudioGeneration(model: OpenDesignModel, request: OpenDesignRequest): OpenDesignPrepared {
+        val endpoint = model.requireEndpoint(false)
+        rejectFields(
+            OpenDesignKinds.AUDIO_GENERATIONS,
+            request.mask != null, request.markup != null, request.aspectRatio != null, request.resolution != null,
+            request.size != null, request.quality != null, request.background != null, request.n != null,
+            request.seed != null, request.generateAudio != null, request.omniReferenceTaskType != null,
+            request.watermark != null, request.voice != null, request.musicLengthMs != null,
+            request.forceInstrumental != null, request.loop != null, request.promptInfluence != null,
+            request.enableLogging != null, request.sampleRate != null, request.speechRate != null,
+            request.loudnessRate != null, request.pitchRate != null, request.languageCode != null,
+            request.voiceSettings != null, request.audioParams != null, request.durationSeconds != null,
+            request.references.isNotEmpty(), request.videoReferences.isNotEmpty(), request.audioReferences.isNotEmpty(),
+            request.operation != null, request.imageAssetIds.isNotEmpty(),
+        )
+        val body = LinkedHashMap<String, Any?>()
+        body["model"] = model.id
+        val uploads = ArrayList<String>()
+        val slots = ArrayList<OpenDesignUploadSlot>()
+        val prompt = request.prompt
+        val dubbing = request.dubbingVideo
+        val separate = request.separateAudio
+        val referenceImage = request.referenceImage
+        val referenceAudios = request.referenceAudios
+        val referenceSpeakers = request.referenceSpeakers
+        val referenceVideo = request.referenceVideo
+        val outputFormat = request.outputFormat
+        val include = request.include
+        val audioConfig = request.audioConfig
+        val dubbingConfig = request.dubbingConfig
+        val params = request.parameters
+
+        if (dubbing != null && prompt.isNotBlank()) invalid("dubbingVideo does not accept a prompt")
+        if (dubbing == null && prompt.isBlank()) invalid("prompt is required unless dubbingVideo is set")
+        if (prompt.isNotBlank()) {
+            val len = OpenDesignStrings.codePointLength(prompt)
+            if (len < 1) invalid("prompt must not be empty")
+            if (endpoint.promptMaxLength != null && len > endpoint.promptMaxLength) invalid("prompt exceeds the model prompt limit")
+        }
+        val rates = listOf("speech_rate", "loudness_rate", "pitch_rate").filter { audioConfig?.containsKey(it) == true }
+        if (dubbing != null) {
+            val conflicts = listOfNotNull(
+                referenceImage?.let { "referenceImage" },
+                referenceAudios.takeIf { it.isNotEmpty() }?.let { "referenceAudios" },
+                referenceSpeakers.takeIf { it.isNotEmpty() }?.let { "referenceSpeakers" },
+                referenceVideo?.let { "referenceVideo" },
+                separate?.let { "separateAudio" },
+            )
+            if (conflicts.isNotEmpty()) invalid("dubbingVideo cannot be combined with ${conflicts.joinToString(", ")}")
+            val target = OpenDesignParse.asString(dubbingConfig?.get("target_language"))
+            if (target == null) invalid("dubbingVideo requires dubbing_config.target_language")
+            if (rates.isNotEmpty()) invalid("dubbingVideo does not accept audio_config.${rates.joinToString(", audio_config.")}")
+        } else {
+            if (separate != null) {
+                val conflicts = listOfNotNull(
+                    referenceImage?.let { "referenceImage" },
+                    referenceAudios.takeIf { it.isNotEmpty() }?.let { "referenceAudios" },
+                    referenceSpeakers.takeIf { it.isNotEmpty() }?.let { "referenceSpeakers" },
+                    referenceVideo?.let { "referenceVideo" },
+                )
+                if (conflicts.isNotEmpty()) invalid("separateAudio cannot be combined with ${conflicts.joinToString(", ")}")
+                if (rates.isNotEmpty()) invalid("separateAudio does not accept audio_config.${rates.joinToString(", audio_config.")}")
+            }
+            if (referenceImage != null) {
+                val conflicts = listOfNotNull(
+                    referenceAudios.takeIf { it.isNotEmpty() }?.let { "referenceAudios" },
+                    referenceSpeakers.takeIf { it.isNotEmpty() }?.let { "referenceSpeakers" },
+                    referenceVideo?.let { "referenceVideo" },
+                )
+                if (conflicts.isNotEmpty()) invalid("referenceImage cannot be combined with ${conflicts.joinToString(", ")}")
+            }
+        }
+        val maxVoiceRefs = OpenDesignParse.asInt(model.capabilities["max_voice_references"])
+        if (maxVoiceRefs != null && referenceAudios.size + referenceSpeakers.size > maxVoiceRefs) {
+            invalid("referenceAudios plus referenceSpeakers exceed the model's $maxVoiceRefs voice references")
+        }
+        if (dubbingConfig?.containsKey("glossaries") == true && dubbingConfig.containsKey("custom_subtitle")) {
+            invalid("dubbing_config.glossaries and dubbing_config.custom_subtitle are mutually exclusive")
+        }
+        val sampleRate = audioConfig?.get("sample_rate")
+        if (outputFormat == "ogg_opus" && sampleRate != null && OpenDesignParse.asLong(sampleRate) != 48000L) {
+            invalid("outputFormat ogg_opus requires audio_config.sample_rate 48000")
+        }
+        val wireFields = setOf(
+            "model", "prompt", "reference_image_asset_id", "reference_audio_asset_ids", "reference_speakers",
+            "reference_video_asset_id", "dubbing_video_asset_id", "separate_audio_asset_id", "output_format",
+            "include", "audio_config", "dubbing_config", "parameters",
+        )
+        val extra = LinkedHashMap<String, Any?>()
+        for ((key, value) in request.directOptions) {
+            if (key in wireFields) invalid("extra.$key conflicts with the named parameter; use $key")
+            if (value == null) {
+                val published = OpenDesignSchema.publishedProperties(endpoint.rawSchema)
+                if (!published.containsKey(key)) invalid("model does not publish $key")
+                continue
+            }
+            extra[key] = value
+        }
+        for ((key, value) in request.extra) {
+            if (key in wireFields) invalid("extra.$key conflicts with the named parameter; use $key")
+            if (extra.containsKey(key)) invalid("duplicate option $key")
+            extra[key] = value
+        }
+        for ((key, value) in extra) body[key] = value
+        if (prompt.isNotBlank()) body["prompt"] = prompt
+        if (referenceImage != null) {
+            body["reference_image_asset_id"] = ""
+            attachUpload(body, listOf("reference_image_asset_id"), referenceImage, "image", uploads, slots)
+        }
+        if (referenceAudios.isNotEmpty()) {
+            val arr = ArrayList<Any?>()
+            body["reference_audio_asset_ids"] = arr
+            for ((index, ref) in referenceAudios.withIndex()) {
+                arr.add("")
+                attachUploadArray(arr, index, ref, "audio", uploads, slots)
+            }
+        }
+        if (referenceSpeakers.isNotEmpty()) body["reference_speakers"] = referenceSpeakers.toList()
+        if (referenceVideo != null) {
+            body["reference_video_asset_id"] = ""
+            attachUpload(body, listOf("reference_video_asset_id"), referenceVideo, "video", uploads, slots)
+        }
+        if (dubbing != null) {
+            body["dubbing_video_asset_id"] = ""
+            attachUpload(body, listOf("dubbing_video_asset_id"), dubbing, "video", uploads, slots)
+        }
+        if (separate != null) {
+            body["separate_audio_asset_id"] = ""
+            attachUpload(body, listOf("separate_audio_asset_id"), separate, "audio", uploads, slots)
+        }
+        if (outputFormat != null) body["output_format"] = outputFormat
+        if (include.isNotEmpty()) body["include"] = include.toList()
+        if (audioConfig != null) body["audio_config"] = audioConfig
+        if (dubbingConfig != null) body["dubbing_config"] = dubbingConfig
+        if (params != null) body["parameters"] = params
+        validateBody(endpoint, body)
+        return OpenDesignPrepared(
+            model = model.id,
+            edits = false,
+            route = endpoint.route,
+            fullRoute = "POST " + endpoint.fullPath,
+            body = body,
+            estimatedUsd = estimateUsd(model, endpoint, body, OpenDesignKinds.AUDIO_GENERATIONS),
+            price = model.price,
+            uploads = uploads,
+            kind = OpenDesignKinds.AUDIO_GENERATIONS,
+            uploadSlots = slots,
+            limits = modelLimits(model),
+        )
+    }
+
+    private fun attachUploadArray(
+        arr: ArrayList<Any?>,
+        index: Int,
+        source: String,
+        modality: String,
+        uploads: ArrayList<String>,
+        slots: ArrayList<OpenDesignUploadSlot>,
+    ) {
+        if (OpenDesignStrings.isAssetId(source)) {
+            arr[index] = source
+            return
+        }
+        uploads.add(source)
+        slots.add(OpenDesignUploadSlot(source, modality, listOf("reference_audio_asset_ids", index)))
+        arr[index] = "\$upload:${slots.size - 1}"
+    }
+
+    private fun buildSpatial(kind: String, model: OpenDesignModel, request: OpenDesignRequest): OpenDesignPrepared {
+        val endpoint = model.requireEndpoint(false)
+        rejectFields(
+            kind,
+            request.mask != null, request.markup != null, request.aspectRatio != null, request.resolution != null,
+            request.size != null, request.quality != null, request.background != null, request.n != null,
+            request.seed != null, request.generateAudio != null, request.omniReferenceTaskType != null,
+            request.watermark != null, request.voice != null, request.musicLengthMs != null,
+            request.forceInstrumental != null, request.loop != null, request.promptInfluence != null,
+            request.enableLogging != null, request.sampleRate != null, request.speechRate != null,
+            request.loudnessRate != null, request.pitchRate != null, request.languageCode != null,
+            request.voiceSettings != null, request.audioParams != null, request.audioConfig != null,
+            request.dubbingConfig != null, request.referenceImage != null, request.referenceAudios.isNotEmpty(),
+            request.referenceSpeakers.isNotEmpty(), request.referenceVideo != null, request.dubbingVideo != null,
+            request.separateAudio != null, request.include.isNotEmpty(), request.outputFormat != null,
+            request.durationSeconds != null, request.videoReferences.isNotEmpty(), request.audioReferences.isNotEmpty(),
+        )
+        val operation = request.operation ?: invalid("operation is required")
+        if (operation.isBlank() || operation.length > 256 || operation.any { it.isISOControl() || it.isWhitespace() }) {
+            invalid("operation is invalid")
+        }
+        val nativePath = operation.startsWith("/")
+        if (nativePath && operation.split('/').any { it == ".." }) invalid("operation is invalid")
+        val body = LinkedHashMap<String, Any?>()
+        body["model"] = model.id
+        body["operation"] = operation
+        val uploads = ArrayList<String>()
+        val slots = ArrayList<OpenDesignUploadSlot>()
+        if (request.prompt.isNotBlank()) {
+            val len = OpenDesignStrings.codePointLength(request.prompt)
+            if (endpoint.promptMaxLength != null && len > endpoint.promptMaxLength) invalid("prompt exceeds the model prompt limit")
+            body["prompt"] = request.prompt
+        }
+        val imageIds = (request.imageAssetIds + request.references).distinct()
+        if (imageIds.isNotEmpty()) {
+            val maxImages = endpoint.maxInputImages ?: model.maxInputImages
+            if (maxImages != null && imageIds.size > maxImages) invalid("too many image references")
+            val list = ArrayList<Any?>()
+            for (ref in imageIds) {
+                val index = list.size
+                list.add("")
+                if (OpenDesignStrings.isAssetId(ref)) {
+                    list[index] = ref
+                } else {
+                    uploads.add(ref)
+                    slots.add(OpenDesignUploadSlot(ref, "image", listOf("image_asset_ids", index)))
+                    list[index] = "\$upload:${slots.size - 1}"
+                }
+            }
+            body["image_asset_ids"] = list
+        }
+        val reserved = setOf("model", "operation", "prompt", "image_asset_ids", "parameters")
+        val incoming = LinkedHashMap<String, Any?>()
+        for ((key, value) in request.directOptions) {
+            if (key in reserved) invalid("use the dedicated request field for $key")
+            if (value == null) {
+                val published = OpenDesignSchema.publishedProperties(endpoint.rawSchema)
+                if (!published.containsKey(key)) invalid("model does not publish $key")
+                continue
+            }
+            incoming[key] = value
+        }
+        for ((key, value) in request.extra) {
+            if (key in reserved) invalid("use the dedicated request field for $key")
+            if (incoming.containsKey(key)) invalid("duplicate option $key")
+            incoming[key] = value
+        }
+        for ((key, value) in incoming) {
+            if (body.containsKey(key)) invalid("duplicate option $key")
+            body[key] = value
+        }
+        if (request.parameters != null) body["parameters"] = request.parameters
+        validateBody(endpoint, body, nativeOperation = nativePath)
+        return OpenDesignPrepared(
+            model = model.id,
+            edits = false,
+            route = endpoint.route,
+            fullRoute = "POST " + endpoint.fullPath,
+            body = body,
+            estimatedUsd = estimateUsd(model, endpoint, body, kind),
+            price = model.price,
+            uploads = uploads,
+            kind = kind,
+            uploadSlots = slots,
+            limits = modelLimits(model),
+        )
+    }
+
+    private fun mergeTopLevelOptions(
+        body: LinkedHashMap<String, Any?>,
+        request: OpenDesignRequest,
+        endpoint: OpenDesignEndpointSchema,
+        reserved: Set<String>,
+    ) {
+        val incoming = LinkedHashMap<String, Any?>()
+        request.quality?.let { incoming["quality"] = it }
+        request.background?.let { incoming["background"] = it }
+        request.n?.let { incoming["n"] = it }
+        if (request.size != null) incoming["size"] = request.size
+        for ((key, value) in request.directOptions) {
+            if (key in reserved) invalid("use the dedicated request field for $key")
+            if (value == null) {
+                val published = OpenDesignSchema.publishedProperties(endpoint.rawSchema)
+                if (!published.containsKey(key)) invalid("model does not publish $key")
+                continue
+            }
+            if (incoming.containsKey(key)) invalid("duplicate option $key")
+            incoming[key] = value
+        }
+        for ((key, value) in request.extra) {
+            if (key in reserved) invalid("use the dedicated request field for $key")
+            if (incoming.containsKey(key)) invalid("duplicate option $key")
+            incoming[key] = value
+        }
+        for ((key, value) in incoming) {
+            if (body.containsKey(key)) invalid("duplicate option $key")
+            body[key] = value
+        }
+    }
+
+    private fun validateBody(endpoint: OpenDesignEndpointSchema, body: Map<String, Any?>, nativeOperation: Boolean = false) {
+        val schema = endpoint.rawSchema ?: return
+        OpenDesignSchema.assertPublished(schema, body)
+        val effective = if (nativeOperation) schemaWithoutOperationEnum(schema) else schema
+        if (!OpenDesignSchema.matches(effective, body)) {
+            invalid("request does not satisfy the selected model's input schema")
+        }
+        OpenDesignSidecar.assertSafeProvenance(body)
+    }
+
+    private fun schemaWithoutOperationEnum(schema: Map<String, Any?>): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>(schema)
+        val props = LinkedHashMap<String, Any?>()
+        OpenDesignParse.asMap(schema["properties"])?.let { props.putAll(it) }
+        val operation = LinkedHashMap<String, Any?>()
+        OpenDesignParse.asMap(props["operation"])?.let { operation.putAll(it) }
+        operation.remove("enum")
+        operation.remove("const")
+        props["operation"] = operation
+        out["properties"] = props
+        return out
+    }
+
+    private fun schemaRoleEnum(schema: Map<String, Any?>?): List<String> {
+        val props = OpenDesignParse.asMap(schema?.get("properties")) ?: return emptyList()
+        val images = OpenDesignParse.asMap(props["images"]) ?: return emptyList()
+        val items = OpenDesignParse.asMap(images["items"]) ?: return emptyList()
+        val itemProps = OpenDesignParse.asMap(items["properties"]) ?: return emptyList()
+        val role = OpenDesignParse.asMap(itemProps["role"]) ?: return emptyList()
+        return OpenDesignParse.stringList(role["enum"]) ?: emptyList()
+    }
+
+    private fun checkCapValue(allowed: List<Any?>, value: Any?, name: String) {
+        if (value == null || allowed.isEmpty()) return
+        if (allowed.none { jsonEquals(it, value) }) invalid("unsupported model $name")
+    }
+
+    private fun longNumber(value: Any, field: String): Long {
+        val n = OpenDesignParse.asLong(value) ?: invalid("$field must be an integer")
+        return n
     }
 
     private fun validateAssetIdLike(raw: String, name: String) {
@@ -347,25 +1286,76 @@ object OpenDesignWire {
         if (raw.any { it.isISOControl() || it.isWhitespace() }) invalid("$name contains invalid characters")
     }
 
-    private fun estimateUsd(model: OpenDesignModel, endpoint: OpenDesignEndpointSchema, body: Map<String, Any?>): Double? {
-        if (model.priceTiers.isNotEmpty()) {
-            val quality = (body["quality"] as? String)
-                ?: (endpoint.options["quality"]?.takeIf { it.hasDefault }?.defaultValue as? String)
-            if (quality != null) {
-                model.priceTiers.firstOrNull { it.label.equals(quality, ignoreCase = true) }?.let { return it.usd }
+    private fun parseRateFromDisplay(display: String?): Double? {
+        val match = Regex("\\$([0-9]+(?:\\.[0-9]+)?)").find(display ?: return null) ?: return null
+        return match.groupValues[1].toDoubleOrNull()
+    }
+
+    private fun estimateUsd(
+        model: OpenDesignModel,
+        endpoint: OpenDesignEndpointSchema,
+        body: Map<String, Any?>,
+        kind: String,
+    ): Double? {
+        if (kind == OpenDesignKinds.IMAGE) {
+            if (model.priceTiers.isNotEmpty()) {
+                val quality = (body["quality"] as? String)
+                    ?: (endpoint.options["quality"]?.takeIf { it.hasDefault }?.defaultValue as? String)
+                if (quality != null) {
+                    model.priceTiers.firstOrNull { it.label.equals(quality, ignoreCase = true) }?.let { return it.usd }
+                }
+                val output = OpenDesignParse.asMap(body["output"])
+                val resolution = (output?.get("resolution") as? String)
+                    ?: (body["size"] as? String)
+                    ?: model.defaultPairFor(false)?.resolution
+                if (resolution != null) {
+                    model.priceTiers.firstOrNull { it.label.equals(resolution, ignoreCase = true) }?.let { return it.usd }
+                }
+                if (model.priceTiers.size == 1) return model.priceTiers[0].usd
             }
-            val output = OpenDesignParse.asMap(body["output"])
-            val resolution = (output?.get("resolution") as? String)
-                ?: (body["size"] as? String)
-                ?: model.defaultPairFor(false)?.resolution
-            if (resolution != null) {
-                model.priceTiers.firstOrNull { it.label.equals(resolution, ignoreCase = true) }?.let { return it.usd }
-            }
-            if (model.priceTiers.size == 1) return model.priceTiers[0].usd
+            val display = model.price ?: return null
+            val fixed = Regex("^\\$([0-9]+(?:\\.[0-9]+)?)\\s*/").find(display.trim()) ?: return null
+            return fixed.groupValues[1].toDoubleOrNull()
         }
-        val display = model.price ?: return null
-        val fixed = Regex("^\\$([0-9]+(?:\\.[0-9]+)?)\\s*/").find(display.trim()) ?: return null
-        return fixed.groupValues[1].toDoubleOrNull()
+        val unit = model.priceUnit?.lowercase(Locale.ROOT) ?: ""
+        val display = model.price
+        if (kind == OpenDesignKinds.VIDEO) {
+            val perSecond = unit == "per_second" || display?.contains("/ second") == true
+            if (!perSecond) return null
+            val resolution = (body["resolution"] as? String) ?: model.resolutions.firstOrNull()
+            val rate = model.priceTiers.firstOrNull { it.label.equals(resolution, ignoreCase = true) }?.usd
+                ?: model.priceTiers.singleOrNull()?.usd
+                ?: return null
+            val duration = (body["duration"] as? Number)?.toDouble()
+                ?: (endpoint.options["duration"]?.defaultValue as? Number)?.toDouble()
+                ?: return null
+            return rate * duration
+        }
+        if (kind == OpenDesignKinds.AUDIO_SPEECH) {
+            val perKChar = unit == "per_1000_characters" || display?.contains("1K char") == true
+            if (!perKChar) return null
+            val rate = parseRateFromDisplay(display) ?: return null
+            val parameters = OpenDesignParse.asMap(body["parameters"])
+            val text = (parameters?.get("text") as? String) ?: (body["prompt"] as? String) ?: return null
+            val chars = OpenDesignStrings.codePointLength(text)
+            if (chars <= 0) return null
+            return rate * chars / 1000.0
+        }
+        if (kind == OpenDesignKinds.AUDIO_MUSIC) {
+            val perMinute = unit == "per_audio_minute" || display?.contains("/ minute") == true
+            if (!perMinute) return null
+            val rate = parseRateFromDisplay(display) ?: return null
+            val parameters = OpenDesignParse.asMap(body["parameters"])
+            val lengthMs = (parameters?.get("music_length_ms") as? Number)?.toDouble() ?: return null
+            return rate * lengthMs / 60_000.0
+        }
+        if (kind == OpenDesignKinds.AUDIO_GENERATIONS) return null
+        if (kind == OpenDesignKinds.THREE_D || kind == OpenDesignKinds.WORLD) {
+            val perTask = unit == "per_task" || display?.contains("/ task") == true
+            if (!perTask) return null
+            return parseRateFromDisplay(display)
+        }
+        return null
     }
 
     // --------------------------------------------------------------------- response parsing
@@ -403,22 +1393,39 @@ object OpenDesignWire {
         val assets = ArrayList<OpenDesignTaskAsset>()
         OpenDesignParse.asList(root["assets"])?.forEach { entry ->
             val asset = OpenDesignParse.asMap(entry) ?: return@forEach
-            val url = OpenDesignParse.asString(asset["url"]) ?: return@forEach
-            if (url.isEmpty()) return@forEach
+            val url = OpenDesignParse.asString(asset["url"]) ?: ""
             if (containsSecret(url, apiKey)) invalid("input contains the active credential")
+            val assetId = OpenDesignParse.asString(asset["asset_id"])?.also { id ->
+                if (!Regex("^[A-Za-z0-9_-]{1,180}$").matches(id)) return@forEach
+                if (containsSecret(id, apiKey)) invalid("input contains the active credential")
+            }
+            if (url.isEmpty() && assetId == null) return@forEach
             assets.add(
                 OpenDesignTaskAsset(
                     url = url,
                     mimeType = OpenDesignParse.asString(asset["mime_type"]),
                     expiresInSeconds = OpenDesignParse.asInt(asset["url_expires_in_seconds"]),
+                    assetId = assetId,
                 ),
             )
+        }
+        val artifacts = ArrayList<String>()
+        OpenDesignParse.asList(root["artifacts"])?.forEach { entry ->
+            val name = when (entry) {
+                is String -> entry
+                is Map<*, *> -> OpenDesignParse.asString(OpenDesignParse.asMap(entry)?.get("name"))
+                else -> null
+            } ?: return@forEach
+            if (!safeNameRegex.matches(name) || name.contains("..")) return@forEach
+            if (containsSecret(name, apiKey)) invalid("input contains the active credential")
+            if (name !in artifacts) artifacts.add(name)
         }
         return OpenDesignTask(
             taskId = expectedTaskId ?: (echo as? String),
             status = status,
             assets = assets,
             error = error,
+            artifacts = artifacts,
         )
     }
 
@@ -563,6 +1570,22 @@ object OpenDesignWire {
             "webp", "image/webp" -> "webp"
             "gif", "image/gif" -> "gif"
             "svg", "image/svg+xml" -> "svg"
+            "mp4", "video/mp4" -> "mp4"
+            "mov", "video/quicktime" -> "mov"
+            "webm", "video/webm" -> "webm"
+            "wav", "audio/wav", "audio/x-wav", "audio/wave" -> "wav"
+            "mp3", "audio/mpeg", "audio/mp3" -> "mp3"
+            "ogg", "opus", "audio/ogg", "audio/opus" -> "ogg"
+            "pcm", "audio/pcm", "audio/l16" -> "pcm"
+            "aac", "audio/aac" -> "aac"
+            "flac", "audio/flac" -> "flac"
+            "glb", "model/gltf-binary" -> "glb"
+            "gltf", "model/gltf+json" -> "gltf"
+            "obj", "model/obj" -> "obj"
+            "fbx", "model/fbx" -> "fbx"
+            "stl", "model/stl" -> "stl"
+            "usdz", "model/vnd.usdz+zip" -> "usdz"
+            "zip", "application/zip" -> "zip"
             else -> "bin"
         }
     }
@@ -678,14 +1701,24 @@ object OpenDesignSidecar {
 
     fun build(input: OpenDesignSidecarInput): LinkedHashMap<String, Any?> {
         if (!OpenDesignSchema.isValidModelId(input.model)) invalid("invalid provenance model")
-        if (input.prompt.isBlank()) invalid("invalid provenance prompt")
+        if (input.kind !in setOf("image", "video", "audio", "asset")) invalid("invalid provenance kind")
+        if (input.prompt.isBlank() && input.kind == "image" && input.role != "last_frame") invalid("invalid provenance prompt")
         if (input.role.isBlank() || input.role.length > 64) invalid("invalid provenance role")
+        if (input.platform != null && (input.platform.isBlank() || input.platform.length > 64 || !Regex("^[A-Za-z0-9._-]+$").matches(input.platform))) {
+            invalid("invalid provenance platform")
+        }
+        if (input.durationSeconds != null && (!input.durationSeconds.isFinite() || input.durationSeconds <= 0.0)) {
+            invalid("invalid provenance duration")
+        }
         val outputName = OpenDesignWire.validateOutputName(input.output.name)
         val sha = input.output.sha256
         if (!sha256Regex.matches(sha)) invalid("invalid provenance sha256")
         if (input.output.bytes <= 0L) invalid("invalid provenance bytes")
         if (input.output.width != null && input.output.width <= 0) invalid("invalid provenance width")
         if (input.output.height != null && input.output.height <= 0) invalid("invalid provenance height")
+        if (input.output.durationSeconds != null && (!input.output.durationSeconds.isFinite() || input.output.durationSeconds <= 0.0)) {
+            invalid("invalid provenance duration")
+        }
         if (input.providerTaskId != null) {
             if (!OpenDesignStrings.isValidTaskId(input.providerTaskId)) invalid("invalid provenance task id")
         }
@@ -702,7 +1735,7 @@ object OpenDesignSidecar {
         request["negative_prompt"] = input.negativePrompt
         request["width"] = null
         request["height"] = null
-        request["duration_seconds"] = null
+        request["duration_seconds"] = input.durationSeconds
         request["seed"] = input.seed
         request["references"] = refs
         if (input.aspectRatio != null) request["aspect_ratio"] = input.aspectRatio
@@ -723,7 +1756,7 @@ object OpenDesignSidecar {
         )
         val record = Json.obj(
             "schema_version" to SCHEMA_VERSION,
-            "kind" to "image",
+            "kind" to input.kind,
             "role" to input.role,
             "platform" to input.platform,
             "provider" to "amr",
