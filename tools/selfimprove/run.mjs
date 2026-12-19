@@ -34,6 +34,16 @@ import {
   createCachedPixelSampler,
   createSlicePixelSampler,
   createSextetPixelSampler,
+  createBaselineCoverGridSampler,
+  createCoverGridSampler,
+  createBaselinePaletteSampler,
+  createPaletteSampler,
+  computeCoverGridBytes,
+  computePaletteBytes,
+  validateCoverGrid,
+  validatePalette,
+  runCoverBlock,
+  runPaletteBlock,
 } from "./protocol.mjs";
 import { decodePngBytes } from "./png.mjs";
 
@@ -143,6 +153,7 @@ export function parseArgs(argv) {
     requireIsolation: false,
     noBwrap: false,
     noPixel: false,
+    extended: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -157,14 +168,19 @@ export function parseArgs(argv) {
     else if (arg === "--candidate") options.candidate = path.resolve(take());
     else if (arg === "--selftest") options.selftest = true;
     else if (arg === "--out") options.outDir = path.resolve(take());
-    else if (arg === "--rounds") options.rounds = parseIntegerArg(take(), "--rounds", 1, 4);
+    else if (arg === "--rounds") options.rounds = parseIntegerArg(take(), "--rounds", 1, 6);
     else if (arg === "--iterations") options.iterations = parseIntegerArg(take(), "--iterations", 1, MAX_ITERATIONS);
     else if (arg === "--timeout") options.timeoutMs = parseIntegerArg(take(), "--timeout", 50, 600000);
     else if (arg === "--require-isolation") options.requireIsolation = true;
     else if (arg === "--no-bwrap") options.noBwrap = true;
     else if (arg === "--no-pixel") options.noPixel = true;
+    else if (arg === "--extended") options.extended = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
     else throw new DriverError("E_ARGUMENT", `unknown argument ${arg}`, EXIT_USAGE);
+  }
+  const maxRounds = options.extended ? 6 : 4;
+  if (options.rounds !== null && options.rounds > maxRounds) {
+    throw new DriverError("E_ARGUMENT", `--rounds must be an integer 1..${maxRounds}${options.extended ? "" : " (use --extended for up to 6)"}`, EXIT_USAGE);
   }
   return options;
 }
@@ -807,6 +823,159 @@ function runPixelRound(meta, guard, iterations, roundNo, { candidateName, makeSa
   return { entry, baseline_ms, candidate_ms, kept, guard_pass: true };
 }
 
+export function guardCoverFixture(meta) {
+  const fixture = meta.fixture;
+  let baseline, candidate;
+  try {
+    baseline = createBaselineCoverGridSampler(fixture);
+    candidate = createCoverGridSampler(fixture);
+  } catch (error) {
+    throw new DriverError("E_GUARD", `cover sampler failed: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+  }
+  const errors = [];
+  let baseGrid;
+  try { baseGrid = baseline.grid(); } catch (error) {
+    throw new DriverError("E_GUARD", `cover baseline threw: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+  }
+  validateCoverGrid(baseGrid, "cover baseline", errors);
+  let candGrid;
+  try { candGrid = candidate.grid(); } catch (error) {
+    errors.push(`cover candidate threw: ${bound(error?.message ?? error)}`);
+  }
+  if (candGrid !== undefined) {
+    validateCoverGrid(candGrid, "cover candidate", errors);
+    if (canonicalJSON(candGrid) !== canonicalJSON(baseGrid)) errors.push("cover candidate output differs from baseline");
+  }
+  if (candGrid && Array.isArray(candGrid) && candGrid[0] && Array.isArray(candGrid[0].rgba)) {
+    candGrid[0].rgba[0] = (candGrid[0].rgba[0] + 1) % 256;
+    candGrid[0].row = 99;
+    const again = candidate.grid();
+    const secondErrors = [];
+    validateCoverGrid(again, "cover candidate second pass", secondErrors);
+    for (const message of secondErrors) errors.push(message);
+    if (canonicalJSON(again) !== canonicalJSON(baseGrid)) errors.push("cover sampler returned mutated cached grid");
+  }
+  if (errors.length > 0) throw new DriverError("E_GUARD", `cover guard failed: ${errors.slice(0, 4).join("; ")}`, EXIT_GUARD);
+  return { baseline, candidate, digest: sha256Hex(canonicalJSON(baseGrid)), grid: baseGrid };
+}
+
+export function guardPaletteFixture(meta) {
+  const fixture = meta.fixture;
+  const maxPixels = fixture.width * fixture.height;
+  let baseline, candidate;
+  try {
+    baseline = createBaselinePaletteSampler(fixture);
+    candidate = createPaletteSampler(fixture);
+  } catch (error) {
+    throw new DriverError("E_GUARD", `palette sampler failed: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+  }
+  const errors = [];
+  let baseEntries;
+  try { baseEntries = baseline.palette(); } catch (error) {
+    throw new DriverError("E_GUARD", `palette baseline threw: ${bound(error?.message ?? error)}`, EXIT_GUARD);
+  }
+  validatePalette(baseEntries, "palette baseline", errors, maxPixels);
+  let candEntries;
+  try { candEntries = candidate.palette(); } catch (error) {
+    errors.push(`palette candidate threw: ${bound(error?.message ?? error)}`);
+  }
+  if (candEntries !== undefined) {
+    validatePalette(candEntries, "palette candidate", errors, maxPixels);
+    if (canonicalJSON(candEntries) !== canonicalJSON(baseEntries)) errors.push("palette candidate output differs from baseline");
+  }
+  if (candEntries && Array.isArray(candEntries) && candEntries[0]) {
+    if (Array.isArray(candEntries[0].rgba)) candEntries[0].rgba[0] = (candEntries[0].rgba[0] + 1) % 256;
+    candEntries[0].count = 1;
+    const again = candidate.palette();
+    const secondErrors = [];
+    validatePalette(again, "palette candidate second pass", secondErrors, maxPixels);
+    for (const message of secondErrors) errors.push(message);
+    if (canonicalJSON(again) !== canonicalJSON(baseEntries)) errors.push("palette sampler returned mutated cached entries");
+  }
+  if (errors.length > 0) throw new DriverError("E_GUARD", `palette guard failed: ${errors.slice(0, 4).join("; ")}`, EXIT_GUARD);
+  return { baseline, candidate, digest: sha256Hex(canonicalJSON(baseEntries)), entries: baseEntries };
+}
+
+function runCoverRound(meta, guard, iterations, roundNo, { candidateName, makeSampler }) {
+  const coverIterations = Math.min(MAX_ITERATIONS, Math.max(iterations, 64));
+  const expectedFp = runCoverBlock(guard.baseline, coverIterations);
+  if (runCoverBlock(makeSampler(meta.fixture), coverIterations) !== expectedFp) {
+    throw new DriverError("E_TAMPER", `cover ${candidateName} warmup fingerprint mismatch`, EXIT_GUARD);
+  }
+  const baselineSamples = [];
+  const candidateSamples = [];
+  const sequences = [["baseline", "candidate"], ["candidate", "baseline"], ["baseline", "candidate"]];
+  for (const sequence of sequences) {
+    for (const side of sequence) {
+      const sampler = side === "baseline" ? guard.baseline : makeSampler(meta.fixture);
+      const t0 = hrtimeMs();
+      const fp = runCoverBlock(sampler, coverIterations);
+      const t1 = hrtimeMs();
+      const dt = validateDuration(t1 - t0, `${side} cover duration`);
+      if (fp !== expectedFp) throw new DriverError("E_TAMPER", `cover ${candidateName} timed output fingerprint mismatch`, EXIT_GUARD);
+      (side === "baseline" ? baselineSamples : candidateSamples).push(dt);
+    }
+  }
+  const baseline_ms = validateMetric("baseline_ms", median(baselineSamples));
+  const candidate_ms = validateMetric("candidate_ms", median(candidateSamples));
+  const kept = candidate_ms < baseline_ms * (1 - NOISE_MARGIN);
+  const reason = kept ? "kept" : "no_improvement";
+  const entry = {
+    round: roundNo,
+    target: "cover",
+    candidate: candidateName,
+    baseline_ms,
+    best_ms: kept ? candidate_ms : baseline_ms,
+    candidate_ms,
+    guard_pass: true,
+    guard_errors: [],
+    kept,
+    reason,
+    timestamp: Date.now(),
+  };
+  return { entry, baseline_ms, candidate_ms, kept, guard_pass: true };
+}
+
+function runPaletteRound(meta, guard, iterations, roundNo, { candidateName, makeSampler }) {
+  const paletteIterations = Math.min(MAX_ITERATIONS, Math.max(iterations, 64));
+  const expectedFp = runPaletteBlock(guard.baseline, paletteIterations);
+  if (runPaletteBlock(makeSampler(meta.fixture), paletteIterations) !== expectedFp) {
+    throw new DriverError("E_TAMPER", `palette ${candidateName} warmup fingerprint mismatch`, EXIT_GUARD);
+  }
+  const baselineSamples = [];
+  const candidateSamples = [];
+  const sequences = [["baseline", "candidate"], ["candidate", "baseline"], ["baseline", "candidate"]];
+  for (const sequence of sequences) {
+    for (const side of sequence) {
+      const sampler = side === "baseline" ? guard.baseline : makeSampler(meta.fixture);
+      const t0 = hrtimeMs();
+      const fp = runPaletteBlock(sampler, paletteIterations);
+      const t1 = hrtimeMs();
+      const dt = validateDuration(t1 - t0, `${side} palette duration`);
+      if (fp !== expectedFp) throw new DriverError("E_TAMPER", `palette ${candidateName} timed output fingerprint mismatch`, EXIT_GUARD);
+      (side === "baseline" ? baselineSamples : candidateSamples).push(dt);
+    }
+  }
+  const baseline_ms = validateMetric("baseline_ms", median(baselineSamples));
+  const candidate_ms = validateMetric("candidate_ms", median(candidateSamples));
+  const kept = candidate_ms < baseline_ms * (1 - NOISE_MARGIN);
+  const reason = kept ? "kept" : "no_improvement";
+  const entry = {
+    round: roundNo,
+    target: "palette",
+    candidate: candidateName,
+    baseline_ms,
+    best_ms: kept ? candidate_ms : baseline_ms,
+    candidate_ms,
+    guard_pass: true,
+    guard_errors: [],
+    kept,
+    reason,
+    timestamp: Date.now(),
+  };
+  return { entry, baseline_ms, candidate_ms, kept, guard_pass: true };
+}
+
 async function runColorStrategy(client, baseColor, golden, corpus, iterations, roundNo) {
   let guardErrors = [];
   const baselineGuard = await client.guard("baseline", corpus);
@@ -940,7 +1109,9 @@ export function validateHistoryEntries(entries) {
     const entry = entries[index];
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new DriverError("E_HISTORY", `history[${index}] must be an object`, EXIT_GUARD);
     if (!Number.isInteger(entry.round) || entry.round < 1) throw new DriverError("E_HISTORY", `history[${index}].round invalid`, EXIT_GUARD);
-    if (entry.target !== "color" && entry.target !== "pixel") throw new DriverError("E_HISTORY", `history[${index}].target invalid`, EXIT_GUARD);
+    if (entry.target !== "color" && entry.target !== "pixel" && entry.target !== "cover" && entry.target !== "palette") {
+      throw new DriverError("E_HISTORY", `history[${index}].target invalid`, EXIT_GUARD);
+    }
     if (typeof entry.candidate !== "string" || entry.candidate.length === 0) throw new DriverError("E_HISTORY", `history[${index}].candidate invalid`, EXIT_GUARD);
     try {
       validateMetric(`history[${index}].baseline_ms`, entry.baseline_ms);
@@ -1003,6 +1174,7 @@ function normalizeRunOptions(options) {
     requireIsolation: Boolean(options.requireIsolation),
     noBwrap: Boolean(options.noBwrap),
     noPixel: Boolean(options.noPixel),
+    extended: Boolean(options.extended),
   };
 }
 
@@ -1017,8 +1189,9 @@ export async function executeRun(rawOptions = {}) {
     if (!Number.isInteger(options.iterations) || options.iterations < 1 || options.iterations > MAX_ITERATIONS) {
       throw new DriverError("E_ARGUMENT", `iterations must be 1..${MAX_ITERATIONS}`, EXIT_USAGE);
     }
-    if (options.rounds !== null && (!Number.isInteger(options.rounds) || options.rounds < 1 || options.rounds > 4)) {
-      throw new DriverError("E_ARGUMENT", "rounds must be 1..4", EXIT_USAGE);
+    const maxRounds = options.extended ? 6 : 4;
+    if (options.rounds !== null && (!Number.isInteger(options.rounds) || options.rounds < 1 || options.rounds > maxRounds)) {
+      throw new DriverError("E_ARGUMENT", `rounds must be 1..${maxRounds}`, EXIT_USAGE);
     }
     if (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 50) {
       throw new DriverError("E_ARGUMENT", "timeout must be an integer >= 50", EXIT_USAGE);
@@ -1035,6 +1208,22 @@ export async function executeRun(rawOptions = {}) {
     const parentGolden = computeParentGolden(color, fixtures.corpus, fixtures.colorGolden);
     const pixelMeta = options.noPixel ? null : buildPixelFixture(options.pngPath, fixtures.sampleGolden);
     const pixelGuard = pixelMeta ? guardPixelFixture(pixelMeta) : null;
+    let extendedMeta = null;
+    if (options.extended) {
+      const pngFixture = pixelMeta ?? buildPixelFixture(options.pngPath, fixtures.sampleGolden);
+      const fixture = {
+        width: pngFixture.fixture.width,
+        height: pngFixture.fixture.height,
+        encodedRgba: pngFixture.fixture.encodedRgba,
+      };
+      extendedMeta = {
+        fixture,
+        sha256: pngFixture.sha256,
+        bytes: pngFixture.bytes,
+        coverGuard: guardCoverFixture({ fixture }),
+        paletteGuard: guardPaletteFixture({ fixture }),
+      };
+    }
     const isolation = resolveIsolation(options);
     try {
       sandboxDir = fs.mkdtempSync(path.join(outDir, ".work-"));
@@ -1051,7 +1240,7 @@ export async function executeRun(rawOptions = {}) {
       client, color, parentGolden, fixtures.corpus, options.iterations, 1
     );
     rounds.push(colorResult.entry);
-    const roundLimit = options.rounds === null ? 4 : options.rounds;
+    const roundLimit = options.rounds === null ? (options.extended ? 6 : 4) : options.rounds;
     let pixelEntry = null;
     let pixelSliceEntry = null;
     let pixelSextetEntry = null;
@@ -1078,6 +1267,27 @@ export async function executeRun(rawOptions = {}) {
       });
       pixelSextetEntry = sextetResult.entry;
       rounds.push(pixelSextetEntry);
+    }
+    let coverEntry = null;
+    let paletteEntry = null;
+    if (extendedMeta) {
+      const baseCount = 1 + (pixelGuard ? 3 : 0);
+      if (roundLimit >= baseCount + 1) {
+        const coverResult = runCoverRound(extendedMeta, extendedMeta.coverGuard, options.iterations, rounds.length + 1, {
+          candidateName: "cover-grid-v1",
+          makeSampler: createCoverGridSampler,
+        });
+        coverEntry = coverResult.entry;
+        rounds.push(coverEntry);
+      }
+      if (roundLimit >= baseCount + 2) {
+        const paletteResult = runPaletteRound(extendedMeta, extendedMeta.paletteGuard, options.iterations, rounds.length + 1, {
+          candidateName: "palette-extract-v1",
+          makeSampler: createPaletteSampler,
+        });
+        paletteEntry = paletteResult.entry;
+        rounds.push(paletteEntry);
+      }
     }
     await client.close();
     client = null;
@@ -1141,12 +1351,33 @@ export async function executeRun(rawOptions = {}) {
           reason: pixelSextetEntry.reason,
         }
         : null,
+      cover: coverEntry
+        ? {
+          baseline_ms: coverEntry.baseline_ms,
+          best_ms: coverEntry.best_ms,
+          candidate_ms: coverEntry.candidate_ms,
+          kept: coverEntry.kept,
+          reason: coverEntry.reason,
+        }
+        : null,
+      palette: paletteEntry
+        ? {
+          baseline_ms: paletteEntry.baseline_ms,
+          best_ms: paletteEntry.best_ms,
+          candidate_ms: paletteEntry.candidate_ms,
+          kept: paletteEntry.kept,
+          reason: paletteEntry.reason,
+        }
+        : null,
+      extended: Boolean(options.extended),
       fixtures: {
         colorGoldenDigest: parentGolden.digest,
         corpusSha256: fixtures.colorGolden.corpusSha256,
-        samplePngSha256: pixelMeta ? pixelMeta.sha256 : null,
-        samplePngBytes: pixelMeta ? pixelMeta.bytes : null,
+        samplePngSha256: pixelMeta ? pixelMeta.sha256 : (extendedMeta ? extendedMeta.sha256 : null),
+        samplePngBytes: pixelMeta ? pixelMeta.bytes : (extendedMeta ? extendedMeta.bytes : null),
         pixelGoldenDigest: pixelGuard ? pixelGuard.digest : null,
+        coverGoldenDigest: extendedMeta ? extendedMeta.coverGuard.digest : null,
+        paletteGoldenDigest: extendedMeta ? extendedMeta.paletteGuard.digest : null,
       },
       candidate: {
         id: options.candidate ? path.basename(options.candidate) : "good-memo.mjs",
@@ -1160,7 +1391,7 @@ export async function executeRun(rawOptions = {}) {
         node_version: process.version,
         bwrap_version: isolation.mode === "bwrap" ? bwrapVersion(isolation.bwrapPath) : null,
       },
-      strategies: listStrategies(),
+      strategies: listStrategies(options.extended ? { extended: true } : undefined),
     };
     if (!ok) {
       summaryObj.error = {
@@ -1239,6 +1470,11 @@ export async function executeSelftest(options = {}) {
     const fixtures = loadCommittedFixtures();
     const color = await loadColorCore(colorPath);
     const pixelMeta = buildPixelFixture(pngPath, fixtures.sampleGolden);
+    const coverFixture = {
+      width: pixelMeta.fixture.width,
+      height: pixelMeta.fixture.height,
+      encodedRgba: pixelMeta.fixture.encodedRgba,
+    };
     const baseOpts = { colorPath, pngPath, outDir: path.join(workRoot, "case"), timeoutMs: baseTimeout, iterations: 12 };
 
     await check("engine_adversarial_selftest", async () => {
@@ -1253,6 +1489,8 @@ export async function executeSelftest(options = {}) {
             points: pixelMeta.fixture.points,
             invalid: pixelMeta.fixture.invalid,
           },
+          cover: coverFixture,
+          palette: coverFixture,
         },
       });
       const failed = st.checks.filter((c) => !c.ok).map((c) => c.id);
@@ -1311,6 +1549,82 @@ export async function executeSelftest(options = {}) {
         detail: ok
           ? `color ${colorRound.baseline_ms.toFixed(3)}->${colorRound.candidate_ms.toFixed(3)} ms (${s.summary.speedup.toFixed(2)}x), pixel ${pixelRound.baseline_ms.toFixed(3)}->${pixelRound.candidate_ms.toFixed(3)} ms, slice ${sliceRound.baseline_ms.toFixed(3)}->${sliceRound.candidate_ms.toFixed(3)} ms, sextet ${sextetRound.candidate_ms.toFixed(3)} ms`
           : `exit=${res.exitCode}; ${bound(JSON.stringify(s).slice(0, 180))}`,
+      };
+    });
+
+    await check("clean_extended_candidate_keeps", async () => {
+      const res = await executeRun({
+        ...baseOpts,
+        extended: true,
+        outDir: path.join(workRoot, "clean-extended"),
+        iterations: 32,
+      });
+      const s = res.summary;
+      const coverRound = s.rounds.find((r) => r.target === "cover");
+      const paletteRound = s.rounds.find((r) => r.target === "palette");
+      const ok = res.exitCode === EXIT_OK && s.ok === true &&
+        s.rounds.length === 6 && s.summary.kept === 6 &&
+        s.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,pixel-cache-v1,pixel-slice-v1,pixel-sextet-v1,cover-grid-v1,palette-extract-v1" &&
+        coverRound && coverRound.guard_pass && coverRound.kept && coverRound.candidate_ms < coverRound.baseline_ms &&
+        paletteRound && paletteRound.guard_pass && paletteRound.kept && paletteRound.candidate_ms < paletteRound.baseline_ms &&
+        s.cover && s.cover.kept && s.palette && s.palette.kept &&
+        s.extended === true && s.strategies.length === 6 &&
+        /^[0-9a-f]{64}$/.test(s.fixtures.coverGoldenDigest || "") &&
+        /^[0-9a-f]{64}$/.test(s.fixtures.paletteGoldenDigest || "") &&
+        s.history.length === 6 && s.history[4].target === "cover" && s.history[5].target === "palette";
+      return {
+        ok,
+        detail: ok
+          ? `extended run kept 6/6: cover ${coverRound.baseline_ms.toFixed(3)}->${coverRound.candidate_ms.toFixed(3)} ms, palette ${paletteRound.baseline_ms.toFixed(3)}->${paletteRound.candidate_ms.toFixed(3)} ms`
+          : `exit=${res.exitCode}; ${bound(JSON.stringify(s).slice(0, 180))}`,
+      };
+    });
+
+    await check("extended_golden_parity_and_tamper", async () => {
+      const decoded = decodePngBytes(new Uint8Array(fs.readFileSync(pngPath)));
+      const bytes = decoded.rgba;
+      const coverDigest = sha256Hex(canonicalJSON(computeCoverGridBytes(bytes, decoded.width, decoded.height)));
+      const paletteDigest = sha256Hex(canonicalJSON(computePaletteBytes(bytes, decoded.width, decoded.height)));
+      const tinyColor = { colors: ["#ff0000", "rgb(0 128 255)", "notacolor"], rgba8: [[255, 0, 0, 255]] };
+      const good = await runSelfImprove({
+        color,
+        fixtures: {
+          color: tinyColor,
+          cover: { ...coverFixture, goldenSha256: coverDigest },
+          palette: { ...coverFixture, goldenSha256: paletteDigest },
+        },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const wrongCover = await runSelfImprove({
+        color,
+        fixtures: { color: tinyColor, cover: { ...coverFixture, goldenSha256: "0".repeat(64) } },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const wrongPalette = await runSelfImprove({
+        color,
+        fixtures: { color: tinyColor, palette: { ...coverFixture, goldenSha256: "0".repeat(64) } },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const malformed = await runSelfImprove({
+        color,
+        fixtures: { color: tinyColor, cover: { ...coverFixture, encodedRgba: "AAAA" } },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const ok = good.ok === true && good.rounds.length === 3 &&
+        good.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,cover-grid-v1,palette-extract-v1" &&
+        good.rounds.every((r) => r.guard_pass === true) &&
+        wrongCover.ok === false && wrongCover.error.code === "E_BASELINE_GUARD" &&
+        wrongPalette.ok === false && wrongPalette.error.code === "E_BASELINE_GUARD" &&
+        malformed.ok === false && (malformed.error.code === "E_FIXTURE" || malformed.error.code === "E_BASELINE_GUARD");
+      return {
+        ok,
+        detail: ok
+          ? "engine accepts protocol cover/palette golden digests; wrong pins and malformed fixtures fail closed"
+          : `good=${good.ok}:${good.error?.code} wrongCover=${wrongCover.error?.code} wrongPalette=${wrongPalette.error?.code} malformed=${malformed.error?.code}`,
       };
     });
 
@@ -1603,9 +1917,10 @@ Options:
   --out <dir>             Output directory (default: repo/selfimprove-out)
   --candidate <file>      Optional candidate module exporting wrap(base) or color functions
   --iterations <n>        Timed operations per block, 1..256 (default: 24)
-  --rounds <n>            Target rounds, 1..4 (default: 4 when pixel fixture runs: color, pixel-cache, pixel-slice, pixel-sextet)
+  --rounds <n>            Target rounds, 1..4 by default (1..6 with --extended). Default runs color + pixel-cache/slice/sextet (4 rounds); --extended adds cover-grid-v1 and palette-extract-v1
   --timeout <ms>          Per-worker-message timeout (default: 5000)
   --no-pixel              Skip the sample.png pixel strategy
+  --extended              Add the frozen cover-grid-v1 and palette-extract-v1 strategies (6 rounds total with pixel)
   --require-isolation     Fail with exit 3 unless bwrap isolation works
   --no-bwrap              Use a separate child process instead of bwrap (testing/fallback)
   --selftest              Run host + engine adversarial checks, write selftest.json

@@ -9,6 +9,10 @@
 export const ENGINE_VERSION = "rosebutton.selfimprove.v1";
 const SCHEMA = ENGINE_VERSION;
 const MAX_ROUNDS = 4;
+const MAX_EXTENDED_ROUNDS = 6;
+const BASE_STRATEGY_COUNT = 4;
+const COVER_GRID = 8;
+const PALETTE_K = 8;
 const MAX_HISTORY = 64;
 const MAX_ITERATIONS = 256;
 const DEFAULT_ITERATIONS = 16;
@@ -46,6 +50,20 @@ const STRATEGIES = Object.freeze([
     label: "Direct-sextet pixel cache",
     description:
       "Validates the buffer length once, decodes only the two base64 quanta covering each requested pixel through a 128-entry sextet table, and caches packed RGBA words in a fixed 1024-slot direct-mapped table without a Map, per-entry array allocations or a full-buffer decode.",
+  }),
+  Object.freeze({
+    id: "cover-grid-v1",
+    target: "cover",
+    label: "Memoized 8×8 cover grid",
+    description:
+      "Decodes the RGBA cover fixture once, computes the deterministic 8×8 integer cell-mean grid, caches its canonical JSON digest and returns fresh cell rows so caller mutation cannot poison the cache.",
+  }),
+  Object.freeze({
+    id: "palette-extract-v1",
+    target: "palette",
+    label: "Memoized exact-byte top-8 palette",
+    description:
+      "Decodes the RGBA cover fixture once and extracts the deterministic exact-byte top-8 palette (count descending, packed RGBA ascending tie-break), returning fresh entries so caller mutation cannot poison the cache.",
   }),
 ]);
 
@@ -1397,6 +1415,448 @@ function runPixelBlock(sampler, points, operations) {
   return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
 }
 
+// ---------------------------------------------------------------- cover + palette fixtures
+
+function normalizeCoverFixture(fixtures, key, minSize) {
+  if (!fixtures || fixtures[key] === undefined) return null;
+  const source = fixtures[key];
+  if (!isPlainObject(source)) throw new EngineFailure("E_FIXTURE", `fixtures.${key} must be an object`);
+  const width = source.width, height = source.height;
+  if (!Number.isInteger(width) || width <= 0 || width > 8192) throw new EngineFailure("E_FIXTURE", `fixtures.${key}.width must be a positive integer`);
+  if (!Number.isInteger(height) || height <= 0 || height > 8192) throw new EngineFailure("E_FIXTURE", `fixtures.${key}.height must be a positive integer`);
+  if (width * height > PIXEL_MAX_PIXELS) throw new EngineFailure("E_FIXTURE", `fixtures.${key} exceeds pixel cap`);
+  if (minSize && (width < minSize || height < minSize)) {
+    throw new EngineFailure("E_FIXTURE", `fixtures.${key} must be at least ${minSize}×${minSize} pixels`);
+  }
+  const hasEncoded = typeof source.encodedRgba === "string";
+  const hasRaw = source.rgba !== undefined && source.rgba !== null;
+  if (!hasEncoded && !hasRaw) throw new EngineFailure("E_FIXTURE", `fixtures.${key} needs encodedRgba (base64 RGBA) or rgba`);
+  if (hasRaw) {
+    const raw = source.rgba;
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length !== width * height * 4) throw new EngineFailure("E_FIXTURE", `fixtures.${key}.rgba has the wrong length`);
+    for (let i = 0; i < length; i += 1) {
+      if (!Number.isInteger(raw[i]) || raw[i] < 0 || raw[i] > 255) throw new EngineFailure("E_FIXTURE", `fixtures.${key}.rgba must contain bytes`);
+    }
+  }
+  return {
+    width, height,
+    encodedRgba: hasEncoded ? source.encodedRgba : null,
+    rgba: hasRaw ? source.rgba : null,
+  };
+}
+
+function decodeRgbaSource(fixture) {
+  let bytes;
+  if (fixture.encodedRgba !== null) {
+    bytes = decodeBase64Strict(fixture.encodedRgba);
+  } else {
+    bytes = new Uint8Array(fixture.rgba.length);
+    for (let i = 0; i < fixture.rgba.length; i += 1) bytes[i] = fixture.rgba[i];
+  }
+  if (bytes.length !== fixture.width * fixture.height * 4) {
+    throw new GuardFailure("cover buffer length does not match width × height × 4");
+  }
+  return bytes;
+}
+
+function computeCoverGridBytes(bytes, width, height) {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < COVER_GRID || height < COVER_GRID) {
+    throw new GuardFailure(`cover dimensions must be at least ${COVER_GRID}×${COVER_GRID}`);
+  }
+  const cells = [];
+  for (let row = 0; row < COVER_GRID; row += 1) {
+    const y0 = Math.floor((row * height) / COVER_GRID);
+    const y1 = Math.floor(((row + 1) * height) / COVER_GRID);
+    for (let col = 0; col < COVER_GRID; col += 1) {
+      const x0 = Math.floor((col * width) / COVER_GRID);
+      const x1 = Math.floor(((col + 1) * width) / COVER_GRID);
+      let sr = 0, sg = 0, sb = 0, sa = 0, count = 0;
+      for (let y = y0; y < y1; y += 1) {
+        let offset = (y * width + x0) * 4;
+        for (let x = x0; x < x1; x += 1) {
+          sr += bytes[offset]; sg += bytes[offset + 1]; sb += bytes[offset + 2]; sa += bytes[offset + 3];
+          offset += 4; count += 1;
+        }
+      }
+      if (count === 0) throw new GuardFailure("cover grid cell has no pixels");
+      cells.push({
+        row, col,
+        rgba: [Math.floor(sr / count), Math.floor(sg / count), Math.floor(sb / count), Math.floor(sa / count)],
+      });
+    }
+  }
+  return cells;
+}
+
+function cloneCoverGrid(grid) {
+  const out = new Array(grid.length);
+  for (let i = 0; i < grid.length; i += 1) {
+    const cell = grid[i];
+    out[i] = { row: cell.row, col: cell.col, rgba: cell.rgba.slice() };
+  }
+  return out;
+}
+
+function validateCoverGrid(grid, where, errors) {
+  if (!Array.isArray(grid)) { errors.push(`${where}: cover grid must be an array`); return false; }
+  if (grid.length !== COVER_GRID * COVER_GRID) {
+    errors.push(`${where}: cover grid must have ${COVER_GRID * COVER_GRID} cells`);
+    return false;
+  }
+  let ok = true;
+  for (let i = 0; i < grid.length; i += 1) {
+    const cell = grid[i];
+    const row = Math.floor(i / COVER_GRID), col = i % COVER_GRID;
+    if (!isPlainObject(cell)) { errors.push(`${where}: cell ${i} must be a plain object`); ok = false; continue; }
+    const keys = Object.keys(cell).sort().join(",");
+    if (keys !== "col,rgba,row") { errors.push(`${where}: cell ${i} keys must be row,col,rgba`); ok = false; continue; }
+    if (cell.row !== row || cell.col !== col) { errors.push(`${where}: cell ${i} has wrong row/col`); ok = false; }
+    const rgba = cell.rgba;
+    if (!Array.isArray(rgba) || rgba.length !== 4 || rgba.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) {
+      errors.push(`${where}: cell ${i} rgba must be 4 bytes`); ok = false;
+    }
+  }
+  return ok;
+}
+
+function createBaselineCoverGrid(fixture) {
+  return {
+    grid() {
+      const bytes = decodeRgbaSource(fixture);
+      return computeCoverGridBytes(bytes, fixture.width, fixture.height);
+    },
+  };
+}
+
+function createCoverGridSampler(fixture) {
+  const width = fixture.width, height = fixture.height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < COVER_GRID || height < COVER_GRID) {
+    throw new GuardFailure(`cover dimensions must be at least ${COVER_GRID}×${COVER_GRID}`);
+  }
+  if (width * height > PIXEL_MAX_PIXELS) throw new GuardFailure("cover buffer exceeds the size cap");
+  const byteLength = width * height * 4;
+  const hasEncoded = fixture.encodedRgba !== null && fixture.encodedRgba !== undefined;
+  let text = null;
+  let raw = null;
+  if (hasEncoded) {
+    if (typeof fixture.encodedRgba !== "string") throw new GuardFailure("encoded cover buffer must be a base64 string");
+    text = fixture.encodedRgba;
+    if (text.length !== Math.ceil(byteLength / 3) * 4) throw new GuardFailure("cover buffer length does not match dimensions");
+  } else {
+    raw = fixture.rgba;
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length !== byteLength) throw new GuardFailure("cover buffer length does not match dimensions");
+  }
+  let cached = null;
+  return {
+    grid() {
+      if (cached === null) {
+        let bytes;
+        if (hasEncoded) {
+          bytes = decodeBase64Strict(text);
+        } else {
+          bytes = new Uint8Array(byteLength);
+          for (let i = 0; i < byteLength; i += 1) bytes[i] = raw[i];
+        }
+        if (bytes.length !== byteLength) throw new GuardFailure("cover buffer length does not match dimensions");
+        cached = computeCoverGridBytes(bytes, width, height);
+      }
+      return cloneCoverGrid(cached);
+    },
+  };
+}
+
+function computeCoverGolden(fixture) {
+  const errors = [];
+  const baseline = createBaselineCoverGrid(fixture);
+  let grid;
+  try { grid = baseline.grid(); } catch (error) {
+    throw new EngineFailure("E_FIXTURE", `cover fixture decode failed: ${error?.message ?? error}`);
+  }
+  validateCoverGrid(grid, "cover golden", errors);
+  let canonical = null, digest = null;
+  try {
+    canonical = canonicalJSON(grid);
+    digest = sha256Hex(canonical);
+  } catch (error) {
+    errors.push(`cover golden canonicalization failed: ${error?.message ?? error}`);
+  }
+  return { fixture, baseline, grid, canonical, digest, errors };
+}
+
+function guardedCoverCheck(candidate, golden) {
+  const errors = [];
+  if (!candidate || typeof candidate.grid !== "function") {
+    return { pass: false, errors: ["cover candidate must expose grid()"] };
+  }
+  let grid;
+  try { grid = candidate.grid(); } catch (error) {
+    errors.push(`cover candidate grid threw: ${error?.message ?? error}`);
+    return { pass: false, errors };
+  }
+  validateCoverGrid(grid, "cover candidate", errors);
+  try {
+    const canonical = canonicalJSON(grid);
+    if (canonical !== golden.canonical) errors.push("cover candidate output does not match baseline golden");
+    if (sha256Hex(canonical) !== golden.digest) errors.push("cover candidate digest does not match baseline golden");
+  } catch (error) {
+    errors.push(`cover candidate output canonicalization failed: ${error?.message ?? error}`);
+  }
+  try {
+    if (Array.isArray(grid) && grid[0] && Array.isArray(grid[0].rgba)) {
+      grid[0].rgba[0] = (grid[0].rgba[0] + 1) % 256;
+      grid[0].row = 99;
+    }
+    try { grid.push({ row: 0, col: 0, rgba: [0, 0, 0, 0] }); } catch {}
+    const again = candidate.grid();
+    const secondErrors = [];
+    validateCoverGrid(again, "cover candidate second pass", secondErrors);
+    for (const message of secondErrors) errors.push(message);
+    if (canonicalJSON(again) !== golden.canonical) errors.push("cover grid cache is corrupted by caller mutation");
+  } catch (error) {
+    errors.push(`cover mutation guard failed: ${error?.message ?? error}`);
+  }
+  return { pass: errors.length === 0, errors };
+}
+
+function foldCoverGrid(state, grid) {
+  if (!Array.isArray(grid)) { fpMix(state, 0x4552); return; }
+  fpMix(state, 0x4347);
+  fpFoldField(state, grid.length);
+  for (let i = 0; i < grid.length; i += 1) {
+    const cell = grid[i];
+    if (!cell || typeof cell !== "object") { fpMix(state, 0x4e55); continue; }
+    fpFoldField(state, cell.row);
+    fpFoldField(state, cell.col);
+    const rgba = cell.rgba;
+    if (Array.isArray(rgba)) {
+      fpMix(state, 0x5241);
+      fpFoldField(state, rgba[0]);
+      fpFoldField(state, rgba[1]);
+      fpFoldField(state, rgba[2]);
+      fpFoldField(state, rgba[3]);
+    } else {
+      fpMix(state, 0x524f);
+    }
+  }
+}
+
+function runCoverBlock(sampler, operations) {
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  for (let i = 0; i < operations; i += 1) {
+    const grid = sampler.grid();
+    foldCoverGrid(state, grid);
+  }
+  return fingerprintHex(state);
+}
+
+// ---------------------------------------------------------------- palette extraction
+
+function computePaletteBytes(bytes, width, height) {
+  const total = width * height;
+  const counts = new Map();
+  for (let i = 0; i < total; i += 1) {
+    const offset = i * 4;
+    const key = ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+    const current = counts.get(key);
+    counts.set(key, current === undefined ? 1 : current + 1);
+  }
+  const entries = [];
+  for (const [key, count] of counts) entries.push({ key, count });
+  entries.sort((left, right) => right.count - left.count || left.key - right.key);
+  const top = entries.slice(0, PALETTE_K);
+  return top.map(({ key, count }) => ({
+    rgba: [(key >>> 24) & 255, (key >>> 16) & 255, (key >>> 8) & 255, key & 255],
+    count,
+  }));
+}
+
+function paletteKey(entry) {
+  const rgba = entry.rgba;
+  return ((rgba[0] << 24) | (rgba[1] << 16) | (rgba[2] << 8) | rgba[3]) >>> 0;
+}
+
+function clonePalette(entries) {
+  const out = new Array(entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    out[i] = { rgba: entry.rgba.slice(), count: entry.count };
+  }
+  return out;
+}
+
+function validatePalette(entries, where, errors, maxPixels) {
+  if (!Array.isArray(entries)) { errors.push(`${where}: palette must be an array`); return false; }
+  if (entries.length < 1 || entries.length > PALETTE_K) {
+    errors.push(`${where}: palette must have 1..${PALETTE_K} entries`);
+    return false;
+  }
+  let ok = true;
+  let previousCount = null, previousKey = null;
+  let total = 0;
+  const seen = new Set();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!isPlainObject(entry)) { errors.push(`${where}: palette[${i}] must be a plain object`); ok = false; continue; }
+    const keys = Object.keys(entry).sort().join(",");
+    if (keys !== "count,rgba") { errors.push(`${where}: palette[${i}] keys must be count,rgba`); ok = false; continue; }
+    const rgba = entry.rgba;
+    if (!Array.isArray(rgba) || rgba.length !== 4 || rgba.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) {
+      errors.push(`${where}: palette[${i}].rgba must be 4 bytes`); ok = false; continue;
+    }
+    if (!Number.isInteger(entry.count) || entry.count <= 0) {
+      errors.push(`${where}: palette[${i}].count must be a positive integer`); ok = false; continue;
+    }
+    const key = paletteKey(entry);
+    if (seen.has(key)) { errors.push(`${where}: palette[${i}] duplicates rgba bytes`); ok = false; }
+    seen.add(key);
+    if (previousCount !== null) {
+      if (entry.count > previousCount || (entry.count === previousCount && key <= previousKey)) {
+        errors.push(`${where}: palette[${i}] is not ordered by count descending then rgba ascending`);
+        ok = false;
+      }
+    }
+    previousCount = entry.count;
+    previousKey = key;
+    total += entry.count;
+  }
+  if (maxPixels !== undefined && total > maxPixels) {
+    errors.push(`${where}: palette counts exceed total pixels`); ok = false;
+  }
+  return ok;
+}
+
+function createBaselinePalette(fixture) {
+  return {
+    palette() {
+      const bytes = decodeRgbaSource(fixture);
+      return computePaletteBytes(bytes, fixture.width, fixture.height);
+    },
+  };
+}
+
+function createPaletteSampler(fixture) {
+  const width = fixture.width, height = fixture.height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new GuardFailure("cover dimensions must be positive integers");
+  }
+  if (width * height > PIXEL_MAX_PIXELS) throw new GuardFailure("cover buffer exceeds the size cap");
+  const byteLength = width * height * 4;
+  const hasEncoded = fixture.encodedRgba !== null && fixture.encodedRgba !== undefined;
+  let text = null;
+  let raw = null;
+  if (hasEncoded) {
+    if (typeof fixture.encodedRgba !== "string") throw new GuardFailure("encoded cover buffer must be a base64 string");
+    text = fixture.encodedRgba;
+    if (text.length !== Math.ceil(byteLength / 3) * 4) throw new GuardFailure("cover buffer length does not match dimensions");
+  } else {
+    raw = fixture.rgba;
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length !== byteLength) throw new GuardFailure("cover buffer length does not match dimensions");
+  }
+  let cached = null;
+  return {
+    palette() {
+      if (cached === null) {
+        let bytes;
+        if (hasEncoded) {
+          bytes = decodeBase64Strict(text);
+        } else {
+          bytes = new Uint8Array(byteLength);
+          for (let i = 0; i < byteLength; i += 1) bytes[i] = raw[i];
+        }
+        if (bytes.length !== byteLength) throw new GuardFailure("cover buffer length does not match dimensions");
+        cached = computePaletteBytes(bytes, width, height);
+      }
+      return clonePalette(cached);
+    },
+  };
+}
+
+function computePaletteGolden(fixture) {
+  const errors = [];
+  const baseline = createBaselinePalette(fixture);
+  let entries;
+  try { entries = baseline.palette(); } catch (error) {
+    throw new EngineFailure("E_FIXTURE", `palette fixture decode failed: ${error?.message ?? error}`);
+  }
+  validatePalette(entries, "palette golden", errors, fixture.width * fixture.height);
+  let canonical = null, digest = null;
+  try {
+    canonical = canonicalJSON(entries);
+    digest = sha256Hex(canonical);
+  } catch (error) {
+    errors.push(`palette golden canonicalization failed: ${error?.message ?? error}`);
+  }
+  return { fixture, baseline, entries, canonical, digest, errors };
+}
+
+function guardedPaletteCheck(candidate, golden) {
+  const errors = [];
+  if (!candidate || typeof candidate.palette !== "function") {
+    return { pass: false, errors: ["palette candidate must expose palette()"] };
+  }
+  let entries;
+  try { entries = candidate.palette(); } catch (error) {
+    errors.push(`palette candidate palette threw: ${error?.message ?? error}`);
+    return { pass: false, errors };
+  }
+  validatePalette(entries, "palette candidate", errors, golden.fixture.width * golden.fixture.height);
+  try {
+    const canonical = canonicalJSON(entries);
+    if (canonical !== golden.canonical) errors.push("palette candidate output does not match baseline golden");
+    if (sha256Hex(canonical) !== golden.digest) errors.push("palette candidate digest does not match baseline golden");
+  } catch (error) {
+    errors.push(`palette candidate output canonicalization failed: ${error?.message ?? error}`);
+  }
+  try {
+    if (Array.isArray(entries) && entries[0]) {
+      if (Array.isArray(entries[0].rgba)) entries[0].rgba[0] = (entries[0].rgba[0] + 1) % 256;
+      entries[0].count = 1;
+    }
+    try { entries.push({ rgba: [0, 0, 0, 0], count: 1 }); } catch {}
+    const again = candidate.palette();
+    const secondErrors = [];
+    validatePalette(again, "palette candidate second pass", secondErrors, golden.fixture.width * golden.fixture.height);
+    for (const message of secondErrors) errors.push(message);
+    if (canonicalJSON(again) !== golden.canonical) errors.push("palette cache is corrupted by caller mutation");
+  } catch (error) {
+    errors.push(`palette mutation guard failed: ${error?.message ?? error}`);
+  }
+  return { pass: errors.length === 0, errors };
+}
+
+function foldPalette(state, entries) {
+  if (!Array.isArray(entries)) { fpMix(state, 0x4552); return; }
+  fpMix(state, 0x5041);
+  fpFoldField(state, entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry || typeof entry !== "object") { fpMix(state, 0x4e55); continue; }
+    fpFoldField(state, entry.count);
+    const rgba = entry.rgba;
+    if (Array.isArray(rgba)) {
+      fpMix(state, 0x5241);
+      fpFoldField(state, rgba[0]);
+      fpFoldField(state, rgba[1]);
+      fpFoldField(state, rgba[2]);
+      fpFoldField(state, rgba[3]);
+    } else {
+      fpMix(state, 0x524f);
+    }
+  }
+}
+
+function runPaletteBlock(sampler, operations) {
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  for (let i = 0; i < operations; i += 1) {
+    const entries = sampler.palette();
+    foldPalette(state, entries);
+  }
+  return fingerprintHex(state);
+}
+
 // ---------------------------------------------------------------- clock + metrics
 
 function defaultNow() {
@@ -1684,6 +2144,204 @@ function evaluatePixelRound({ golden, candidate, makeCandidate, iterations, cloc
   return { entry, baseline_ms, candidate_ms, best_ms, guard_pass: guardPass, guard_errors: guardErrors, kept, reason };
 }
 
+function evaluateCoverRound({ golden, candidate, makeCandidate, iterations, clock, roundNo, candidateName = "cover-grid-v1" }) {
+  const coverIterations = Math.min(MAX_ITERATIONS, Math.max(iterations, 64));
+  const freshCandidate = typeof makeCandidate === "function" ? makeCandidate : () => candidate;
+  const guard = guardedCoverCheck(candidate, golden);
+  const guardErrors = guard.errors.slice();
+  let baseline_ms = null;
+  let candidate_ms = null;
+  let kept = false;
+  let reason = "guard_failed";
+  let expectedFp = null;
+  try {
+    expectedFp = runCoverBlock(golden.baseline, coverIterations);
+  } catch (error) {
+    throw new EngineFailure("E_BASELINE", `baseline cover workload threw: ${error?.message ?? error}`);
+  }
+  if (guardErrors.length === 0) {
+    try { runCoverBlock(golden.baseline, coverIterations); } catch (error) {
+      throw new EngineFailure("E_BASELINE", `baseline cover warmup threw: ${error?.message ?? error}`);
+    }
+    try { runCoverBlock(freshCandidate(), coverIterations); } catch (error) {
+      guardErrors.push(`candidate cover warmup threw: ${error?.message ?? error}`);
+    }
+  }
+  if (guardErrors.length === 0) {
+    let rejected = false;
+    const baselineSamples = [];
+    const candidateSamples = [];
+    const sequences = [["baseline", "candidate"], ["candidate", "baseline"], ["baseline", "candidate"]];
+    for (const sequence of sequences) {
+      if (rejected) break;
+      for (const side of sequence) {
+        let sampler;
+        try {
+          sampler = side === "baseline" ? golden.baseline : freshCandidate();
+        } catch (error) {
+          if (side === "baseline") throw new EngineFailure("E_BASELINE", `baseline cover timed block threw: ${error?.message ?? error}`);
+          guardErrors.push(`candidate cover timed block threw: ${error?.message ?? error}`);
+          rejected = true;
+          break;
+        }
+        const t0 = clock.read();
+        let fp;
+        try {
+          fp = runCoverBlock(sampler, coverIterations);
+        } catch (error) {
+          if (side === "baseline") throw new EngineFailure("E_BASELINE", `baseline cover timed block threw: ${error?.message ?? error}`);
+          guardErrors.push(`candidate cover timed block threw: ${error?.message ?? error}`);
+          rejected = true;
+          break;
+        }
+        const t1 = clock.read();
+        const dt = validateDuration(t1 - t0, `${side} cover duration`);
+        if (fp !== expectedFp) {
+          if (side === "candidate") {
+            guardErrors.push("timed block output fingerprint mismatch");
+            rejected = true;
+            break;
+          }
+          throw new EngineFailure("E_TAMPER", "baseline cover timed output fingerprint mismatch");
+        }
+        (side === "baseline" ? baselineSamples : candidateSamples).push(dt);
+      }
+    }
+    if (!rejected && guardErrors.length === 0) {
+      baseline_ms = validateMetric("baseline_ms", median(baselineSamples));
+      candidate_ms = validateMetric("candidate_ms", median(candidateSamples));
+      if (candidate_ms < baseline_ms * (1 - NOISE_MARGIN)) {
+        kept = true;
+        reason = "kept";
+      } else {
+        kept = false;
+        reason = "no_improvement";
+      }
+    }
+  }
+  if (baseline_ms === null) {
+    baseline_ms = measureBlocksOnly(
+      () => runCoverBlock(golden.baseline, coverIterations), expectedFp, "baseline", clock
+    );
+    reason = guardErrors.length > 0 ? "guard_failed" : "no_improvement";
+  }
+  const guardPass = guardErrors.length === 0 && (reason === "kept" || reason === "no_improvement");
+  const best_ms = kept ? candidate_ms : baseline_ms;
+  const entry = {
+    round: roundNo,
+    target: "cover",
+    candidate: candidateName,
+    baseline_ms,
+    best_ms,
+    candidate_ms,
+    guard_pass: guardPass,
+    guard_errors: boundErrorList(guardErrors),
+    kept,
+    reason,
+    timestamp: timestampNow(),
+  };
+  return { entry, baseline_ms, candidate_ms, best_ms, guard_pass: guardPass, guard_errors: guardErrors, kept, reason };
+}
+
+function evaluatePaletteRound({ golden, candidate, makeCandidate, iterations, clock, roundNo, candidateName = "palette-extract-v1" }) {
+  const paletteIterations = Math.min(MAX_ITERATIONS, Math.max(iterations, 64));
+  const freshCandidate = typeof makeCandidate === "function" ? makeCandidate : () => candidate;
+  const guard = guardedPaletteCheck(candidate, golden);
+  const guardErrors = guard.errors.slice();
+  let baseline_ms = null;
+  let candidate_ms = null;
+  let kept = false;
+  let reason = "guard_failed";
+  let expectedFp = null;
+  try {
+    expectedFp = runPaletteBlock(golden.baseline, paletteIterations);
+  } catch (error) {
+    throw new EngineFailure("E_BASELINE", `baseline palette workload threw: ${error?.message ?? error}`);
+  }
+  if (guardErrors.length === 0) {
+    try { runPaletteBlock(golden.baseline, paletteIterations); } catch (error) {
+      throw new EngineFailure("E_BASELINE", `baseline palette warmup threw: ${error?.message ?? error}`);
+    }
+    try { runPaletteBlock(freshCandidate(), paletteIterations); } catch (error) {
+      guardErrors.push(`candidate palette warmup threw: ${error?.message ?? error}`);
+    }
+  }
+  if (guardErrors.length === 0) {
+    let rejected = false;
+    const baselineSamples = [];
+    const candidateSamples = [];
+    const sequences = [["baseline", "candidate"], ["candidate", "baseline"], ["baseline", "candidate"]];
+    for (const sequence of sequences) {
+      if (rejected) break;
+      for (const side of sequence) {
+        let sampler;
+        try {
+          sampler = side === "baseline" ? golden.baseline : freshCandidate();
+        } catch (error) {
+          if (side === "baseline") throw new EngineFailure("E_BASELINE", `baseline palette timed block threw: ${error?.message ?? error}`);
+          guardErrors.push(`candidate palette timed block threw: ${error?.message ?? error}`);
+          rejected = true;
+          break;
+        }
+        const t0 = clock.read();
+        let fp;
+        try {
+          fp = runPaletteBlock(sampler, paletteIterations);
+        } catch (error) {
+          if (side === "baseline") throw new EngineFailure("E_BASELINE", `baseline palette timed block threw: ${error?.message ?? error}`);
+          guardErrors.push(`candidate palette timed block threw: ${error?.message ?? error}`);
+          rejected = true;
+          break;
+        }
+        const t1 = clock.read();
+        const dt = validateDuration(t1 - t0, `${side} palette duration`);
+        if (fp !== expectedFp) {
+          if (side === "candidate") {
+            guardErrors.push("timed block output fingerprint mismatch");
+            rejected = true;
+            break;
+          }
+          throw new EngineFailure("E_TAMPER", "baseline palette timed output fingerprint mismatch");
+        }
+        (side === "baseline" ? baselineSamples : candidateSamples).push(dt);
+      }
+    }
+    if (!rejected && guardErrors.length === 0) {
+      baseline_ms = validateMetric("baseline_ms", median(baselineSamples));
+      candidate_ms = validateMetric("candidate_ms", median(candidateSamples));
+      if (candidate_ms < baseline_ms * (1 - NOISE_MARGIN)) {
+        kept = true;
+        reason = "kept";
+      } else {
+        kept = false;
+        reason = "no_improvement";
+      }
+    }
+  }
+  if (baseline_ms === null) {
+    baseline_ms = measureBlocksOnly(
+      () => runPaletteBlock(golden.baseline, paletteIterations), expectedFp, "baseline", clock
+    );
+    reason = guardErrors.length > 0 ? "guard_failed" : "no_improvement";
+  }
+  const guardPass = guardErrors.length === 0 && (reason === "kept" || reason === "no_improvement");
+  const best_ms = kept ? candidate_ms : baseline_ms;
+  const entry = {
+    round: roundNo,
+    target: "palette",
+    candidate: candidateName,
+    baseline_ms,
+    best_ms,
+    candidate_ms,
+    guard_pass: guardPass,
+    guard_errors: boundErrorList(guardErrors),
+    kept,
+    reason,
+    timestamp: timestampNow(),
+  };
+  return { entry, baseline_ms, candidate_ms, best_ms, guard_pass: guardPass, guard_errors: guardErrors, kept, reason };
+}
+
 // ---------------------------------------------------------------- history + public API
 
 function sanitizeHistory(history) {
@@ -1694,7 +2352,9 @@ function sanitizeHistory(history) {
     const entry = history[i];
     if (!isPlainObject(entry)) throw new EngineFailure("E_HISTORY", `history[${i}] must be an object`);
     if (!Number.isInteger(entry.round) || entry.round < 1) throw new EngineFailure("E_HISTORY", `history[${i}].round must be a positive integer`);
-    if (entry.target !== "color" && entry.target !== "pixel") throw new EngineFailure("E_HISTORY", `history[${i}].target must be color or pixel`);
+    if (entry.target !== "color" && entry.target !== "pixel" && entry.target !== "cover" && entry.target !== "palette") {
+      throw new EngineFailure("E_HISTORY", `history[${i}].target must be color, pixel, cover or palette`);
+    }
     if (typeof entry.candidate !== "string" || entry.candidate.length === 0) throw new EngineFailure("E_HISTORY", `history[${i}].candidate must be a string`);
     try {
       validateMetric(`history[${i}].baseline_ms`, entry.baseline_ms);
@@ -1744,8 +2404,10 @@ function failResult(code, message, history) {
   };
 }
 
-export function listStrategies() {
-  return STRATEGIES.map((strategy) => ({ ...strategy }));
+export function listStrategies(options) {
+  const extended = isPlainObject(options) && options.extended === true;
+  const source = extended ? STRATEGIES : STRATEGIES.slice(0, BASE_STRATEGY_COUNT);
+  return source.map((strategy) => ({ ...strategy }));
 }
 
 export async function runSelfImprove(options = {}) {
@@ -1760,8 +2422,10 @@ export async function runSelfImprove(options = {}) {
     if (iterations !== undefined && (!Number.isInteger(iterations) || iterations < 1 || iterations > MAX_ITERATIONS)) {
       return failResult("E_ARGUMENT", `iterations must be an integer 1..${MAX_ITERATIONS}`, []);
     }
-    if (rounds !== undefined && (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_ROUNDS)) {
-      return failResult("E_ARGUMENT", `rounds must be an integer 1..${MAX_ROUNDS}`, []);
+    const hasExtendedFixtures = Boolean(fixtures && (fixtures.cover !== undefined || fixtures.palette !== undefined));
+    const maxRounds = hasExtendedFixtures ? MAX_EXTENDED_ROUNDS : MAX_ROUNDS;
+    if (rounds !== undefined && (!Number.isInteger(rounds) || rounds < 1 || rounds > maxRounds)) {
+      return failResult("E_ARGUMENT", `rounds must be an integer 1..${maxRounds}`, []);
     }
     if (now !== undefined && typeof now !== "function") return failResult("E_ARGUMENT", "now must be a function", []);
     try { priorHistory = sanitizeHistory(history); } catch (error) {
@@ -1801,14 +2465,50 @@ export async function runSelfImprove(options = {}) {
         }
       }
     }
+    let coverGolden = null;
+    if (fixtures && fixtures.cover !== undefined) {
+      const coverFixture = normalizeCoverFixture(fixtures, "cover", COVER_GRID);
+      coverGolden = computeCoverGolden(coverFixture);
+      if (coverGolden.errors.length > 0) {
+        return failResult("E_BASELINE_GUARD", coverGolden.errors.slice(0, 8).join("; "), priorHistory);
+      }
+      if (fixtures.cover.goldenSha256 !== undefined) {
+        const expected = fixtures.cover.goldenSha256;
+        if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) {
+          return failResult("E_FIXTURE", "fixtures.cover.goldenSha256 must be a lowercase hex SHA-256", priorHistory);
+        }
+        if (coverGolden.digest !== expected) {
+          return failResult("E_BASELINE_GUARD", "baseline cover golden digest does not match fixtures.cover.goldenSha256", priorHistory);
+        }
+      }
+    }
+    let paletteGolden = null;
+    if (fixtures && fixtures.palette !== undefined) {
+      const paletteFixture = normalizeCoverFixture(fixtures, "palette", 0);
+      paletteGolden = computePaletteGolden(paletteFixture);
+      if (paletteGolden.errors.length > 0) {
+        return failResult("E_BASELINE_GUARD", paletteGolden.errors.slice(0, 8).join("; "), priorHistory);
+      }
+      if (fixtures.palette.goldenSha256 !== undefined) {
+        const expected = fixtures.palette.goldenSha256;
+        if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) {
+          return failResult("E_FIXTURE", "fixtures.palette.goldenSha256 must be a lowercase hex SHA-256", priorHistory);
+        }
+        if (paletteGolden.digest !== expected) {
+          return failResult("E_BASELINE_GUARD", "baseline palette golden digest does not match fixtures.palette.goldenSha256", priorHistory);
+        }
+      }
+    }
     const eligibleStrategies = [{ target: "color", candidate: "color-memo-v1" }];
     if (pixelGolden) {
       eligibleStrategies.push({ target: "pixel", candidate: "pixel-cache-v1" });
       eligibleStrategies.push({ target: "pixel", candidate: "pixel-slice-v1" });
       eligibleStrategies.push({ target: "pixel", candidate: "pixel-sextet-v1" });
     }
+    if (coverGolden) eligibleStrategies.push({ target: "cover", candidate: "cover-grid-v1" });
+    if (paletteGolden) eligibleStrategies.push({ target: "palette", candidate: "palette-extract-v1" });
     const requestedRounds = rounds === undefined ? eligibleStrategies.length : rounds;
-    const roundCount = Math.min(requestedRounds, eligibleStrategies.length, MAX_ROUNDS);
+    const roundCount = Math.min(requestedRounds, eligibleStrategies.length, maxRounds);
     const clock = createClock(now);
     clock.read(); // validate the clock before measuring anything
     const newEntries = [];
@@ -1840,7 +2540,7 @@ export async function runSelfImprove(options = {}) {
         newEntries.push(result.entry);
         if (result.kept) keptCount += 1; else rejectedCount += 1;
         if (!result.guard_pass) guardFailures += 1;
-      } else {
+      } else if (strategy.target === "pixel") {
         const makeSampler = strategy.candidate === "pixel-sextet-v1"
           ? () => createSextetSampler(pixelGolden.fixture)
           : strategy.candidate === "pixel-slice-v1"
@@ -1851,6 +2551,34 @@ export async function runSelfImprove(options = {}) {
           golden: pixelGolden,
           candidate,
           makeCandidate: makeSampler,
+          candidateName: strategy.candidate,
+          iterations: ops,
+          clock,
+          roundNo,
+        });
+        newEntries.push(result.entry);
+        if (result.kept) keptCount += 1; else rejectedCount += 1;
+        if (!result.guard_pass) guardFailures += 1;
+      } else if (strategy.target === "cover") {
+        const candidate = createCoverGridSampler(coverGolden.fixture);
+        const result = evaluateCoverRound({
+          golden: coverGolden,
+          candidate,
+          makeCandidate: () => createCoverGridSampler(coverGolden.fixture),
+          candidateName: strategy.candidate,
+          iterations: ops,
+          clock,
+          roundNo,
+        });
+        newEntries.push(result.entry);
+        if (result.kept) keptCount += 1; else rejectedCount += 1;
+        if (!result.guard_pass) guardFailures += 1;
+      } else {
+        const candidate = createPaletteSampler(paletteGolden.fixture);
+        const result = evaluatePaletteRound({
+          golden: paletteGolden,
+          candidate,
+          makeCandidate: () => createPaletteSampler(paletteGolden.fixture),
           candidateName: strategy.candidate,
           iterations: ops,
           clock,
@@ -1966,19 +2694,27 @@ export async function adversarialSelfTest(options = {}) {
     const tinyCorpus = buildColorCorpus(tinyFixtures);
     const tinyGolden = computeColorGolden(color, tinyCorpus);
     const pixelFixture = normalizePixelFixture(fixtures);
+    const coverFixture = normalizeCoverFixture(fixtures, "cover", COVER_GRID);
+    const paletteFixture = normalizeCoverFixture(fixtures, "palette", 0);
 
     await runCheck("strategy_catalog", () => {
       const list = listStrategies();
-      const ok = Array.isArray(list) && list.length === 4 &&
+      const extended = listStrategies({ extended: true });
+      const baseOk = Array.isArray(list) && list.length === 4 &&
         list[0].id === "color-memo-v1" && list[0].target === "color" &&
         list[1].id === "pixel-cache-v1" && list[1].target === "pixel" &&
         list[2].id === "pixel-slice-v1" && list[2].target === "pixel" &&
-        list[3].id === "pixel-sextet-v1" && list[3].target === "pixel" &&
-        list.every((s) => Object.keys(s).sort().join(",") === "description,id,label,target") &&
+        list[3].id === "pixel-sextet-v1" && list[3].target === "pixel";
+      const extendedOk = Array.isArray(extended) && extended.length === 6 &&
+        extended[4].id === "cover-grid-v1" && extended[4].target === "cover" &&
+        extended[5].id === "palette-extract-v1" && extended[5].target === "palette" &&
+        extended.slice(0, 4).map((s) => s.id).join(",") === list.map((s) => s.id).join(",");
+      const ok = baseOk && extendedOk &&
+        extended.every((s) => Object.keys(s).sort().join(",") === "description,id,label,target") &&
         ENGINE_VERSION === "rosebutton.selfimprove.v1";
       list[0].label = "mutated";
       const fresh = listStrategies();
-      return { ok: ok && fresh[0].label !== "mutated", detail: "four frozen strategy descriptors, fresh copies per call" };
+      return { ok: ok && fresh[0].label !== "mutated", detail: "four base + two extended frozen strategy descriptors, fresh copies per call" };
     });
 
     await runCheck("canonical_json_hazards", () => {
@@ -2363,6 +3099,168 @@ export async function adversarialSelfTest(options = {}) {
         statefulRound.entry.guard_pass === false && statefulRound.entry.kept === false && statefulRound.entry.reason === "guard_failed" &&
         statefulRound.entry.guard_errors.some((error) => /fingerprint/i.test(error));
       return { ok, detail: ok ? "shared-mutable, wrong-output, lenient-invalid and stateful pixel candidates rejected fail-closed" : JSON.stringify({ sharedRejected, wrongRejected, lenientRejected, wrongReason: wrongRound.entry.reason, statefulReason: statefulRound.entry.reason, statefulErrors: statefulRound.entry.guard_errors }) };
+    });
+
+    await runCheck("cover_guard_and_bad_candidates", async () => {
+      if (!coverFixture) return { ok: true, detail: "skipped: fixtures.cover not provided" };
+      const coverGolden = computeCoverGolden(coverFixture);
+      if (coverGolden.errors.length > 0) return { ok: false, detail: coverGolden.errors.join("; ") };
+      const baselineOk = guardedCoverCheck(coverGolden.baseline, coverGolden).pass;
+      const sampler = createCoverGridSampler(coverFixture);
+      const samplerOk = guardedCoverCheck(sampler, coverGolden).pass;
+      const wrong = {
+        grid() {
+          const grid = sampler.grid();
+          grid[0].rgba[0] = (grid[0].rgba[0] + 1) % 256;
+          return grid;
+        },
+      };
+      const sharedMap = new Map();
+      const shared = {
+        grid() {
+          if (!sharedMap.has("grid")) sharedMap.set("grid", coverGolden.baseline.grid());
+          return sharedMap.get("grid");
+        },
+      };
+      const wrongRejected = !guardedCoverCheck(wrong, coverGolden).pass;
+      const sharedRejected = !guardedCoverCheck(shared, coverGolden).pass;
+      let statefulCalls = 0;
+      const makeStateful = () => ({
+        grid() {
+          statefulCalls += 1;
+          const grid = sampler.grid();
+          if (statefulCalls > 20) grid[0].rgba[0] = (grid[0].rgba[0] + 1) % 256;
+          return grid;
+        },
+      });
+      const wrongRound = evaluateCoverRound({
+        golden: coverGolden, candidate: wrong, makeCandidate: () => wrong,
+        iterations: 2, clock: createClock(syntheticClock()), roundNo: 5,
+      });
+      const statefulRound = evaluateCoverRound({
+        golden: coverGolden, candidate: makeStateful(), makeCandidate: makeStateful,
+        iterations: 2, clock: createClock(syntheticClock()), roundNo: 5,
+      });
+      const tinyCover = { color: tinyFixtures.color, cover: coverFixture };
+      const eligible = await runSelfImprove({ color, fixtures: tinyCover, iterations: 2, now: syntheticClock() });
+      const eligibleOk = eligible.ok === true && eligible.rounds.length === 2 &&
+        eligible.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,cover-grid-v1" &&
+        eligible.rounds[1].target === "cover" && eligible.rounds[1].guard_pass === true &&
+        eligible.rounds[1].reason === "no_improvement";
+      const wrongPin = await runSelfImprove({
+        color,
+        fixtures: { color: tinyFixtures.color, cover: { ...coverFixture, goldenSha256: "0".repeat(64) } },
+        iterations: 2, now: syntheticClock(),
+      });
+      const pinOk = wrongPin.ok === false && wrongPin.error.code === "E_BASELINE_GUARD";
+      const badFixture = await runSelfImprove({
+        color,
+        fixtures: { color: tinyFixtures.color, cover: { ...coverFixture, encodedRgba: "AAAA" } },
+        iterations: 2, now: syntheticClock(),
+      });
+      const badFixtureOk = badFixture.ok === false && (badFixture.error.code === "E_FIXTURE" || badFixture.error.code === "E_BASELINE_GUARD");
+      const history = await runSelfImprove({
+        color,
+        fixtures: tinyCover,
+        iterations: 2,
+        now: syntheticClock(),
+        history: [{
+          round: 1, target: "cover", candidate: "cover-grid-v1",
+          baseline_ms: 2, best_ms: 2, candidate_ms: 2, guard_pass: true, guard_errors: [],
+          kept: false, reason: "no_improvement", timestamp: 1,
+        }],
+      });
+      const historyOk = history.ok === true && history.history.length === 3 && history.history[0].target === "cover";
+      const ok = baselineOk && samplerOk && wrongRejected && sharedRejected &&
+        wrongRound.entry.guard_pass === false && wrongRound.entry.kept === false &&
+        statefulRound.entry.guard_pass === false && statefulRound.entry.kept === false &&
+        eligibleOk && pinOk && badFixtureOk && historyOk;
+      return {
+        ok,
+        detail: ok
+          ? "cover grid baseline/memo guard, wrong/shared/stateful rejection, eligibility, golden pin, malformed fixture and history target"
+          : JSON.stringify({ baselineOk, samplerOk, wrongRejected, sharedRejected, wrongReason: wrongRound.entry.reason, statefulReason: statefulRound.entry.reason, eligibleOk, pinOk, badFixtureOk, historyOk, eligibleError: eligible.error }),
+      };
+    });
+
+    await runCheck("palette_guard_and_bad_candidates", async () => {
+      if (!paletteFixture) return { ok: true, detail: "skipped: fixtures.palette not provided" };
+      const paletteGolden = computePaletteGolden(paletteFixture);
+      if (paletteGolden.errors.length > 0) return { ok: false, detail: paletteGolden.errors.join("; ") };
+      const baselineOk = guardedPaletteCheck(paletteGolden.baseline, paletteGolden).pass;
+      const sampler = createPaletteSampler(paletteFixture);
+      const samplerOk = guardedPaletteCheck(sampler, paletteGolden).pass;
+      const deterministicOk = canonicalJSON(sampler.palette()) === paletteGolden.canonical &&
+        canonicalJSON(createPaletteSampler(paletteFixture).palette()) === paletteGolden.canonical;
+      const wrong = {
+        palette() {
+          const entries = sampler.palette();
+          entries[0].count += 1;
+          return entries;
+        },
+      };
+      const sharedMap = new Map();
+      const shared = {
+        palette() {
+          if (!sharedMap.has("palette")) sharedMap.set("palette", paletteGolden.baseline.palette());
+          return sharedMap.get("palette");
+        },
+      };
+      const wrongRejected = !guardedPaletteCheck(wrong, paletteGolden).pass;
+      const sharedRejected = !guardedPaletteCheck(shared, paletteGolden).pass;
+      let statefulCalls = 0;
+      const makeStateful = () => ({
+        palette() {
+          statefulCalls += 1;
+          const entries = sampler.palette();
+          if (statefulCalls > 20) entries[0].count += 1;
+          return entries;
+        },
+      });
+      const wrongRound = evaluatePaletteRound({
+        golden: paletteGolden, candidate: wrong, makeCandidate: () => wrong,
+        iterations: 2, clock: createClock(syntheticClock()), roundNo: 6,
+      });
+      const statefulRound = evaluatePaletteRound({
+        golden: paletteGolden, candidate: makeStateful(), makeCandidate: makeStateful,
+        iterations: 2, clock: createClock(syntheticClock()), roundNo: 6,
+      });
+      const tinyPalette = { color: tinyFixtures.color, palette: paletteFixture };
+      const eligible = await runSelfImprove({ color, fixtures: tinyPalette, iterations: 2, now: syntheticClock() });
+      const eligibleOk = eligible.ok === true && eligible.rounds.length === 2 &&
+        eligible.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,palette-extract-v1" &&
+        eligible.rounds[1].target === "palette" && eligible.rounds[1].guard_pass === true &&
+        eligible.rounds[1].reason === "no_improvement";
+      const wrongPin = await runSelfImprove({
+        color,
+        fixtures: { color: tinyFixtures.color, palette: { ...paletteFixture, goldenSha256: "0".repeat(64) } },
+        iterations: 2, now: syntheticClock(),
+      });
+      const pinOk = wrongPin.ok === false && wrongPin.error.code === "E_BASELINE_GUARD";
+      const badFixture = await runSelfImprove({
+        color,
+        fixtures: { color: tinyFixtures.color, palette: { ...paletteFixture, encodedRgba: "AAAA" } },
+        iterations: 2, now: syntheticClock(),
+      });
+      const badFixtureOk = badFixture.ok === false && (badFixture.error.code === "E_FIXTURE" || badFixture.error.code === "E_BASELINE_GUARD");
+      const both = { color: tinyFixtures.color, cover: coverFixture, palette: paletteFixture };
+      const roundsAll = coverFixture
+        ? await runSelfImprove({ color, fixtures: both, iterations: 2, now: syntheticClock() })
+        : null;
+      const roundsOk = roundsAll
+        ? roundsAll.ok === true && roundsAll.rounds.length === 3 &&
+          roundsAll.rounds.map((r) => r.candidate).join(",") === "color-memo-v1,cover-grid-v1,palette-extract-v1"
+        : true;
+      const ok = baselineOk && samplerOk && deterministicOk && wrongRejected && sharedRejected &&
+        wrongRound.entry.guard_pass === false && wrongRound.entry.kept === false &&
+        statefulRound.entry.guard_pass === false && statefulRound.entry.kept === false &&
+        eligibleOk && pinOk && badFixtureOk && roundsOk;
+      return {
+        ok,
+        detail: ok
+          ? "palette exact-byte top-8 deterministic extraction, guard, wrong/shared/stateful rejection, eligibility, golden pin and malformed fixture"
+          : JSON.stringify({ baselineOk, samplerOk, deterministicOk, wrongRejected, sharedRejected, wrongReason: wrongRound.entry.reason, statefulReason: statefulRound.entry.reason, eligibleOk, pinOk, badFixtureOk, roundsOk, eligibleError: eligible.error }),
+      };
     });
 
     await runCheck("run_rounds_bounded", async () => {
