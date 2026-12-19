@@ -7,6 +7,8 @@ import dev.rosebutton.apk.bridge.CalibratedImu
 import dev.rosebutton.apk.bridge.CorrelationEngine
 import dev.rosebutton.apk.bridge.DecodedInput
 import dev.rosebutton.apk.bridge.DefaultProfile
+import dev.rosebutton.apk.bridge.DirectionCatalog
+import dev.rosebutton.apk.bridge.DirectionPlan
 import dev.rosebutton.apk.bridge.ForceController
 import dev.rosebutton.apk.bridge.Hex
 import dev.rosebutton.apk.bridge.HttpUrlConnectionTransport
@@ -15,6 +17,9 @@ import dev.rosebutton.apk.bridge.ImuCalibration
 import dev.rosebutton.apk.bridge.InputDecoder
 import dev.rosebutton.apk.bridge.Json
 import dev.rosebutton.apk.bridge.MotionSample
+import dev.rosebutton.apk.bridge.OpenDesignCodes
+import dev.rosebutton.apk.bridge.OpenDesignException
+import dev.rosebutton.apk.bridge.OpenDesignJson
 import dev.rosebutton.apk.bridge.OpenDesignService
 import dev.rosebutton.apk.bridge.OutputState
 import dev.rosebutton.apk.bridge.Physics
@@ -23,6 +28,7 @@ import dev.rosebutton.apk.bridge.ProfileEngine
 import dev.rosebutton.apk.bridge.SelfImproveHistoryStore
 import dev.rosebutton.apk.bridge.SettingsStore
 import dev.rosebutton.apk.bridge.SpatialComputer
+import dev.rosebutton.apk.bridge.SpatialDirection
 import dev.rosebutton.apk.bridge.TapDeviceInfo
 import dev.rosebutton.apk.bridge.TapObservationEncoder
 import org.json.JSONArray
@@ -63,6 +69,9 @@ object BridgeRuntime {
     @Volatile private var historyStore: SelfImproveHistoryStore? = null
     @Volatile private var appContext: Context? = null
     private val serviceLock = Any()
+    private val directionLock = Any()
+    @Volatile private var directionCatalogCache: DirectionCatalog? = null
+    @Volatile private var directionCatalogLoaderOverride: (() -> String?)? = null
     @Volatile private var updatedMs: Long = System.currentTimeMillis()
     @Volatile private var lastPointerEvents: List<LinkedHashMap<String, Any?>> = emptyList()
     @Volatile private var initialized = false
@@ -102,6 +111,7 @@ object BridgeRuntime {
                     exportOps = AndroidImageExportOps(app),
                     externalOps = AndroidExternalOpenOps(app),
                     loopbackProbe = { loopbackProbeMap() },
+                    directionCatalogLoader = { loadDirectionCatalogJson() },
                 )
                 historyStore = SelfImproveHistoryStore(AndroidHistoryBackend(app))
             }
@@ -600,6 +610,101 @@ object BridgeRuntime {
         }
     }
 
+    // ------------------------------------------------------------------ direction
+
+    private class DirectionCatalogUnavailable(message: String) : RuntimeException(message)
+
+    private fun loadDirectionCatalogJson(): String? {
+        directionCatalogLoaderOverride?.let { loader ->
+            return try {
+                loader()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val ctx = appContext
+        if (ctx != null) {
+            try {
+                return ctx.assets.open("direction/platforms.json")
+                    .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } catch (_: Throwable) {
+            }
+        }
+        return try {
+            BridgeRuntime::class.java.classLoader?.getResourceAsStream("direction/platforms.json")
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun directionCatalog(): DirectionCatalog {
+        directionCatalogCache?.let { return it }
+        synchronized(directionLock) {
+            directionCatalogCache?.let { return it }
+            val raw = loadDirectionCatalogJson()
+                ?: throw DirectionCatalogUnavailable("direction catalog unavailable")
+            val parsed = try {
+                DirectionPlan.parse(raw)
+            } catch (e: OpenDesignException) {
+                throw DirectionCatalogUnavailable(e.message ?: "invalid direction catalog")
+            }
+            directionCatalogCache = parsed
+            return parsed
+        }
+    }
+
+    private fun directionError(code: String, message: String): String =
+        Json.stringify(Json.obj("ok" to false, "code" to code, "message" to message))
+
+    fun directionPlatformsJson(): String = try {
+        val catalog = directionCatalog()
+        val response = DirectionPlan.responseMap(catalog)
+        val catalogMap = LinkedHashMap<String, Any?>(response)
+        catalogMap.remove("ok")
+        Json.stringify(Json.obj("ok" to true, "catalog" to catalogMap))
+    } catch (e: DirectionCatalogUnavailable) {
+        directionError("E_UNAVAILABLE", e.message ?: "direction catalog unavailable")
+    } catch (_: Throwable) {
+        directionError("E_INTERNAL", "internal bridge error")
+    }
+
+    fun directionPlanJson(platform: String, role: String): String {
+        if (platform.isBlank() || role.isBlank()) {
+            return directionError("E_ARGUMENT", "platform and role are required")
+        }
+        return try {
+            val catalog = directionCatalog()
+            Json.stringify(DirectionPlan.plan(catalog, platform.trim(), role.trim()))
+        } catch (e: DirectionCatalogUnavailable) {
+            directionError("E_UNAVAILABLE", e.message ?: "direction catalog unavailable")
+        } catch (e: OpenDesignException) {
+            directionError(OpenDesignCodes.jsCode(e.code), e.message ?: "invalid direction plan request")
+        } catch (_: Throwable) {
+            directionError("E_INTERNAL", "internal bridge error")
+        }
+    }
+
+    @Synchronized
+    fun directionSpatialJson(inputJson: String): String {
+        val root = try {
+            OpenDesignJson.parseObject(inputJson)
+        } catch (_: Throwable) {
+            return directionError("E_ARGUMENT", "invalid direction input JSON")
+        }
+        if (!root.containsKey("snapshot") || root["snapshot"] == null) {
+            val latest = spatialSnapshotLocked(Physics.DEFAULT_WINDOW_MS)
+            if (latest != null) root["snapshot"] = latest
+        }
+        return try {
+            SpatialDirection.responseJson(Json.stringify(root))
+        } catch (e: OpenDesignException) {
+            directionError(OpenDesignCodes.jsCode(e.code), e.message ?: "invalid direction input")
+        } catch (_: Throwable) {
+            directionError("E_INTERNAL", "internal bridge error")
+        }
+    }
+
     // ------------------------------------------------------------------ consumer IR
 
     fun irStatusJson(): String = IrBridge.irStatus(appContext)
@@ -645,7 +750,10 @@ object BridgeRuntime {
         "error" to if (httpListening) null else "E_NOT_RUNNING",
     )
 
-    private fun defaultService(): OpenDesignService = OpenDesignService.inMemory { loopbackProbeMap() }
+    private fun defaultService(): OpenDesignService = OpenDesignService.inMemory(
+        loopbackProbe = { loopbackProbeMap() },
+        directionCatalogLoader = { loadDirectionCatalogJson() },
+    )
 
     private fun getService(): OpenDesignService = service ?: synchronized(serviceLock) {
         service ?: defaultService().also { service = it }
@@ -668,12 +776,36 @@ object BridgeRuntime {
     fun openDesignTaskStatusJson(taskId: String?): String =
         getService().openDesignTaskStatusJson(taskId)
 
+    fun openDesignTaskStatusJson(taskId: String?, kind: String?): String =
+        getService().openDesignTaskStatusJson(taskId, kind)
+
     fun openDesignImageListJson(): String = getService().openDesignImageListJson()
 
     fun openDesignImageMetaJson(id: String?): String = getService().openDesignImageMetaJson(id)
 
     fun openDesignExportImageJson(id: String?, action: String?): String =
         getService().openDesignExportImageJson(id, action)
+
+    fun openDesignMediaListJson(): String = getService().openDesignMediaListJson()
+
+    fun openDesignMediaMetaJson(id: String?): String = getService().openDesignMediaMetaJson(id)
+
+    fun openDesignExportMediaJson(id: String?, action: String?): String =
+        getService().openDesignExportMediaJson(id, action)
+
+    fun openDesignMediaVerifyJson(id: String?, platform: String?): String =
+        getService().openDesignMediaVerifyJson(id, platform)
+
+    fun openDesignNormalizeMediaJson(
+        id: String?,
+        platform: String?,
+        role: String?,
+        optionsJson: String?,
+    ): String = getService().openDesignNormalizeMediaJson(id, platform, role, optionsJson)
+
+    fun openDesignBudgetJson(): String = getService().openDesignBudgetJson()
+
+    fun openDesignSaveBudgetJson(json: String?): String = getService().openDesignSaveBudgetJson(json)
 
     fun openDesignOpenExternalJson(id: String?): String = getService().openDesignOpenExternalJson(id)
 
@@ -713,6 +845,22 @@ object BridgeRuntime {
         synchronized(serviceLock) {
             service = defaultService()
             historyStore = SelfImproveHistoryStore(InMemoryHistoryBackend())
+        }
+        synchronized(directionLock) {
+            directionCatalogLoaderOverride = null
+            directionCatalogCache = null
+        }
+    }
+
+    @Synchronized
+    internal fun setServiceForTests(replacement: OpenDesignService) {
+        synchronized(serviceLock) { service = replacement }
+    }
+
+    internal fun setDirectionCatalogLoaderForTests(loader: (() -> String?)?) {
+        synchronized(directionLock) {
+            directionCatalogLoaderOverride = loader
+            directionCatalogCache = null
         }
     }
 

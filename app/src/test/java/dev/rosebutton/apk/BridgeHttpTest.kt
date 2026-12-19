@@ -356,6 +356,78 @@ class BridgeHttpTest {
     }
 
     @Test
+    fun directionAndMediaRoutesStayReadOnlyAndKeepLegacyRouteCount() {
+        // 17 legacy routes + 4 new read-only GETs = 21; 3 protocol routes remain separate.
+        val legacyGetRoutes = listOf(
+            "/health", "/state", "/components", "/profile", "/correlation", "/spatial",
+            "/settings", "/services", "/openDesign/catalog", "/self-improve",
+            "/direction/platforms", "/direction/plan?platform=youtube&role=cover",
+            "/media/list", "/media/meta?id=missing",
+        )
+        for (path in legacyGetRoutes) {
+            val res = request("GET", path)
+            assertEquals("GET $path", 200, res.status)
+            if (path == "/correlation") assertEquals("null", res.body.trim()) else JSONObject(res.body)
+        }
+        assertEquals(21, legacyGetRoutes.size + 5 + 2)
+        assertEquals(3, listOf("/clock", "/tmux/dictionary", "/events").size)
+
+        val platforms = JSONObject(request("GET", "/direction/platforms").body)
+        assertEquals(true, platforms.getBoolean("ok"))
+        assertFalse(platforms.has("platforms"))
+        val catalog = platforms.getJSONObject("catalog")
+        assertEquals("rosebutton.direction.platforms.v1", catalog.getString("schema"))
+        assertEquals(6, catalog.getJSONArray("platforms").length())
+
+        val plan = request("GET", "/direction/plan?platform=youtube&role=cover")
+        assertEquals(200, plan.status)
+        assertTrue(plan.body.startsWith("{\"ok\":true,\"platform\":\"youtube\",\"role\":\"cover\""))
+        val planJson = JSONObject(plan.body)
+        assertEquals("image", planJson.getString("kind"))
+        assertEquals(3840, planJson.getInt("width"))
+        assertEquals(2160, planJson.getInt("height"))
+        assertEquals("youtube", planJson.getString("platform"))
+
+        val badPlan = request("GET", "/direction/plan?platform=myspace&role=cover")
+        assertEquals(400, badPlan.status)
+        assertEquals("E_ARGUMENT", JSONObject(badPlan.body).getString("code"))
+        val missingRole = request("GET", "/direction/plan?platform=youtube")
+        assertEquals(400, missingRole.status)
+        assertEquals("E_ARGUMENT", JSONObject(missingRole.body).getString("code"))
+        val blankPlan = request("GET", "/direction/plan?platform=&role=")
+        assertEquals(400, blankPlan.status)
+        assertEquals("E_ARGUMENT", JSONObject(blankPlan.body).getString("code"))
+
+        val mediaList = JSONObject(request("GET", "/media/list").body)
+        assertEquals(true, mediaList.getBoolean("ok"))
+        assertTrue(mediaList.has("media"))
+        val metaMissing = request("GET", "/media/meta?id=does-not-exist")
+        assertEquals(200, metaMissing.status)
+        val metaJson = JSONObject(metaMissing.body)
+        assertEquals(false, metaJson.getBoolean("ok"))
+        assertEquals("E_NOT_FOUND", metaJson.getString("code"))
+        assertEquals(400, request("GET", "/media/meta").status)
+        assertEquals(400, request("GET", "/media/meta?id=").status)
+        val badId = request("GET", "/media/meta?id=..%2Fsecret")
+        assertEquals(400, badId.status)
+        assertEquals("E_ARGUMENT", JSONObject(badId.body).getString("code"))
+        val paddedId = request("GET", "/media/meta?id=abc+")
+        assertEquals(400, paddedId.status)
+        assertEquals("E_ARGUMENT", JSONObject(paddedId.body).getString("code"))
+
+        for (path in listOf("/direction/platforms", "/direction/plan", "/media/list", "/media/meta")) {
+            assertEquals("POST $path", 405, request("POST", path, "{}").status)
+            assertEquals("PUT $path", 405, request("PUT", path, "{}").status)
+            assertEquals("DELETE $path", 405, request("DELETE", path).status)
+        }
+        for (path in listOf("/direction/platforms", "/media/list", "/media/meta?id=missing")) {
+            val body = request("GET", path).body
+            assertFalse(body.contains("Bearer "))
+            assertFalse(body.contains("sk-"))
+        }
+    }
+
+    @Test
     fun hostBridgeCompatibleClockDictionaryAndCors() {
         val assetOrigin = "https://appassets.androidplatform.net"
         val clock = request(

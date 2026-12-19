@@ -53,6 +53,29 @@ class SelfImproveHistoryTest {
     }
 
     @Test
+    fun acceptsCoverAndPaletteTargetsFromRound3Strategies() {
+        val backend = InMemoryHistoryBackend()
+        val store = SelfImproveHistoryStore(backend)
+        val entries = listOf(
+            entry(1).apply {
+                put("target", "cover")
+                put("candidate", "cover-grid-v1")
+            },
+            entry(2).apply {
+                put("target", "palette")
+                put("candidate", "palette-extract-v1")
+            },
+        )
+        val saved = JSONObject(store.save(Json.stringify(entries)))
+        assertEquals(true, saved.getBoolean("ok"))
+        val history = saved.getJSONArray("history")
+        assertEquals(2, history.length())
+        assertEquals("cover", history.getJSONObject(0).getString("target"))
+        assertEquals("palette", history.getJSONObject(1).getString("target"))
+        assertEquals(2, JSONObject(store.responseJson()).getJSONArray("history").length())
+    }
+
+    @Test
     fun rejectsInvalidSchemaEntriesSecretsAndOversize() {
         val backend = InMemoryHistoryBackend()
         val store = SelfImproveHistoryStore(backend)

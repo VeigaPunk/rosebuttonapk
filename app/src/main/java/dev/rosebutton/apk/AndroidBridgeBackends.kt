@@ -153,42 +153,74 @@ class AndroidHistoryBackend(context: Context) : HistoryBackend {
     }
 }
 
+/** MediaStore collection + top-level directory selected from a file MIME. */
+enum class ExportMediaCollection(val relativePath: String) {
+    IMAGE("Pictures/rosebutton"),
+    VIDEO("Movies/rosebutton"),
+    AUDIO("Music/rosebutton"),
+    DOWNLOAD("Download/rosebutton"),
+}
+
+fun exportCollectionForMime(mime: String): ExportMediaCollection = when (mime.substringBefore('/').trim().lowercase()) {
+    "image" -> ExportMediaCollection.IMAGE
+    "video" -> ExportMediaCollection.VIDEO
+    "audio" -> ExportMediaCollection.AUDIO
+    else -> ExportMediaCollection.DOWNLOAD
+}
+
 /** MediaStore save/share implementation (API 29+, no storage permissions). */
 class AndroidImageExportOps(private val context: Context) : ImageExportOps {
     private val resolver get() = context.applicationContext.contentResolver
 
+    private fun collectionFor(collection: ExportMediaCollection): Uri = when (collection) {
+        ExportMediaCollection.IMAGE -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        ExportMediaCollection.VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        ExportMediaCollection.AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        ExportMediaCollection.DOWNLOAD -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    }
+
+    private fun storeMimeFor(mime: String): String = when (mime.trim().lowercase()) {
+        "audio/wav" -> "audio/x-wav"
+        else -> mime
+    }
+
     override fun save(id: String, file: File, sidecarFile: File, mime: String): LinkedHashMap<String, Any?> {
         return try {
-            val imageUri = insertPending(file, mime, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_PICTURES + "/rosebutton")
+            val target = exportCollectionForMime(mime)
+            val mediaUri = insertPending(file, storeMimeFor(mime), collectionFor(target), target.relativePath)
             val sidecarUri = try {
-                insertPending(sidecarFile, "application/json", MediaStore.Downloads.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_DOWNLOADS + "/rosebutton")
+                insertPending(
+                    sidecarFile, "application/json", MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    Environment.DIRECTORY_DOWNLOADS + "/rosebutton",
+                )
             } catch (t: Throwable) {
-                runCatching { resolver.delete(imageUri, null, null) }
+                runCatching { resolver.delete(mediaUri, null, null) }
                 throw t
             }
             mapOf(
                 "ok" to true,
-                "uri" to imageUri.toString(),
+                "uri" to mediaUri.toString(),
                 "sidecar_uri" to sidecarUri.toString(),
             )
         } catch (_: Throwable) {
-            mapOf("ok" to false, "code" to "E_EXPORT", "message" to "could not save image")
+            mapOf("ok" to false, "code" to "E_EXPORT", "message" to "could not save media")
         }.toLinkedMap()
     }
 
     override fun share(id: String, file: File, sidecarFile: File, mime: String): LinkedHashMap<String, Any?> {
-        val imageUri = try {
-            insertPending(file, mime, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_PICTURES + "/rosebutton")
+        val target = exportCollectionForMime(mime)
+        val mediaUri = try {
+            insertPending(file, storeMimeFor(mime), collectionFor(target), target.relativePath)
         } catch (_: Throwable) {
-            return mapOf("ok" to false, "code" to "E_SHARE", "message" to "could not prepare image for sharing").toLinkedMap()
+            return mapOf("ok" to false, "code" to "E_SHARE", "message" to "could not prepare media for sharing").toLinkedMap()
         }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = mime
-            putExtra(Intent.EXTRA_STREAM, imageUri)
-            clipData = ClipData.newUri(resolver, "generated image", imageUri)
+            putExtra(Intent.EXTRA_STREAM, mediaUri)
+            clipData = ClipData.newUri(resolver, "generated media", mediaUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(send, "Share image").apply {
+        val chooser = Intent.createChooser(send, "Share media").apply {
             clipData = send.clipData
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
