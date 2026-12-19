@@ -1,6 +1,5 @@
 package dev.rosebutton.apk.bridge
 
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -95,6 +94,7 @@ class OpenDesignService(
     private val probeClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val generatedStore = GeneratedImageStore(generatedRoot)
+    private val budget = GenerationBudget(File(taskDir, "budget-ledger.json"))
 
     @Volatile
     private var bundledCache: OpenDesignCatalog? = null
@@ -112,21 +112,56 @@ class OpenDesignService(
         val body: LinkedHashMap<String, Any?>,
         val submittedAt: String,
         val imageIds: List<String>,
+        val kind: String = OpenDesignKinds.IMAGE,
+        val family: String = "images",
+        val role: String? = null,
+        val platform: String? = null,
+        val durationSeconds: Double? = null,
+        val include: List<String> = emptyList(),
+        val artifacts: List<String> = emptyList(),
     )
 
     // ------------------------------------------------------------------ settings
 
-    fun settingsJson(): String = runJson { settingsStore.response() }
+    fun settingsJson(): String = runJson { settingsResponse() }
 
     internal fun settingsValues(): SettingsValues = settingsStore.load()
 
     fun saveSettingsJson(json: String?): String = runJson {
-        val result = settingsStore.save(json)
+        if (json == null) invalid("settings must be a JSON object")
+        val root = try {
+            OpenDesignJson.parseObject(json)
+        } catch (_: OpenDesignJson.ParseException) {
+            invalid("invalid settings JSON")
+        }
+        var budgetValue: Double? = null
+        val od = OpenDesignParse.asMap(root["openDesign"])
+        if (od != null && od.containsKey("budgetUsd")) {
+            val raw = od["budgetUsd"]
+            val num = OpenDesignParse.asDouble(raw) ?: invalid("openDesign.budgetUsd must be a number")
+            if (!num.isFinite() || num < 0.0) invalid("openDesign.budgetUsd must be a non-negative number")
+            budgetValue = num
+            val stripped = LinkedHashMap<String, Any?>(od)
+            stripped.remove("budgetUsd")
+            root["openDesign"] = stripped
+        }
+        val result = settingsStore.save(Json.stringify(root))
         if (result["ok"] == false && result["code"] == "E_STORAGE") {
             errorResult("E_SECRET_STORE", "could not persist settings")
         } else {
-            result
+            if (result["ok"] != false && budgetValue != null) budget.setBudgetUsd(budgetValue)
+            if (result["ok"] == false) result else settingsResponse()
         }
+    }
+
+    private fun settingsResponse(): LinkedHashMap<String, Any?> {
+        val response = settingsStore.response()
+        val out = LinkedHashMap<String, Any?>(response)
+        val od = LinkedHashMap<String, Any?>()
+        OpenDesignParse.asMap(response["openDesign"])?.let { od.putAll(it) }
+        if (!od.containsKey("budgetUsd")) od["budgetUsd"] = budget.budgetUsd()
+        out["openDesign"] = od
+        return out
     }
 
     /** Host relay URL and bearer token for syncHost; the token is never logged or echoed. */
@@ -172,8 +207,11 @@ class OpenDesignService(
         Json.obj(
             "ok" to true,
             "dryRun" to true,
+            "kind" to prepared.kind,
+            "model" to prepared.model,
             "route" to prepared.fullRoute,
             "body" to prepared.body,
+            "uploads" to prepared.uploads,
             "estimated_usd" to prepared.estimatedUsd,
             "price" to prepared.price,
         )
@@ -191,6 +229,8 @@ class OpenDesignService(
         if (!networkEnabled) {
             throw OpenDesignException(OpenDesignCodes.NETWORK_ERROR, "network unavailable")
         }
+        budget.assertNoOutcomeUnknown()
+        budget.checkSubmit(prepared.kind, prepared.estimatedUsd)
         val transport = transportFactory(values.openDesignBaseUrl, key)
         val client = OpenDesignClient(
             transport = transport,
@@ -199,7 +239,18 @@ class OpenDesignService(
             sleeper = pollSleeper,
             now = { safeNowIso() },
         )
-        val result = client.submit(prepared)
+        val idempotencyKey = UUID.randomUUID().toString()
+        budget.beginSubmit(prepared.kind, prepared.model, prepared.estimatedUsd, idempotencyKey)
+        val result = try {
+            client.submit(prepared, idempotencyKey)
+        } catch (e: OpenDesignException) {
+            budget.markFailed(idempotencyKey, e.code == OpenDesignCodes.OUTCOME_UNKNOWN)
+            throw e
+        } catch (e: Throwable) {
+            budget.markFailed(idempotencyKey, false)
+            throw e
+        }
+        budget.markSubmitted(idempotencyKey, result.taskId)
         val record = TaskRecord(
             taskId = result.taskId,
             status = result.status,
@@ -208,17 +259,25 @@ class OpenDesignService(
             body = prepared.body,
             submittedAt = result.submittedAt,
             imageIds = emptyList(),
+            kind = prepared.kind,
+            family = OpenDesignKinds.family(prepared.kind),
+            role = request.role,
+            platform = request.platform,
+            durationSeconds = durationAsDouble(request.durationSeconds)
+                ?: ((request.musicLengthMs as? Number)?.toDouble()?.div(1000.0)),
+            include = request.include,
         )
         runCatching { saveTaskRecord(record) }
         Json.obj(
             "ok" to true,
             "task_id" to result.taskId,
             "status" to result.status,
+            "kind" to prepared.kind,
             "submitted_at" to result.submittedAt,
         )
     }
 
-    fun openDesignTaskStatusJson(taskId: String?): String = runJson {
+    fun openDesignTaskStatusJson(taskId: String?, kind: String? = null): String = runJson {
         val id = safeTaskId(taskId)
         val values = settingsStore.load()
         val key = values.openDesignApiKey
@@ -228,6 +287,9 @@ class OpenDesignService(
         if (!networkEnabled) {
             throw OpenDesignException(OpenDesignCodes.NETWORK_ERROR, "network unavailable")
         }
+        val record = loadTaskRecord(id)
+        val requestedKind = if (kind != null) (OpenDesignKinds.normalize(kind) ?: invalid("unsupported kind")) else null
+        val effectiveKind = record?.kind ?: requestedKind ?: OpenDesignKinds.IMAGE
         val transport = transportFactory(values.openDesignBaseUrl, key)
         val client = OpenDesignClient(
             transport = transport,
@@ -236,7 +298,7 @@ class OpenDesignService(
             sleeper = pollSleeper,
             now = { safeNowIso() },
         )
-        val task = client.pollTask(id)
+        val task = client.pollTask(id, effectiveKind)
         val status = task.status
         when (status) {
             "queued", "running" -> {
@@ -245,13 +307,15 @@ class OpenDesignService(
                     "ok" to true,
                     "task_id" to (task.taskId ?: id),
                     "status" to status,
+                    "kind" to effectiveKind,
                     "assets" to emptyList<Any?>(),
                 )
             }
-            "succeeded" -> succeededTaskResponse(id, task, client)
+            "succeeded" -> succeededTaskResponse(id, task, client, record, effectiveKind)
             else -> {
                 updateTaskStatus(id, "failed")
                 val terminal = OpenDesignWire.terminalError(task)
+                if (terminal?.code == OpenDesignCodes.OUTCOME_UNKNOWN) budget.markOutcomeUnknownByTask(id)
                 val error = if (terminal != null) {
                     val message = safeMessage(terminal)
                     Json.obj("code" to OpenDesignCodes.jsCode(terminal.code), "message" to message)
@@ -272,7 +336,7 @@ class OpenDesignService(
     // ------------------------------------------------------------------ stored images / export / external
 
     fun openDesignImageListJson(): String = runJson {
-        val images = generatedStore.list().map { generatedStore.metaMap(it) }
+        val images = generatedStore.list().filter { it.kind == "image" }.map { generatedStore.metaMap(it) }
         Json.obj("ok" to true, "images" to images)
     }
 
@@ -281,7 +345,7 @@ class OpenDesignService(
             throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "invalid image id")
         }
         val stored = generatedStore.find(id)
-            ?: throw CodedFailure("E_NOT_FOUND", "generated image not found")
+        if (stored == null || stored.kind != "image") throw CodedFailure("E_NOT_FOUND", "generated image not found")
         Json.obj("ok" to true, "image" to generatedStore.metaMap(stored), "sidecar" to stored.sidecar)
     }
 
@@ -294,7 +358,7 @@ class OpenDesignService(
             throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "action must be save or share")
         }
         val stored = generatedStore.find(id)
-            ?: throw CodedFailure("E_NOT_FOUND", "generated image not found")
+        if (stored == null || stored.kind != "image") throw CodedFailure("E_NOT_FOUND", "generated image not found")
         val ops = exportOps ?: throw CodedFailure("E_UNAVAILABLE", "export is unavailable")
         val result = if (act == "save") {
             ops.save(id, stored.file, stored.sidecarFile, stored.mime)
@@ -302,6 +366,62 @@ class OpenDesignService(
             ops.share(id, stored.file, stored.sidecarFile, stored.mime)
         }
         sanitizeCallbackResult(result)
+    }
+
+    fun openDesignMediaListJson(): String = runJson {
+        val media = generatedStore.list().map { generatedStore.metaMap(it) }
+        Json.obj("ok" to true, "media" to media)
+    }
+
+    fun openDesignMediaMetaJson(id: String?): String = runJson {
+        if (id == null || !GeneratedMediaRoute.isValidId(id)) {
+            throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "invalid media id")
+        }
+        val stored = generatedStore.find(id)
+            ?: throw CodedFailure("E_NOT_FOUND", "generated media not found")
+        Json.obj("ok" to true, "media" to generatedStore.metaMap(stored), "sidecar" to stored.sidecar)
+    }
+
+    fun openDesignExportMediaJson(id: String?, action: String?): String = runJson {
+        if (id == null || !GeneratedMediaRoute.isValidId(id)) {
+            throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "invalid media id")
+        }
+        val act = action?.lowercase(Locale.ROOT)
+        if (act != "save" && act != "share") {
+            throw OpenDesignException(OpenDesignCodes.INVALID_ARGUMENTS, "action must be save or share")
+        }
+        val stored = generatedStore.find(id)
+            ?: throw CodedFailure("E_NOT_FOUND", "generated media not found")
+        val ops = exportOps ?: throw CodedFailure("E_UNAVAILABLE", "export is unavailable")
+        val result = if (act == "save") {
+            ops.save(id, stored.file, stored.sidecarFile, stored.mime)
+        } else {
+            ops.share(id, stored.file, stored.sidecarFile, stored.mime)
+        }
+        sanitizeCallbackResult(result)
+    }
+
+    fun openDesignBudgetJson(): String = runJson { budget.stateMap() }
+
+    fun openDesignSaveBudgetJson(json: String?): String = runJson {
+        if (json == null) invalid("budget JSON is required")
+        val root = try {
+            OpenDesignJson.parseObject(json)
+        } catch (_: OpenDesignJson.ParseException) {
+            invalid("invalid budget JSON")
+        }
+        val od = OpenDesignParse.asMap(root["openDesign"])
+        val raw = when {
+            root.containsKey("budget_usd") -> root["budget_usd"]
+            root.containsKey("budgetUsd") -> root["budgetUsd"]
+            od?.containsKey("budgetUsd") == true -> od["budgetUsd"]
+            od?.containsKey("budget_usd") == true -> od["budget_usd"]
+            else -> invalid("budget_usd is required")
+        }
+        val value = OpenDesignParse.asDouble(raw) ?: invalid("budget_usd must be a number")
+        if (!value.isFinite() || value < 0.0) invalid("budget_usd must be a non-negative number")
+        budget.setBudgetUsd(value)
+        budget.stateMap()
     }
 
     fun openDesignOpenExternalJson(id: String?): String = runJson {
@@ -487,11 +607,18 @@ class OpenDesignService(
             "schema" to "rosebutton.opendesign.task.v1",
             "task_id" to record.taskId,
             "status" to record.status,
+            "kind" to record.kind,
+            "family" to record.family,
+            "role" to record.role,
+            "platform" to record.platform,
+            "duration_seconds" to record.durationSeconds,
             "model" to record.model,
             "prompt" to record.prompt,
             "body" to record.body,
             "submitted_at" to record.submittedAt,
             "image_ids" to record.imageIds,
+            "include" to record.include,
+            "artifacts" to record.artifacts,
         )
         writeAtomic(taskFile(record.taskId), Json.stringify(map))
     }
@@ -503,6 +630,7 @@ class OpenDesignService(
             val map = OpenDesignJson.parseObject(file.readText(Charsets.UTF_8))
             if (OpenDesignParse.asString(map["task_id"]) != taskId) return null
             val body = OpenDesignParse.asMap(map["body"])?.let { LinkedHashMap(it) } ?: LinkedHashMap()
+            val kind = OpenDesignKinds.normalize(OpenDesignParse.asString(map["kind"])) ?: OpenDesignKinds.IMAGE
             TaskRecord(
                 taskId = taskId,
                 status = OpenDesignParse.asString(map["status"]) ?: "",
@@ -510,7 +638,16 @@ class OpenDesignService(
                 prompt = OpenDesignParse.asString(map["prompt"]) ?: "",
                 body = body,
                 submittedAt = OpenDesignParse.asString(map["submitted_at"]) ?: "",
-                imageIds = OpenDesignParse.stringList(map["image_ids"]) ?: emptyList(),
+                imageIds = OpenDesignParse.stringList(map["image_ids"])
+                    ?: OpenDesignParse.stringList(map["media_ids"])
+                    ?: emptyList(),
+                kind = kind,
+                family = OpenDesignParse.asString(map["family"]) ?: OpenDesignKinds.family(kind),
+                role = OpenDesignParse.asString(map["role"]),
+                platform = OpenDesignParse.asString(map["platform"]),
+                durationSeconds = OpenDesignParse.asDouble(map["duration_seconds"]),
+                include = OpenDesignParse.stringList(map["include"]) ?: emptyList(),
+                artifacts = OpenDesignParse.stringList(map["artifacts"]) ?: emptyList(),
             )
         } catch (_: Throwable) {
             null
@@ -525,79 +662,153 @@ class OpenDesignService(
 
     // ------------------------------------------------------------------ helpers: succeeded download/store
 
-    private fun succeededTaskResponse(taskId: String, task: OpenDesignTask, client: OpenDesignClient): LinkedHashMap<String, Any?> {
-        val record = loadTaskRecord(taskId)
+    private fun succeededTaskResponse(
+        taskId: String,
+        task: OpenDesignTask,
+        client: OpenDesignClient,
+        record: TaskRecord?,
+        kindOverride: String? = null,
+    ): LinkedHashMap<String, Any?> {
+        val kind = record?.kind ?: kindOverride ?: OpenDesignKinds.IMAGE
+        val effectiveRecord = record ?: TaskRecord(
+            taskId = taskId,
+            status = task.status,
+            model = "",
+            prompt = "",
+            body = LinkedHashMap(),
+            submittedAt = safeNowIso(),
+            imageIds = emptyList(),
+            kind = kind,
+            family = OpenDesignKinds.family(kind),
+        )
         if (record != null && record.status == "succeeded" && record.imageIds.isNotEmpty()) {
-            val cached = record.imageIds.mapNotNull { generatedStore.find(it)?.let { generatedStore.assetMap(it) } }
+            val cached = record.imageIds.mapNotNull { generatedStore.find(it)?.let { stored -> generatedStore.assetMap(stored) } }
             if (cached.size == record.imageIds.size) {
                 return Json.obj(
                     "ok" to true,
                     "task_id" to taskId,
                     "status" to "succeeded",
+                    "kind" to kind,
                     "assets" to cached,
                 )
             }
         }
-        if (task.assets.isEmpty()) {
-            throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")
-        }
         val saved = ArrayList<LinkedHashMap<String, Any?>>()
-        val imageIds = ArrayList<String>()
-        for (asset in task.assets) {
-            val generationId = OpenDesignWire.safeGenerationId()
-            val stored = downloadAndStore(taskId, asset, record, client, generationId)
-            saved.add(generatedStore.assetMap(stored))
-            imageIds.add(stored.id)
+        val mediaIds = ArrayList<String>()
+        val subtitles = ArrayList<String>()
+        when (kind) {
+            OpenDesignKinds.IMAGE -> {
+                if (task.assets.isEmpty()) throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")
+                for (asset in task.assets) {
+                    val generationId = OpenDesignWire.safeGenerationId()
+                    val stored = downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "image")
+                    saved.add(generatedStore.assetMap(stored))
+                    mediaIds.add(stored.id)
+                }
+            }
+            OpenDesignKinds.VIDEO -> {
+                val generationId = OpenDesignWire.safeGenerationId()
+                val stored = downloadContentAndStore(kind, taskId, effectiveRecord, client, generationId, null)
+                saved.add(generatedStore.assetMap(stored))
+                mediaIds.add(stored.id)
+            }
+            OpenDesignKinds.AUDIO_SPEECH, OpenDesignKinds.AUDIO_MUSIC, OpenDesignKinds.AUDIO_SOUND_EFFECTS -> {
+                if (task.assets.isEmpty()) throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")
+                for (asset in task.assets) {
+                    val generationId = OpenDesignWire.safeGenerationId()
+                    val stored = downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "audio")
+                    saved.add(generatedStore.assetMap(stored))
+                    mediaIds.add(stored.id)
+                }
+            }
+            OpenDesignKinds.AUDIO_GENERATIONS -> {
+                if (task.assets.isEmpty()) throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")
+                for (asset in task.assets) {
+                    val generationId = OpenDesignWire.safeGenerationId()
+                    val stored = if (asset.url.isNotEmpty()) {
+                        downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "audio")
+                    } else if (asset.assetId != null) {
+                        downloadAssetContentAndStore(taskId, asset.assetId!!, effectiveRecord, client, generationId)
+                    } else {
+                        throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "invalid or unsupported audio asset")
+                    }
+                    saved.add(generatedStore.assetMap(stored))
+                    mediaIds.add(stored.id)
+                }
+                val requested = record?.include ?: emptyList()
+                for (file in requested) {
+                    if (file !in subtitleFiles) continue
+                    val text = try {
+                        client.fetchSubtitle(taskId, file)
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+                    val dir = File(taskDir, "subtitles")
+                    dir.mkdirs()
+                    val target = File(dir, OpenDesignHashes.sha256Hex(taskId.toByteArray(Charsets.UTF_8)) + "-" + file)
+                    runCatching { target.writeText(text, Charsets.UTF_8) }
+                    subtitles.add(file)
+                }
+            }
+            OpenDesignKinds.THREE_D, OpenDesignKinds.WORLD -> {
+                val artifacts: List<String?> = if (task.artifacts.isNotEmpty()) task.artifacts else listOf<String?>(null)
+                for (artifact in artifacts) {
+                    val generationId = OpenDesignWire.safeGenerationId()
+                    val stored = downloadContentAndStore(kind, taskId, effectiveRecord, client, generationId, artifact)
+                    saved.add(generatedStore.assetMap(stored))
+                    mediaIds.add(stored.id)
+                }
+            }
+            else -> throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")
         }
         val completed = TaskRecord(
             taskId = taskId,
             status = "succeeded",
-            model = record?.model ?: "",
-            prompt = record?.prompt ?: "",
-            body = record?.body ?: LinkedHashMap(),
-            submittedAt = record?.submittedAt ?: safeNowIso(),
-            imageIds = imageIds,
+            model = effectiveRecord.model,
+            prompt = effectiveRecord.prompt,
+            body = effectiveRecord.body,
+            submittedAt = effectiveRecord.submittedAt,
+            imageIds = mediaIds,
+            kind = kind,
+            family = effectiveRecord.family,
+            role = effectiveRecord.role,
+            platform = effectiveRecord.platform,
+            durationSeconds = effectiveRecord.durationSeconds,
+            include = effectiveRecord.include,
+            artifacts = task.artifacts,
         )
         runCatching { saveTaskRecord(completed) }
-        return Json.obj(
+        val out = Json.obj(
             "ok" to true,
             "task_id" to taskId,
             "status" to "succeeded",
+            "kind" to kind,
             "assets" to saved,
         )
+        if (subtitles.isNotEmpty()) out["subtitles"] = subtitles
+        return out
     }
 
-    private fun downloadAndStore(
+    private fun downloadSignedAndStore(
         taskId: String,
         asset: OpenDesignTaskAsset,
         record: TaskRecord?,
         client: OpenDesignClient,
         generationId: String,
+        storeKind: String,
     ): GeneratedImageStore.StoredImage {
+        if (asset.url.isEmpty()) throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "missing asset URL")
         val dir = generatedStore.ensureGenerationDir(generationId)
         val pending = File(dir, ".pending.download")
         try {
-            val result = client.downloadAsset(asset.url, pending)
-            if (result.bytes <= 0L) assetInvalid()
-            if (!pending.isFile || pending.length() != result.bytes) assetInvalid()
-            val prefix = readPrefix(pending, OpenDesignImages.PREFIX_BYTES) ?: assetInvalid()
-            val mime = OpenDesignImages.sniffMime(prefix) ?: assetInvalid()
-            val ext = GeneratedImageStore.extensionForMime(mime) ?: assetInvalid()
-            val dims = OpenDesignImages.dimensions(mime, prefix) ?: assetInvalid()
-            if (dims.width <= 0 || dims.height <= 0) assetInvalid()
-            val actualSha = sha256File(pending)
-            if (actualSha != result.sha256) assetInvalid()
-            val finalFile = File(dir, "image.$ext")
-            if (finalFile.exists()) assetInvalid()
-            try {
-                Files.move(pending.toPath(), finalFile.toPath())
-            } catch (_: IOException) {
-                throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "cannot store image")
+            val limit = when (storeKind) {
+                "image" -> OpenDesignTransport.MAX_IMAGE_BYTES
+                "video" -> OpenDesignTransport.MAX_VIDEO_BYTES
+                "audio" -> OpenDesignTransport.MAX_AUDIO_BYTES
+                else -> OpenDesignTransport.MAX_ASSET_BYTES
             }
-            val sidecarRecord = buildSidecarRecord(taskId, record, finalFile.name, result, dims)
-            generatedStore.writeSidecar(finalFile, sidecarRecord)
-            return generatedStore.find(generationId)
-                ?: throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "could not verify stored image")
+            val result = client.downloadAsset(asset.url, pending, limit, storeKind)
+            return finishStoredMedia(taskId, record, generationId, dir, pending, result, storeKind)
         } catch (t: Throwable) {
             runCatching { Files.deleteIfExists(pending.toPath()) }
             runCatching { if (dir.isDirectory) dir.deleteRecursively() }
@@ -605,25 +816,103 @@ class OpenDesignService(
         }
     }
 
+    private fun downloadContentAndStore(
+        kind: String,
+        taskId: String,
+        record: TaskRecord?,
+        client: OpenDesignClient,
+        generationId: String,
+        artifact: String?,
+    ): GeneratedImageStore.StoredImage {
+        val storeKind = OpenDesignKinds.storeKind(kind)
+        val dir = generatedStore.ensureGenerationDir(generationId)
+        val pending = File(dir, ".pending.download")
+        try {
+            val result = client.downloadContent(kind, taskId, pending, artifact, OpenDesignKinds.maxBytes(kind))
+            return finishStoredMedia(taskId, record, generationId, dir, pending, result, storeKind)
+        } catch (t: Throwable) {
+            runCatching { Files.deleteIfExists(pending.toPath()) }
+            runCatching { if (dir.isDirectory) dir.deleteRecursively() }
+            throw t
+        }
+    }
+
+    private fun downloadAssetContentAndStore(
+        taskId: String,
+        assetId: String,
+        record: TaskRecord?,
+        client: OpenDesignClient,
+        generationId: String,
+    ): GeneratedImageStore.StoredImage {
+        val dir = generatedStore.ensureGenerationDir(generationId)
+        val pending = File(dir, ".pending.download")
+        try {
+            val result = client.downloadAssetContent(assetId, pending, OpenDesignTransport.MAX_AUDIO_BYTES)
+            return finishStoredMedia(taskId, record, generationId, dir, pending, result, "audio")
+        } catch (t: Throwable) {
+            runCatching { Files.deleteIfExists(pending.toPath()) }
+            runCatching { if (dir.isDirectory) dir.deleteRecursively() }
+            throw t
+        }
+    }
+
+    private fun finishStoredMedia(
+        taskId: String,
+        record: TaskRecord?,
+        generationId: String,
+        dir: File,
+        pending: File,
+        result: OpenDesignDownloadResult,
+        storeKind: String,
+    ): GeneratedImageStore.StoredImage {
+        if (result.bytes <= 0L) assetInvalid(storeKind)
+        if (!pending.isFile || pending.length() != result.bytes) assetInvalid(storeKind)
+        val info = OpenDesignMedia.probeFile(pending, storeKind) ?: assetInvalid(storeKind)
+        if (storeKind == "image" && (info.width == null || info.height == null)) assetInvalid(storeKind)
+        val ext = GeneratedImageStore.extensionForMime(info.mime) ?: assetInvalid(storeKind)
+        val actualSha = sha256File(pending)
+        if (actualSha != result.sha256) assetInvalid(storeKind)
+        val finalFile = File(dir, "$storeKind.$ext")
+        if (finalFile.exists()) assetInvalid(storeKind)
+        try {
+            Files.move(pending.toPath(), finalFile.toPath())
+        } catch (_: IOException) {
+            throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "cannot store media")
+        }
+        val sidecarRecord = buildSidecarRecord(taskId, record, finalFile.name, result, info, storeKind)
+        generatedStore.writeSidecar(finalFile, sidecarRecord)
+        return generatedStore.find(generationId)
+            ?: throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "could not verify stored media")
+    }
+
     private fun buildSidecarRecord(
         taskId: String,
         record: TaskRecord?,
         outputName: String,
         result: OpenDesignDownloadResult,
-        dims: OpenDesignImages.ImageDimensions,
+        info: OpenDesignMedia.MediaInfo,
+        storeKind: String,
     ): LinkedHashMap<String, Any?> {
         val modelRaw = record?.model ?: ""
         val model = if (OpenDesignSchema.isValidModelId(modelRaw)) modelRaw else "unknown-model"
         val promptRaw = record?.prompt ?: ""
-        val prompt = if (promptRaw.isBlank()) "generated image" else promptRaw
+        val prompt = when {
+            promptRaw.isNotBlank() -> promptRaw
+            storeKind == "image" -> "generated image"
+            else -> ""
+        }
         val body = record?.body ?: LinkedHashMap()
         val outputMap = OpenDesignParse.asMap(body["output"])
         val aspect = OpenDesignParse.asString(outputMap?.get("aspect_ratio"))
+            ?: OpenDesignParse.asString(body["ratio"])
         val resolution = OpenDesignParse.asString(outputMap?.get("resolution"))
+            ?: OpenDesignParse.asString(body["resolution"])
             ?: OpenDesignParse.asString(body["size"])
         val known = setOf(
             "model", "prompt", "output", "size", "quality", "output_format", "background", "seed",
-            "negative_prompt", "images", "mask_asset_id", "markup_asset_id",
+            "negative_prompt", "images", "mask_asset_id", "markup_asset_id", "ratio", "duration",
+            "resolution", "generate_audio", "omni_reference_task_type", "watermark", "voice",
+            "parameters", "operation", "image_asset_ids", "videos", "audios",
         )
         val params = LinkedHashMap<String, Any?>()
         for ((key, value) in body) if (key !in known) params[key] = value
@@ -633,19 +922,23 @@ class OpenDesignService(
         }
         val startedAt = safeSidecarTimestamp(record?.submittedAt)
         val finishedAt = safeNowIso()
+        val role = record?.role ?: defaultRole(record?.kind ?: OpenDesignKinds.IMAGE)
+        val requestDuration = record?.durationSeconds ?: (body["duration"] as? Number)?.toDouble()
         val output = OpenDesignSidecarOutput(
             name = outputName,
             sha256 = result.sha256,
             bytes = result.bytes,
-            width = dims.width,
-            height = dims.height,
+            width = info.width,
+            height = info.height,
+            durationSeconds = info.durationSeconds,
+            postprocess = emptyList(),
         )
         val input = OpenDesignSidecarInput(
             model = model,
             prompt = prompt,
             output = output,
-            role = "cover",
-            platform = null,
+            role = role,
+            platform = record?.platform,
             negativePrompt = body["negative_prompt"] as? String,
             seed = seed,
             references = emptyList(),
@@ -658,6 +951,8 @@ class OpenDesignService(
             providerTaskId = taskId,
             startedAt = startedAt,
             finishedAt = finishedAt,
+            kind = storeKind,
+            durationSeconds = requestDuration,
         )
         return try {
             OpenDesignSidecar.build(input)
@@ -665,40 +960,38 @@ class OpenDesignService(
             OpenDesignSidecar.build(
                 OpenDesignSidecarInput(
                     model = model,
-                    prompt = "generated image (provenance redacted)",
+                    prompt = if (storeKind == "image") "generated image (provenance redacted)" else "",
                     output = output,
-                    role = "cover",
-                    platform = null,
+                    role = role,
+                    platform = record?.platform,
                     references = emptyList(),
                     aspectRatio = aspect,
                     resolution = resolution,
                     providerTaskId = taskId,
                     startedAt = startedAt,
                     finishedAt = finishedAt,
+                    kind = storeKind,
+                    durationSeconds = requestDuration,
                 ),
             )
         }
     }
 
-    private fun assetInvalid(): Nothing =
-        throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "invalid or unsupported image asset")
-
-    private fun readPrefix(file: File, maxBytes: Int): ByteArray? = try {
-        FileInputStream(file).use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(64 * 1024)
-            var remaining = maxBytes
-            while (remaining > 0) {
-                val n = input.read(buf, 0, minOf(buf.size, remaining))
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                remaining -= n
-            }
-            out.toByteArray()
-        }
-    } catch (_: IOException) {
-        null
+    private fun defaultRole(kind: String): String = when (kind) {
+        OpenDesignKinds.IMAGE -> "cover"
+        OpenDesignKinds.VIDEO -> "clip"
+        OpenDesignKinds.AUDIO_SPEECH, OpenDesignKinds.AUDIO_MUSIC, OpenDesignKinds.AUDIO_SOUND_EFFECTS,
+        OpenDesignKinds.AUDIO_GENERATIONS -> "audio"
+        OpenDesignKinds.THREE_D -> "3d"
+        OpenDesignKinds.WORLD -> "world"
+        else -> "cover"
     }
+
+    private fun assetInvalid(storeKind: String = "image"): Nothing =
+        throw OpenDesignException(
+            OpenDesignCodes.ASSET_ERROR,
+            if (storeKind == "image") "invalid or unsupported image asset" else "invalid or unsupported $storeKind asset",
+        )
 
     private fun sha256File(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -866,6 +1159,15 @@ class OpenDesignService(
         Json.stringify(errorResult("E_INTERNAL", "internal error"))
     }
 
+    private fun durationAsDouble(value: Any?): Double? {
+        val d = when (value) {
+            is Number -> value.toDouble()
+            else -> null
+        }
+        if (d == null || !d.isFinite() || d <= 0.0) return null
+        return d
+    }
+
     private fun safeNowIso(): String = try {
         OpenDesignSidecar.utcTimestamp(nowIso())
     } catch (_: Throwable) {
@@ -884,6 +1186,9 @@ class OpenDesignService(
 
     companion object {
         private const val PROBE_MAX_BYTES = 4L * 1024 * 1024
+        private val subtitleFiles = setOf(
+            "subtitles.srt", "subtitles.jsonl", "subtitles_source.srt", "subtitles_source.jsonl",
+        )
         const val PROBE_TOTAL_BUDGET_MS = 20_000L
 
         fun classpathBundledCatalog(): String? = try {

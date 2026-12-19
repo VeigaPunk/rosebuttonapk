@@ -254,7 +254,7 @@ class OpenDesignTransportTest {
             val req = server.requests[0]
             assertEquals("GET", req.method)
             assertEquals("/api/v1/media/models", req.path)
-            assertEquals("expand=schema&include_audio=false", req.query)
+            assertEquals("expand=schema&include_audio=true", req.query)
             assertEquals("Bearer canary-key", req.header("Authorization"))
             assertEquals(null, req.header("Idempotency-Key"))
 
@@ -282,12 +282,6 @@ class OpenDesignTransportTest {
                 sleeper = {},
             )
             val prepared = preparedFlare()
-            val localRefPrepared = OpenDesignWire.buildForSubmit(
-                catalog,
-                """{"model":"gpt-image-2.6-flare","prompt":"x","references":["local.png"],"confirm":true}""",
-            )
-            expectError(OpenDesignCodes.INVALID_ARGUMENTS) { client.submit(localRefPrepared) }
-            assertEquals(0, server.requests.size)
             val first = client.submit(prepared)
             val second = client.submit(prepared)
             assertEquals("task-1", first.taskId)

@@ -32,7 +32,10 @@ class OpenDesignWireTest {
              "outputFormat":"png","n":1,"size":null,"seed":null,"mask":null,"markup":null,"extra":{}}
         """.trimIndent()
         val result = OpenDesignWire.dryRun(catalog, request)
-        assertEquals(setOf("ok", "dryRun", "route", "body", "estimated_usd", "price"), result.keys)
+        assertEquals(
+            setOf("ok", "dryRun", "kind", "model", "route", "body", "uploads", "estimated_usd", "price"),
+            result.keys,
+        )
         assertEquals(true, result["ok"])
         assertEquals(true, result["dryRun"])
         assertEquals("POST /api/v1/media/images/generations", result["route"])

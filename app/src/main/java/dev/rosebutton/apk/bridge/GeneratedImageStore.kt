@@ -56,10 +56,65 @@ object GeneratedImageRoute {
     }
 }
 
+/** Byte-range decision for the same-origin generated media route (HEAD/GET). */
+data class GeneratedRangeResult(
+    val status: Int,
+    val start: Long,
+    val endInclusive: Long,
+    val length: Long,
+)
+
+/** Kind-aware route helpers plus Range support hooks for `/opendesign/generated/<id>`. */
+object GeneratedMediaRoute {
+    const val PREFIX = GeneratedImageRoute.PREFIX
+    val ID_REGEX = GeneratedImageRoute.ID_REGEX
+
+    fun isValidId(id: String?): Boolean = GeneratedImageRoute.isValidId(id)
+
+    fun publicUrl(id: String): String = GeneratedImageRoute.publicUrl(id)
+
+    fun resolve(url: String, method: String): GeneratedRouteMatch = GeneratedImageRoute.resolve(url, method)
+
+    fun supportsRange(mime: String): Boolean =
+        mime.startsWith("video/") || mime.startsWith("audio/")
+
+    /**
+     * Parses a single `Range: bytes=...` header. Returns 200 (full body), 206 (partial) or
+     * 416 (invalid/unsatisfiable); multi-range requests are rejected as 416.
+     */
+    fun parseRange(header: String?, totalBytes: Long): GeneratedRangeResult {
+        if (header == null || header.isBlank()) {
+            return GeneratedRangeResult(200, 0L, totalBytes - 1L, totalBytes)
+        }
+        if (totalBytes <= 0L) return GeneratedRangeResult(416, 0L, -1L, 0L)
+        val spec = header.trim()
+        if (!spec.lowercase().startsWith("bytes=")) return GeneratedRangeResult(416, 0L, -1L, 0L)
+        val body = spec.substring(6).trim()
+        if (body.isEmpty() || body.contains(',')) return GeneratedRangeResult(416, 0L, -1L, 0L)
+        val dash = body.indexOf('-')
+        if (dash < 0) return GeneratedRangeResult(416, 0L, -1L, 0L)
+        val startRaw = body.substring(0, dash).trim()
+        val endRaw = body.substring(dash + 1).trim()
+        if (startRaw.isEmpty()) {
+            val suffix = endRaw.toLongOrNull() ?: return GeneratedRangeResult(416, 0L, -1L, 0L)
+            if (suffix <= 0L) return GeneratedRangeResult(416, 0L, -1L, 0L)
+            val start = maxOf(0L, totalBytes - suffix)
+            return GeneratedRangeResult(206, start, totalBytes - 1L, totalBytes - start)
+        }
+        val start = startRaw.toLongOrNull() ?: return GeneratedRangeResult(416, 0L, -1L, 0L)
+        if (start < 0L || start >= totalBytes) return GeneratedRangeResult(416, 0L, -1L, 0L)
+        val end = if (endRaw.isEmpty()) totalBytes - 1L else (endRaw.toLongOrNull() ?: return GeneratedRangeResult(416, 0L, -1L, 0L))
+        if (end < start) return GeneratedRangeResult(416, 0L, -1L, 0L)
+        val clamped = minOf(end, totalBytes - 1L)
+        return GeneratedRangeResult(206, start, clamped, clamped - start + 1L)
+    }
+}
+
 /**
- * App-private generated image store: `root/<id>/image.<ext>` plus
- * `image.<ext>.generation.json` provenance sidecar. Reads validate sidecars and image magic;
- * callers never receive paths derived from unvalidated input.
+ * App-private generated media store: `root/<id>/<kind>.<ext>` plus
+ * `<kind>.<ext>.generation.json` provenance sidecar, where `<kind>` is one of
+ * image|video|audio|asset. Reads validate sidecars and per-kind magic; callers never
+ * receive paths derived from unvalidated input.
  */
 class GeneratedImageStore(private val root: File) {
     data class StoredImage(
@@ -75,6 +130,8 @@ class GeneratedImageStore(private val root: File) {
         val model: String,
         val prompt: String,
         val sidecar: LinkedHashMap<String, Any?>,
+        val kind: String = "image",
+        val durationSeconds: Double? = null,
     )
 
     fun ensureGenerationDir(id: String): File {
@@ -118,8 +175,9 @@ class GeneratedImageStore(private val root: File) {
         if (dirCanonical.parentFile != canonicalRoot) return null
         val files = dirCanonical.listFiles() ?: return null
         val candidates = files.filter { file ->
-            file.isFile && !Files.isSymbolicLink(file.toPath()) && file.name.startsWith("image.") &&
-                !file.name.endsWith(".generation.json")
+            file.isFile && !Files.isSymbolicLink(file.toPath()) &&
+                !file.name.endsWith(".generation.json") &&
+                storeKinds.any { file.name.startsWith("$it.") }
         }.sortedBy { it.name }
         for (imageFile in candidates) {
             val sidecarFile = File(dirCanonical, imageFile.name + ".generation.json")
@@ -143,6 +201,7 @@ class GeneratedImageStore(private val root: File) {
 
     fun metaMap(stored: StoredImage): LinkedHashMap<String, Any?> = Json.obj(
         "id" to stored.id,
+        "kind" to stored.kind,
         "created_at" to stored.createdAt,
         "model" to stored.model,
         "prompt" to truncateCodePoints(stored.prompt, 200),
@@ -151,17 +210,20 @@ class GeneratedImageStore(private val root: File) {
         "sha256" to stored.sha256,
         "width" to stored.width,
         "height" to stored.height,
+        "duration_seconds" to stored.durationSeconds,
         "url" to GeneratedImageRoute.publicUrl(stored.id),
     )
 
     fun assetMap(stored: StoredImage): LinkedHashMap<String, Any?> = Json.obj(
         "id" to stored.id,
+        "kind" to stored.kind,
         "name" to stored.file.name,
         "mime" to stored.mime,
         "bytes" to stored.bytes,
         "sha256" to stored.sha256,
         "width" to stored.width,
         "height" to stored.height,
+        "duration_seconds" to stored.durationSeconds,
         "url" to GeneratedImageRoute.publicUrl(stored.id),
         "sidecar" to stored.sidecar,
     )
@@ -179,7 +241,10 @@ class GeneratedImageStore(private val root: File) {
             return null
         }
         if (OpenDesignParse.asInt(sidecar["schema_version"]) != OpenDesignSidecar.SCHEMA_VERSION) return null
-        if (OpenDesignParse.asString(sidecar["kind"]) != "image") return null
+        val kind = OpenDesignParse.asString(sidecar["kind"]) ?: return null
+        if (kind !in storeKinds) return null
+        val prefix = imageFile.name.substringBefore('.')
+        if (prefix != kind) return null
         if (OpenDesignParse.asBoolean(sidecar["synthetic"]) != true) return null
         val output = OpenDesignParse.asMap(sidecar["output"]) ?: return null
         if (OpenDesignParse.asString(output["name"]) != imageFile.name) return null
@@ -188,17 +253,33 @@ class GeneratedImageStore(private val root: File) {
         val sha = OpenDesignParse.asString(output["sha256"]) ?: return null
         if (!Regex("^[0-9a-f]{64}$").matches(sha)) return null
         val mime = mimeForFileName(imageFile.name) ?: return null
-        val prefix = sniffFilePrefix(imageFile, OpenDesignImages.PREFIX_BYTES) ?: return null
-        if (OpenDesignImages.sniffMime(prefix) != mime) return null
-        val dims = OpenDesignImages.dimensions(mime, prefix) ?: return null
-        if (dims.width <= 0 || dims.height <= 0) return null
+        val info = OpenDesignMedia.probeFile(imageFile, kind) ?: return null
+        if (info.mime != mime) return null
         if (sha256File(imageFile) != sha) return null
         val width = OpenDesignParse.asInt(output["width"])
         val height = OpenDesignParse.asInt(output["height"])
+        val duration = OpenDesignParse.asDouble(output["duration_seconds"])
         if (width != null && width <= 0) return null
         if (height != null && height <= 0) return null
-        if (width != null && width != dims.width) return null
-        if (height != null && height != dims.height) return null
+        if (duration != null && duration <= 0.0) return null
+        when (kind) {
+            "image" -> {
+                if (info.width == null || info.height == null) return null
+                if (width != null && width != info.width) return null
+                if (height != null && height != info.height) return null
+            }
+            "video" -> {
+                if (info.width != null && width != null && width != info.width) return null
+                if (info.height != null && height != null && height != info.height) return null
+                if (info.durationSeconds != null && duration != null &&
+                    kotlin.math.abs(info.durationSeconds - duration) > 0.05) return null
+            }
+            "audio" -> {
+                if (info.durationSeconds != null && duration != null &&
+                    kotlin.math.abs(info.durationSeconds - duration) > 0.05) return null
+            }
+            "asset" -> Unit
+        }
         val request = OpenDesignParse.asMap(sidecar["request"])
         val createdAt = OpenDesignParse.asString(sidecar["finished_at"])
             ?: OpenDesignParse.asString(sidecar["started_at"])
@@ -212,12 +293,14 @@ class GeneratedImageStore(private val root: File) {
             mime = mime,
             bytes = bytes,
             sha256 = sha,
-            width = width,
-            height = height,
+            width = width ?: info.width,
+            height = height ?: info.height,
             createdAt = createdAt,
             model = model,
             prompt = prompt,
             sidecar = sidecar,
+            kind = kind,
+            durationSeconds = duration ?: info.durationSeconds,
         )
     }
 
@@ -243,6 +326,8 @@ class GeneratedImageStore(private val root: File) {
     }
 
     companion object {
+        val storeKinds = setOf("image", "video", "audio", "asset")
+
         fun mimeForFileName(name: String): String? {
             val dot = name.lastIndexOf('.')
             if (dot <= 0 || dot == name.length - 1) return null
@@ -250,6 +335,22 @@ class GeneratedImageStore(private val root: File) {
                 "png" -> "image/png"
                 "jpg", "jpeg" -> "image/jpeg"
                 "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                "mp4" -> "video/mp4"
+                "mov" -> "video/quicktime"
+                "webm" -> "video/webm"
+                "wav" -> "audio/wav"
+                "mp3" -> "audio/mpeg"
+                "ogg", "opus" -> "audio/ogg"
+                "aac" -> "audio/aac"
+                "flac" -> "audio/flac"
+                "glb" -> "model/gltf-binary"
+                "gltf" -> "model/gltf+json"
+                "obj" -> "model/obj"
+                "fbx" -> "model/fbx"
+                "stl" -> "model/stl"
+                "usdz" -> "model/vnd.usdz+zip"
+                "zip" -> "application/zip"
                 else -> null
             }
         }
@@ -258,6 +359,22 @@ class GeneratedImageStore(private val root: File) {
             "image/png" -> "png"
             "image/jpeg" -> "jpg"
             "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "video/mp4" -> "mp4"
+            "video/quicktime" -> "mov"
+            "video/webm" -> "webm"
+            "audio/wav", "audio/x-wav", "audio/wave" -> "wav"
+            "audio/mpeg", "audio/mp3" -> "mp3"
+            "audio/ogg", "audio/opus" -> "ogg"
+            "audio/aac" -> "aac"
+            "audio/flac" -> "flac"
+            "model/gltf-binary" -> "glb"
+            "model/gltf+json" -> "gltf"
+            "model/obj" -> "obj"
+            "model/fbx" -> "fbx"
+            "model/stl" -> "stl"
+            "model/vnd.usdz+zip" -> "usdz"
+            "application/zip" -> "zip"
             else -> null
         }
 
