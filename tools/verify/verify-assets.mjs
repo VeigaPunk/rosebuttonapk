@@ -20,6 +20,7 @@ const REQUIRED_PAGES = [
   'rosebuttonxxt/index.html',
   'bridge/index.html',
   'studio/index.html',
+  'direction/index.html',
 ];
 
 const ALLOWED_HOSTS = new Set([
@@ -82,13 +83,14 @@ function usage() {
   return `Usage: verify-assets.mjs [options]
 
 Verifies app/src/main/assets for the rosebuttonapk APK WebView:
-  - required pages rosebutton/index.html, rosebuttonxxt/index.html, bridge/index.html, studio/index.html
+  - required pages rosebutton/index.html, rosebuttonxxt/index.html, bridge/index.html, studio/index.html, direction/index.html
   - local script/import/stylesheet/inline-style references exist; xxt page uses a real local JS module
   - no byte-identical duplicate asset files (shared fonts/licenses live once)
   - no external https?:// hosts (allowed: appassets.androidplatform.net, 127.0.0.1,
     localhost, 10.0.2.2, www.w3.org)
   - JS syntax (CommonJS/script first, ES module fallback)
-  - bridge dashboard and studio page reference RosebuttonNative
+  - bridge dashboard, studio page and direction page reference RosebuttonNative
+  - direction page carries the exact contract CSP, required HTML controls and native wiring/module imports
   - studio imports the optional self-improve engine when assets/self-improve/engine.mjs is present
   - in-process static server serves pages and referenced assets with correct MIME
 
@@ -671,8 +673,7 @@ function stripCommentsForScan(ext, text) {
   if (ext === '.html' || ext === '.htm') {
     return text
       .replace(/<!--[\s\S]*?-->/g, blank)
-      .replace(/<link\b[^>]*\brel\s*=\s*["']?canonical["']?[^>]*>/gi, blank)
-      .replace(/<meta\b[^>]*>/gi, blank);
+      .replace(/<link\b[^>]*\brel\s*=\s*["']?canonical["']?[^>]*>/gi, blank);
   }
   return text;
 }
@@ -695,8 +696,10 @@ function findExternalUrls(files) {
     const scanned = stripCommentsForScan(ext, text);
     const lines = scanned.split(/\r?\n/);
     for (let lineNo = 0; lineNo < lines.length; lineNo += 1) {
-      // Ignore data: URIs (mask them before scanning for http(s) URLs).
-      const masked = lines[lineNo].replace(/data:[^\s"'`<>)]+/gi, (m) => ' '.repeat(m.length));
+      // Decode HTML entities so numeric/entity-obfuscated URLs (e.g. meta refresh) are scanned,
+      // then ignore data: URIs before scanning for http(s) URLs.
+      const decodedLine = ext === '.html' || ext === '.htm' ? decodeEntities(lines[lineNo]) : lines[lineNo];
+      const masked = decodedLine.replace(/data:[^\s"'`<>)]+/gi, (m) => ' '.repeat(m.length));
       const seen = new Set();
       for (const re of [absoluteRe, protocolRelativeRe]) {
         re.lastIndex = 0;
@@ -920,7 +923,7 @@ function encodeRoute(relPosix) {
 async function checkStaticServer(assetsDir, graphs) {
   const checks = [];
   const mimeProblems = [];
-  for (const ext of ['.html', '.js', '.css', '.png', '.svg', '.woff2', '.json', '.webmanifest']) {
+  for (const ext of Object.keys(EXPECTED_MEDIA_TYPES)) {
     const actual = mediaTypeOf(contentTypeFor(`probe${ext}`));
     if (actual !== EXPECTED_MEDIA_TYPES[ext]) {
       mimeProblems.push(`${ext}: ${actual || '<empty>'} (expected ${EXPECTED_MEDIA_TYPES[ext]})`);
@@ -931,7 +934,7 @@ async function checkStaticServer(assetsDir, graphs) {
     status: mimeProblems.length === 0 ? 'PASS' : 'FAIL',
     detail:
       mimeProblems.length === 0
-        ? 'server MIME table matches contract types (html/js/css/png/svg/woff2/json/webmanifest)'
+        ? `server MIME table matches contract types (${Object.keys(EXPECTED_MEDIA_TYPES).length} extensions)`
         : mimeProblems.join('; '),
   });
   let started;
@@ -1011,8 +1014,8 @@ async function checkStaticServer(assetsDir, graphs) {
       try {
         const { status } = await rawHttpGet(started.port, probe);
         probeDetails.push(`${probe} -> ${status}`);
-        if (status < 400 || status >= 600) {
-          traversalFailures.push(`${probe} returned HTTP ${status}`);
+        if (status !== 403 && status !== 404) {
+          traversalFailures.push(`${probe} returned HTTP ${status} (expected 403 or 404)`);
         }
       } catch (err) {
         traversalFailures.push(`${probe}: request failed (${clip(err.message, 120)})`);
@@ -1041,7 +1044,7 @@ async function runVerification({ assetsDir, checks }) {
     if (err && err.code === 'ENOENT') {
       checks.push({
         id: 'assets.present',
-        status: 'SKIP',
+        status: 'FAIL',
         detail: `assets directory not found: ${assetsDir}`,
       });
       return;
@@ -1309,6 +1312,124 @@ async function runVerification({ assetsDir, checks }) {
         detail: `identifier RosebuttonNative found in: ${hits.join(', ')}`,
       });
     }
+  }
+
+  // 8b) Direction page: RosebuttonNative wiring, exact CSP, HTML controls, native method
+  // references and module imports (including the statically imported self-improve engine).
+  const directionGraph = graphs.get('direction/index.html');
+  if (!directionGraph || !directionGraph.pageExists) {
+    for (const id of [
+      'direction.rosebutton_native',
+      'direction.csp',
+      'direction.html_controls',
+      'direction.page_markers',
+    ]) {
+      checks.push({
+        id,
+        status: 'FAIL',
+        detail: 'direction/index.html missing; cannot verify direction page contract',
+      });
+    }
+  } else {
+    const directionSources = [{ label: 'direction/index.html', content: directionGraph.pageContent }];
+    const directionScripts = [];
+    for (const [rel, exists] of [...directionGraph.localScripts.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      if (!exists) continue;
+      let content = directionGraph.contents.get(rel);
+      if (content === undefined) {
+        try {
+          content = fs.readFileSync(relAbs(assetsDir, rel), 'utf8');
+        } catch {
+          continue;
+        }
+      }
+      directionSources.push({ label: rel, content });
+      if (rel.startsWith('direction/')) directionScripts.push({ label: rel, content });
+    }
+    const directionHits = directionSources
+      .filter((src) => /\bRosebuttonNative\b/.test(src.content))
+      .map((src) => src.label);
+    checks.push({
+      id: 'direction.rosebutton_native',
+      status: directionHits.length > 0 ? 'PASS' : 'FAIL',
+      detail: directionHits.length > 0
+        ? `identifier RosebuttonNative found in: ${directionHits.join(', ')}`
+        : `identifier RosebuttonNative not found in direction/index.html or referenced scripts (${
+            directionSources.map((s) => s.label).join(', ')
+          })`,
+    });
+
+    const expectedCsp =
+      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; " +
+      "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'none'; base-uri 'none'; form-action 'none'";
+    const cspTagMatch = /<meta\b[^>]*\bhttp-equiv\s*=\s*["']?Content-Security-Policy["']?[^>]*>/i.exec(directionGraph.pageContent);
+    const cspTag = cspTagMatch ? cspTagMatch[0] : '';
+    const cspContentMatch = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(cspTag);
+    const actualCsp = String(cspContentMatch ? (cspContentMatch[1] ?? cspContentMatch[2] ?? '') : '').replace(/\s+/g, ' ').trim();
+    checks.push({
+      id: 'direction.csp',
+      status: actualCsp === expectedCsp ? 'PASS' : 'FAIL',
+      detail: actualCsp === expectedCsp
+        ? 'direction/index.html CSP meta matches CONTRACT-ROUND3 §1.10 exactly'
+        : `direction CSP mismatch: ${actualCsp ? clip(actualCsp, 240) : '<missing meta http-equiv="Content-Security-Policy">'}`,
+    });
+
+    const html = directionGraph.pageContent;
+    const escapeRe = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const hasAttr = (name, value) => new RegExp(`\\b${name}\\s*=\\s*["']${escapeRe(value)}["']`).test(html);
+    const requiredDirectionIds = [
+      'plan-platform', 'role-cover', 'role-clip', 'role-music_cover', 'role-music_wrap', 'role-audio',
+      'plan-card', 'gen-kind', 'gen-model', 'gen-prompt', 'gen-dry-run', 'gen-confirm', 'gen-generate',
+      'gen-task', 'budget-usd', 'budget-save', 'library-list', 'disclosure-panel',
+      'spatial-snapshot', 'spatial-grid', 'spatial-output', 'section-self-improve', 'si-run', 'si-adversarial',
+    ];
+    const missingDirectionIds = requiredDirectionIds.filter((id) => !hasAttr('id', id) && !hasAttr('data-testid', id));
+    const inlineDirectionScripts = extractHtmlRefs(html).inlineScripts.length;
+    const hasStudioLink = /<a\b[^>]*\bhref\s*=\s*["']\.\.\/studio\/index\.html["'][^>]*>/i.test(html);
+    const htmlControlProblems = [];
+    if (missingDirectionIds.length) htmlControlProblems.push(`missing controls: ${missingDirectionIds.join(', ')}`);
+    if (inlineDirectionScripts > 0) htmlControlProblems.push(`${inlineDirectionScripts} inline <script> block(s)`);
+    if (!hasStudioLink) htmlControlProblems.push('missing <a href="../studio/index.html"> back-link');
+    checks.push({
+      id: 'direction.html_controls',
+      status: htmlControlProblems.length === 0 ? 'PASS' : 'FAIL',
+      detail: htmlControlProblems.length === 0
+        ? `direction HTML exposes ${requiredDirectionIds.length} required controls, studio back-link and no inline scripts`
+        : `direction HTML problems: ${htmlControlProblems.join('; ')}`,
+    });
+
+    const directionScriptText = directionScripts.map((src) => src.content).join('\n');
+    const requiredDirectionMethods = [
+      'directionPlatforms', 'directionPlan', 'directionSpatial',
+      'openDesignCatalog', 'openDesignDryRun', 'openDesignBudget', 'openDesignSaveBudget',
+      'openDesignSubmit', 'openDesignTaskStatus',
+      'openDesignMediaList', 'openDesignMediaMeta', 'openDesignExportMedia',
+      'openDesignMediaVerify', 'openDesignNormalizeMedia',
+      'spatial',
+    ];
+    const missingDirectionMethods = requiredDirectionMethods.filter((method) => {
+      const re = new RegExp(`["'\`]${escapeRe(method)}["'\`]`);
+      return !re.test(directionScriptText);
+    });
+    const importedModules = new Set(directionGraph.imports.map((edge) => edge.resolved));
+    const requiredDirectionImports = [
+      'direction/platforms-data.js',
+      'studio/models-data.js',
+      'rosebuttonxxt/src/color/index.js',
+      'rosebuttonxxt/xxt-png.mjs',
+      'self-improve/engine.mjs',
+    ];
+    const missingDirectionImports = requiredDirectionImports.filter((rel) => !importedModules.has(rel));
+    const markerProblems = [];
+    if (missingDirectionMethods.length) markerProblems.push(`missing native method refs: ${missingDirectionMethods.join(', ')}`);
+    if (missingDirectionImports.length) markerProblems.push(`missing local imports: ${missingDirectionImports.join(', ')}`);
+    checks.push({
+      id: 'direction.page_markers',
+      status: markerProblems.length === 0 ? 'PASS' : 'FAIL',
+      detail: markerProblems.length === 0
+        ? `direction wiring references ${requiredDirectionMethods.length} native methods and imports ${requiredDirectionImports.join(', ')}`
+        : `direction wiring problems: ${markerProblems.join('; ')}`,
+    });
   }
 
   // 9) Optional self-improve engine: required only when assets/self-improve/engine.mjs exists.
