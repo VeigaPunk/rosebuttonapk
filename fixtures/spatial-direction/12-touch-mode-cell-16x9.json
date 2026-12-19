@@ -1,0 +1,73 @@
+{
+  "name": "12-touch-mode-cell-16x9",
+  "description": "mode=cell quantizes explicit touch to the 3x3 cell center on a 16:9 target",
+  "input": {
+    "snapshot": {},
+    "target": {
+      "width": 1920,
+      "height": 1080
+    },
+    "touch": {
+      "norm_x": 0.36,
+      "norm_y": 0.46
+    },
+    "mode": "cell"
+  },
+  "expected": {
+    "ok": true,
+    "source": "touch",
+    "focal": {
+      "x": 0.5,
+      "y": 0.5
+    },
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "w": 1920,
+      "h": 1080
+    },
+    "zoom": 1,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": {
+      "col": 1,
+      "row": 1
+    },
+    "target": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"touch\",\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":1,\"row\":1},\"target\":{\"width\":1920,\"height\":1080}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 1080
+      },
+      "zoom": 1,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": {
+        "col": 1,
+        "row": 1
+      },
+      "source": "touch"
+    },
+    "snapshot": {}
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":1,\"row\":1},\"source\":\"touch\"},\"snapshot\":{}}"
+}

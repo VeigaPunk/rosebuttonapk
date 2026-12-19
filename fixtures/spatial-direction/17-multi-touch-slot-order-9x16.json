@@ -1,0 +1,168 @@
+{
+  "name": "17-multi-touch-slot-order-9x16",
+  "description": "Unsorted touches select the lowest slot and its 3x3 cell center",
+  "input": {
+    "snapshot": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 1,
+          "id": 7,
+          "raw_x": 1728,
+          "raw_y": 540,
+          "norm_x": 0.9,
+          "norm_y": 0.5,
+          "cell_x": 2,
+          "cell_y": 1,
+          "zone": "right"
+        },
+        {
+          "slot": 0,
+          "id": 3,
+          "raw_x": 192,
+          "raw_y": 216,
+          "norm_x": 0.1,
+          "norm_y": 0.2,
+          "cell_x": 0,
+          "cell_y": 0,
+          "zone": "top-left"
+        }
+      ]
+    },
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "dualsense",
+    "focal": {
+      "x": 0.16666666666666666,
+      "y": 0.16666666666666666
+    },
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "w": 1080,
+      "h": 1920
+    },
+    "zoom": 1,
+    "nav": "none",
+    "pan": {
+      "dx": -0.01,
+      "dy": 0
+    },
+    "grid": {
+      "col": 0,
+      "row": 0
+    },
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"dualsense\",\"focal\":{\"x\":0.16666666666666666,\"y\":0.16666666666666666},\"crop\":{\"x\":0,\"y\":0,\"w\":1080,\"h\":1920},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":-0.01,\"dy\":0},\"grid\":{\"col\":0,\"row\":0},\"target\":{\"width\":1080,\"height\":1920}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.16666666666666666,
+        "y": 0.16666666666666666
+      },
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 1080,
+        "h": 1920
+      },
+      "zoom": 1,
+      "nav": "none",
+      "pan": {
+        "dx": -0.01,
+        "dy": 0
+      },
+      "grid": {
+        "col": 0,
+        "row": 0
+      },
+      "source": "dualsense"
+    },
+    "snapshot": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 1,
+          "id": 7,
+          "raw_x": 1728,
+          "raw_y": 540,
+          "norm_x": 0.9,
+          "norm_y": 0.5,
+          "cell_x": 2,
+          "cell_y": 1,
+          "zone": "right"
+        },
+        {
+          "slot": 0,
+          "id": 3,
+          "raw_x": 192,
+          "raw_y": 216,
+          "norm_x": 0.1,
+          "norm_y": 0.2,
+          "cell_x": 0,
+          "cell_y": 0,
+          "zone": "top-left"
+        }
+      ]
+    }
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.16666666666666666,\"y\":0.16666666666666666},\"crop\":{\"x\":0,\"y\":0,\"w\":1080,\"h\":1920},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":-0.01,\"dy\":0},\"grid\":{\"col\":0,\"row\":0},\"source\":\"dualsense\"},\"snapshot\":{\"window_ms\":200,\"transport\":\"usb\",\"rate_hz\":249.66499034458863,\"reports\":50,\"pose\":{\"pitch_deg\":-9.85400256278401,\"roll_deg\":-0.2726688296851035,\"tilt\":\"flat face up\"},\"nav\":\"none\",\"sticks\":{\"left\":{\"dir\":\"none\",\"magnitude\":0.0078125,\"x\":-0.0078125,\"y\":0},\"right\":{\"dir\":\"none\",\"magnitude\":0.028168369339562415,\"x\":-0.015625,\"y\":0.0234375}},\"dpad\":\"none\",\"touches\":[{\"slot\":1,\"id\":7,\"raw_x\":1728,\"raw_y\":540,\"norm_x\":0.9,\"norm_y\":0.5,\"cell_x\":2,\"cell_y\":1,\"zone\":\"right\"},{\"slot\":0,\"id\":3,\"raw_x\":192,\"raw_y\":216,\"norm_x\":0.1,\"norm_y\":0.2,\"cell_x\":0,\"cell_y\":0,\"zone\":\"top-left\"}]}}"
+}

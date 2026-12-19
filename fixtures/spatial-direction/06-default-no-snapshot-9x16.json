@@ -1,0 +1,62 @@
+{
+  "name": "06-default-no-snapshot-9x16",
+  "description": "Empty snapshot without touch falls back to source default, focal center, zoom 1.0, grid null",
+  "input": {
+    "snapshot": {},
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "default",
+    "focal": {
+      "x": 0.5,
+      "y": 0.5
+    },
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "w": 1080,
+      "h": 1920
+    },
+    "zoom": 1,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": null,
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"default\",\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1080,\"h\":1920},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"target\":{\"width\":1080,\"height\":1920}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 1080,
+        "h": 1920
+      },
+      "zoom": 1,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": null,
+      "source": "default"
+    },
+    "snapshot": {}
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1080,\"h\":1920},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"source\":\"default\"},\"snapshot\":{}}"
+}

@@ -1,0 +1,146 @@
+{
+  "name": "09-touch-snapshot-cell-9x16",
+  "description": "DualSense touchpad right cell centers focal at (5/6, 1/2) with grid {col:2,row:1}",
+  "input": {
+    "snapshot": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 1919,
+          "raw_y": 540,
+          "norm_x": 0.9994791666666667,
+          "norm_y": 0.5,
+          "cell_x": 2,
+          "cell_y": 1,
+          "zone": "right"
+        }
+      ]
+    },
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "dualsense",
+    "focal": {
+      "x": 0.8333333333333334,
+      "y": 0.5
+    },
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "w": 1080,
+      "h": 1920
+    },
+    "zoom": 1,
+    "nav": "none",
+    "pan": {
+      "dx": -0.01,
+      "dy": 0
+    },
+    "grid": {
+      "col": 2,
+      "row": 1
+    },
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"dualsense\",\"focal\":{\"x\":0.8333333333333334,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1080,\"h\":1920},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":-0.01,\"dy\":0},\"grid\":{\"col\":2,\"row\":1},\"target\":{\"width\":1080,\"height\":1920}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.8333333333333334,
+        "y": 0.5
+      },
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 1080,
+        "h": 1920
+      },
+      "zoom": 1,
+      "nav": "none",
+      "pan": {
+        "dx": -0.01,
+        "dy": 0
+      },
+      "grid": {
+        "col": 2,
+        "row": 1
+      },
+      "source": "dualsense"
+    },
+    "snapshot": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 0,
+          "raw_x": 1919,
+          "raw_y": 540,
+          "norm_x": 0.9994791666666667,
+          "norm_y": 0.5,
+          "cell_x": 2,
+          "cell_y": 1,
+          "zone": "right"
+        }
+      ]
+    }
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.8333333333333334,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1080,\"h\":1920},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":-0.01,\"dy\":0},\"grid\":{\"col\":2,\"row\":1},\"source\":\"dualsense\"},\"snapshot\":{\"window_ms\":200,\"transport\":\"usb\",\"rate_hz\":249.66499034458863,\"reports\":50,\"pose\":{\"pitch_deg\":-9.85400256278401,\"roll_deg\":-0.2726688296851035,\"tilt\":\"flat face up\"},\"nav\":\"none\",\"sticks\":{\"left\":{\"dir\":\"none\",\"magnitude\":0.0078125,\"x\":-0.0078125,\"y\":0},\"right\":{\"dir\":\"none\",\"magnitude\":0.028168369339562415,\"x\":-0.015625,\"y\":0.0234375}},\"dpad\":\"none\",\"touches\":[{\"slot\":0,\"id\":0,\"raw_x\":1919,\"raw_y\":540,\"norm_x\":0.9994791666666667,\"norm_y\":0.5,\"cell_x\":2,\"cell_y\":1,\"zone\":\"right\"}]}}"
+}

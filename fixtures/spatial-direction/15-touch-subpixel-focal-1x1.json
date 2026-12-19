@@ -1,0 +1,72 @@
+{
+  "name": "15-touch-subpixel-focal-1x1",
+  "description": "Subpixel touch norm (1/1920) emits ECMAScript decimal JSON, not Java E-4 exponent",
+  "input": {
+    "snapshot": {},
+    "target": {
+      "width": 1920,
+      "height": 1080
+    },
+    "touch": {
+      "norm_x": 0.0005208333333333333,
+      "norm_y": 0.5
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "touch",
+    "focal": {
+      "x": 0.0005208333333333333,
+      "y": 0.5
+    },
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "w": 1920,
+      "h": 1080
+    },
+    "zoom": 1,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": {
+      "col": 0,
+      "row": 1
+    },
+    "target": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"touch\",\"focal\":{\"x\":0.0005208333333333333,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":0,\"row\":1},\"target\":{\"width\":1920,\"height\":1080}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.0005208333333333333,
+        "y": 0.5
+      },
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 1080
+      },
+      "zoom": 1,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": {
+        "col": 0,
+        "row": 1
+      },
+      "source": "touch"
+    },
+    "snapshot": {}
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.0005208333333333333,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":0,\"row\":1},\"source\":\"touch\"},\"snapshot\":{}}"
+}
