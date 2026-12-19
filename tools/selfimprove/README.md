@@ -21,9 +21,11 @@ import {
 } from "../self-improve/engine.mjs";
 ```
 
-### `listStrategies()`
+### `listStrategies(options?)`
 
-Returns a fresh array of four frozen descriptors (mutating the result cannot poison later calls):
+Returns a fresh array of four frozen descriptors by default (mutating the result cannot poison later
+calls). `listStrategies({extended: true})` returns all six descriptors, appending the additive
+`cover-grid-v1` (`cover`) and `palette-extract-v1` (`palette`) strategies after the base four:
 
 | id | target | summary |
 |---|---|---|
@@ -31,6 +33,8 @@ Returns a fresh array of four frozen descriptors (mutating the result cannot poi
 | `pixel-cache-v1` | `pixel` | Decodes the base64 RGBA buffer once and samples whole-pixel coordinates with bounds checks instead of re-decoding per sample. |
 | `pixel-slice-v1` | `pixel` | Validates the buffer length once and lazily decodes only the base64 quanta covering each requested pixel, caching four RGBA bytes per coordinate. |
 | `pixel-sextet-v1` | `pixel` | Validates the buffer length once, decodes only the two base64 quanta covering each requested pixel through a 128-entry sextet table, and caches packed RGBA words in a fixed 1024-slot direct-mapped table (no Map, no per-entry array, no full-buffer decode). |
+| `cover-grid-v1` | `cover` | Decodes the RGBA cover fixture once, computes the deterministic 8×8 integer cell-mean grid (canonical JSON digest) and returns fresh cell rows; only eligible when `fixtures.cover` is supplied. |
+| `palette-extract-v1` | `palette` | Decodes the coverage RGBA fixture once and extracts the deterministic exact-byte top-8 palette ordered by count descending then packed RGBA ascending; returns fresh entries; only eligible when `fixtures.palette` is supplied. |
 
 ### `runSelfImprove({color, fixtures?, rounds?, iterations?, now?, history?})`
 
@@ -51,11 +55,19 @@ Returns a fresh array of four frozen descriptors (mutating the result cannot poi
   with a combined sextet lookup, caches packed RGBA words in a fixed 1024-slot direct-mapped table
   (collisions simply fall back to re-decoding), and returns fresh `rgba` arrays, mirroring the
   same coordinate/bounds and base64/padding error messages.
-- `rounds` — integer `1..4`; default evaluates every eligible strategy in order: `color-memo-v1`,
-  then `pixel-cache-v1`, `pixel-slice-v1` and `pixel-sextet-v1` when `fixtures.pixel` is supplied.
-  `rounds: 2` (with a pixel fixture) evaluates `color-memo-v1` + `pixel-cache-v1`, `rounds: 3`
-  adds `pixel-slice-v1`, `rounds: 4` adds `pixel-sextet-v1`, and `rounds: 1` evaluates the color
-  strategy only. Each round evaluates the next eligible strategy.
+- `fixtures.cover` / `fixtures.palette` — RGBA cover fixtures
+  `{width, height, encodedRgba | rgba, goldenSha256?}`. `cover` requires at least 8×8 pixels and
+  computes the 8×8 integer cell-mean grid; `palette` extracts the exact-byte top-8 palette
+  (count descending, packed RGBA ascending tie-break). Both are opt-in: when supplied, the
+  matching strategy is appended to the eligible list and `rounds` accepts `1..6`; when absent,
+  existing `rounds` semantics remain `1..4`.
+- `rounds` — integer `1..4` (or `1..6` when cover/palette fixtures are supplied); default
+  evaluates every eligible strategy in order: `color-memo-v1`, then `pixel-cache-v1`,
+  `pixel-slice-v1` and `pixel-sextet-v1` when `fixtures.pixel` is supplied, then
+  `cover-grid-v1` when `fixtures.cover` is supplied and `palette-extract-v1` when
+  `fixtures.palette` is supplied. `rounds: 2` (with a pixel fixture) evaluates `color-memo-v1` +
+  `pixel-cache-v1`, `rounds: 3` adds `pixel-slice-v1`, `rounds: 4` adds `pixel-sextet-v1`, and
+  `rounds: 1` evaluates the color strategy only. Each round evaluates the next eligible strategy.
 - `iterations` — integer `1..256`, default `16`; operations per timed block. Pixel rounds use
   at least 64 operations per timed block (mirroring the host driver) so fast samplers stay above
   timer noise.
@@ -143,8 +155,15 @@ node tools/selfimprove/run.mjs --out /path/to/selfimprove-out
 node tools/selfimprove/run.mjs --candidate tools/selfimprove/candidates/<file>.mjs --out <dir>
 node tools/selfimprove/run.mjs --selftest --out <dir>
 node tools/selfimprove/run.mjs --require-isolation --out <dir>
+node tools/selfimprove/run.mjs --extended --rounds 6 --out <dir>
 node tools/selfimprove/gen-golden.mjs --check
 ```
+
+`--extended` derives the cover and palette RGBA fixtures from the verified committed `sample.png`
+(PNG sha256 and pixel points checked against `sample-golden.json`) and adds `cover-grid-v1` and
+`palette-extract-v1` to the four default rounds; `--rounds` then accepts `1..6`. The default run
+without `--extended` remains the original four strategies and summary keys, plus `cover: null`,
+`palette: null`, `extended: false` and the two golden digest fields under `fixtures`.
 
 Defaults: `--out selfimprove-out` under the repo root, synced
 `app/src/main/assets/rosebuttonxxt/src/color/index.js`, committed
@@ -227,7 +246,10 @@ stdout spoof rejection, import-time and call-time worker primitive tampering rej
 (including added-property and unlisted-builtin mutations), throwing candidate rejection, timeout
 kill, 37-notation corpus coverage rejection for partial corpora, tampered color-core golden
 mismatch, missing required isolation, non-finite/negative-zero metric rejection, pixel fixture
-tamper/empty-probe rejection and corrupt history fail-closed. Exits 0 only when every check passes.
+tamper/empty-probe rejection, corrupt history fail-closed, an extended six-round run keeping both
+`cover-grid-v1` and `palette-extract-v1`, and cover/palette golden-digest parity/tamper rejection
+(protocol digests accepted by the engine; wrong pins and malformed fixtures fail closed). Exits 0
+only when every check passes.
 
 ## Tests
 

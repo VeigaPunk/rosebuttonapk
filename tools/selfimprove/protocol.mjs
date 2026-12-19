@@ -773,6 +773,297 @@ export function createSextetPixelSampler(fixture) {
   };
 }
 
+// ---------------------------------------------------------------- cover + palette helpers
+
+export const COVER_GRID = 8;
+export const PALETTE_K = 8;
+
+function decodeRgbaSource(fixture) {
+  let bytes;
+  if (typeof fixture.encodedRgba === "string") {
+    bytes = decodeBase64Strict(fixture.encodedRgba);
+  } else {
+    const raw = fixture.rgba;
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length < 0) throw new Error("cover buffer must be encodedRgba or rgba");
+    bytes = new Uint8Array(length);
+    for (let i = 0; i < length; i += 1) bytes[i] = raw[i];
+  }
+  if (bytes.length !== fixture.width * fixture.height * 4) {
+    throw new Error("cover buffer length does not match width × height × 4");
+  }
+  return bytes;
+}
+
+export function computeCoverGridBytes(bytes, width, height) {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < COVER_GRID || height < COVER_GRID) {
+    throw new Error(`cover dimensions must be at least ${COVER_GRID}×${COVER_GRID}`);
+  }
+  const cells = [];
+  for (let row = 0; row < COVER_GRID; row += 1) {
+    const y0 = Math.floor((row * height) / COVER_GRID);
+    const y1 = Math.floor(((row + 1) * height) / COVER_GRID);
+    for (let col = 0; col < COVER_GRID; col += 1) {
+      const x0 = Math.floor((col * width) / COVER_GRID);
+      const x1 = Math.floor(((col + 1) * width) / COVER_GRID);
+      let sr = 0, sg = 0, sb = 0, sa = 0, count = 0;
+      for (let y = y0; y < y1; y += 1) {
+        let offset = (y * width + x0) * 4;
+        for (let x = x0; x < x1; x += 1) {
+          sr += bytes[offset]; sg += bytes[offset + 1]; sb += bytes[offset + 2]; sa += bytes[offset + 3];
+          offset += 4; count += 1;
+        }
+      }
+      if (count === 0) throw new Error("cover grid cell has no pixels");
+      cells.push({
+        row, col,
+        rgba: [Math.floor(sr / count), Math.floor(sg / count), Math.floor(sb / count), Math.floor(sa / count)],
+      });
+    }
+  }
+  return cells;
+}
+
+export function computePaletteBytes(bytes, width, height) {
+  const total = width * height;
+  const counts = new Map();
+  for (let i = 0; i < total; i += 1) {
+    const offset = i * 4;
+    const key = ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+    const current = counts.get(key);
+    counts.set(key, current === undefined ? 1 : current + 1);
+  }
+  const entries = [];
+  for (const [key, count] of counts) entries.push({ key, count });
+  entries.sort((left, right) => right.count - left.count || left.key - right.key);
+  return entries.slice(0, PALETTE_K).map(({ key, count }) => ({
+    rgba: [(key >>> 24) & 255, (key >>> 16) & 255, (key >>> 8) & 255, key & 255],
+    count,
+  }));
+}
+
+function cloneCoverGrid(grid) {
+  const out = new Array(grid.length);
+  for (let i = 0; i < grid.length; i += 1) {
+    const cell = grid[i];
+    out[i] = { row: cell.row, col: cell.col, rgba: cell.rgba.slice() };
+  }
+  return out;
+}
+
+function clonePalette(entries) {
+  const out = new Array(entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    out[i] = { rgba: entry.rgba.slice(), count: entry.count };
+  }
+  return out;
+}
+
+export function validateCoverGrid(grid, where, errors) {
+  if (!Array.isArray(grid)) { errors.push(`${where}: cover grid must be an array`); return false; }
+  if (grid.length !== COVER_GRID * COVER_GRID) {
+    errors.push(`${where}: cover grid must have ${COVER_GRID * COVER_GRID} cells`);
+    return false;
+  }
+  let ok = true;
+  for (let i = 0; i < grid.length; i += 1) {
+    const cell = grid[i];
+    const row = Math.floor(i / COVER_GRID), col = i % COVER_GRID;
+    if (!isPlainObject(cell)) { errors.push(`${where}: cell ${i} must be a plain object`); ok = false; continue; }
+    const keys = Object.keys(cell).sort().join(",");
+    if (keys !== "col,rgba,row") { errors.push(`${where}: cell ${i} keys must be row,col,rgba`); ok = false; continue; }
+    if (cell.row !== row || cell.col !== col) { errors.push(`${where}: cell ${i} has wrong row/col`); ok = false; }
+    const rgba = cell.rgba;
+    if (!Array.isArray(rgba) || rgba.length !== 4 || rgba.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) {
+      errors.push(`${where}: cell ${i} rgba must be 4 bytes`); ok = false;
+    }
+  }
+  return ok;
+}
+
+export function validatePalette(entries, where, errors, maxPixels) {
+  if (!Array.isArray(entries)) { errors.push(`${where}: palette must be an array`); return false; }
+  if (entries.length < 1 || entries.length > PALETTE_K) {
+    errors.push(`${where}: palette must have 1..${PALETTE_K} entries`);
+    return false;
+  }
+  let ok = true;
+  let previousCount = null, previousKey = null;
+  let total = 0;
+  const seen = new Set();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!isPlainObject(entry)) { errors.push(`${where}: palette[${i}] must be a plain object`); ok = false; continue; }
+    const keys = Object.keys(entry).sort().join(",");
+    if (keys !== "count,rgba") { errors.push(`${where}: palette[${i}] keys must be count,rgba`); ok = false; continue; }
+    const rgba = entry.rgba;
+    if (!Array.isArray(rgba) || rgba.length !== 4 || rgba.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) {
+      errors.push(`${where}: palette[${i}].rgba must be 4 bytes`); ok = false; continue;
+    }
+    if (!Number.isInteger(entry.count) || entry.count <= 0) {
+      errors.push(`${where}: palette[${i}].count must be a positive integer`); ok = false; continue;
+    }
+    const key = ((rgba[0] << 24) | (rgba[1] << 16) | (rgba[2] << 8) | rgba[3]) >>> 0;
+    if (seen.has(key)) { errors.push(`${where}: palette[${i}] duplicates rgba bytes`); ok = false; }
+    seen.add(key);
+    if (previousCount !== null) {
+      if (entry.count > previousCount || (entry.count === previousCount && key <= previousKey)) {
+        errors.push(`${where}: palette[${i}] is not ordered by count descending then rgba ascending`);
+        ok = false;
+      }
+    }
+    previousCount = entry.count;
+    previousKey = key;
+    total += entry.count;
+  }
+  if (maxPixels !== undefined && total > maxPixels) {
+    errors.push(`${where}: palette counts exceed total pixels`); ok = false;
+  }
+  return ok;
+}
+
+export function createBaselineCoverGridSampler(fixture) {
+  return {
+    grid() {
+      const bytes = decodeRgbaSource(fixture);
+      return computeCoverGridBytes(bytes, fixture.width, fixture.height);
+    },
+  };
+}
+
+export function createCoverGridSampler(fixture) {
+  const width = fixture.width, height = fixture.height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < COVER_GRID || height < COVER_GRID) {
+    throw new Error(`cover dimensions must be at least ${COVER_GRID}×${COVER_GRID}`);
+  }
+  if (width * height > PIXEL_MAX_PIXELS) throw new Error("cover buffer exceeds the size cap");
+  const byteLength = width * height * 4;
+  const hasEncoded = typeof fixture.encodedRgba === "string";
+  const text = hasEncoded ? fixture.encodedRgba : null;
+  const raw = hasEncoded ? null : fixture.rgba;
+  if (hasEncoded) {
+    if (text.length !== Math.ceil(byteLength / 3) * 4) throw new Error("cover buffer length does not match dimensions");
+  } else {
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length !== byteLength) throw new Error("cover buffer length does not match dimensions");
+  }
+  let cached = null;
+  return {
+    grid() {
+      if (cached === null) {
+        let bytes;
+        if (hasEncoded) {
+          bytes = decodeBase64Strict(text);
+        } else {
+          bytes = new Uint8Array(byteLength);
+          for (let i = 0; i < byteLength; i += 1) bytes[i] = raw[i];
+        }
+        if (bytes.length !== byteLength) throw new Error("cover buffer length does not match dimensions");
+        cached = computeCoverGridBytes(bytes, width, height);
+      }
+      return cloneCoverGrid(cached);
+    },
+  };
+}
+
+export function createBaselinePaletteSampler(fixture) {
+  return {
+    palette() {
+      const bytes = decodeRgbaSource(fixture);
+      return computePaletteBytes(bytes, fixture.width, fixture.height);
+    },
+  };
+}
+
+export function createPaletteSampler(fixture) {
+  const width = fixture.width, height = fixture.height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error("cover dimensions must be positive integers");
+  }
+  if (width * height > PIXEL_MAX_PIXELS) throw new Error("cover buffer exceeds the size cap");
+  const byteLength = width * height * 4;
+  const hasEncoded = typeof fixture.encodedRgba === "string";
+  const text = hasEncoded ? fixture.encodedRgba : null;
+  const raw = hasEncoded ? null : fixture.rgba;
+  if (hasEncoded) {
+    if (text.length !== Math.ceil(byteLength / 3) * 4) throw new Error("cover buffer length does not match dimensions");
+  } else {
+    const length = raw && typeof raw === "object" && Number.isInteger(raw.length) ? raw.length : -1;
+    if (length !== byteLength) throw new Error("cover buffer length does not match dimensions");
+  }
+  let cached = null;
+  return {
+    palette() {
+      if (cached === null) {
+        let bytes;
+        if (hasEncoded) {
+          bytes = decodeBase64Strict(text);
+        } else {
+          bytes = new Uint8Array(byteLength);
+          for (let i = 0; i < byteLength; i += 1) bytes[i] = raw[i];
+        }
+        if (bytes.length !== byteLength) throw new Error("cover buffer length does not match dimensions");
+        cached = computePaletteBytes(bytes, width, height);
+      }
+      return clonePalette(cached);
+    },
+  };
+}
+
+export function runCoverBlock(sampler, operations) {
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  for (let i = 0; i < operations; i += 1) {
+    const grid = sampler.grid();
+    if (!Array.isArray(grid)) { fpMix(state, 0x4552); continue; }
+    fpMix(state, 0x4347);
+    fpFoldField(state, grid.length);
+    for (let j = 0; j < grid.length; j += 1) {
+      const cell = grid[j];
+      if (!cell || typeof cell !== "object") { fpMix(state, 0x4e55); continue; }
+      fpFoldField(state, cell.row);
+      fpFoldField(state, cell.col);
+      const rgba = cell.rgba;
+      if (Array.isArray(rgba)) {
+        fpMix(state, 0x5241);
+        fpFoldField(state, rgba[0]);
+        fpFoldField(state, rgba[1]);
+        fpFoldField(state, rgba[2]);
+        fpFoldField(state, rgba[3]);
+      } else {
+        fpMix(state, 0x524f);
+      }
+    }
+  }
+  return fingerprintHex(state);
+}
+
+export function runPaletteBlock(sampler, operations) {
+  const state = { h1: 0x811c9dc5, h2: 0x9e3779b9 };
+  for (let i = 0; i < operations; i += 1) {
+    const entries = sampler.palette();
+    if (!Array.isArray(entries)) { fpMix(state, 0x4552); continue; }
+    fpMix(state, 0x5041);
+    fpFoldField(state, entries.length);
+    for (let j = 0; j < entries.length; j += 1) {
+      const entry = entries[j];
+      if (!entry || typeof entry !== "object") { fpMix(state, 0x4e55); continue; }
+      fpFoldField(state, entry.count);
+      const rgba = entry.rgba;
+      if (Array.isArray(rgba)) {
+        fpMix(state, 0x5241);
+        fpFoldField(state, rgba[0]);
+        fpFoldField(state, rgba[1]);
+        fpFoldField(state, rgba[2]);
+        fpFoldField(state, rgba[3]);
+      } else {
+        fpMix(state, 0x524f);
+      }
+    }
+  }
+  return fingerprintHex(state);
+}
+
 const FP_BUFFER = new ArrayBuffer(8);
 const FP_FLOAT64 = new Float64Array(FP_BUFFER);
 const FP_UINT32 = new Uint32Array(FP_BUFFER);
