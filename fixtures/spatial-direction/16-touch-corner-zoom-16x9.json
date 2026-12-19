@@ -1,0 +1,126 @@
+{
+  "name": "16-touch-corner-zoom-16x9",
+  "description": "Bottom-right touch focal at zoom 2.0 clamps a non-square crop to the max x/y bounds",
+  "input": {
+    "snapshot": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0,
+          "x": 0,
+          "y": 0
+        },
+        "right": {
+          "dir": "up-right",
+          "magnitude": 1,
+          "x": 1,
+          "y": 1
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    },
+    "target": {
+      "width": 1920,
+      "height": 1080
+    },
+    "touch": {
+      "norm_x": 1,
+      "norm_y": 1
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "touch",
+    "focal": {
+      "x": 1,
+      "y": 1
+    },
+    "crop": {
+      "x": 960,
+      "y": 540,
+      "w": 960,
+      "h": 540
+    },
+    "zoom": 2,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": {
+      "col": 2,
+      "row": 2
+    },
+    "target": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"touch\",\"focal\":{\"x\":1,\"y\":1},\"crop\":{\"x\":960,\"y\":540,\"w\":960,\"h\":540},\"zoom\":2,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":2,\"row\":2},\"target\":{\"width\":1920,\"height\":1080}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 1,
+        "y": 1
+      },
+      "crop": {
+        "x": 960,
+        "y": 540,
+        "w": 960,
+        "h": 540
+      },
+      "zoom": 2,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": {
+        "col": 2,
+        "row": 2
+      },
+      "source": "touch"
+    },
+    "snapshot": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -9.85400256278401,
+        "roll_deg": -0.2726688296851035,
+        "tilt": "flat face up"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0,
+          "x": 0,
+          "y": 0
+        },
+        "right": {
+          "dir": "up-right",
+          "magnitude": 1,
+          "x": 1,
+          "y": 1
+        }
+      },
+      "dpad": "none",
+      "touches": []
+    }
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":1,\"y\":1},\"crop\":{\"x\":960,\"y\":540,\"w\":960,\"h\":540},\"zoom\":2,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":2,\"row\":2},\"source\":\"touch\"},\"snapshot\":{\"window_ms\":200,\"transport\":\"usb\",\"rate_hz\":249.66499034458863,\"reports\":50,\"pose\":{\"pitch_deg\":-9.85400256278401,\"roll_deg\":-0.2726688296851035,\"tilt\":\"flat face up\"},\"nav\":\"none\",\"sticks\":{\"left\":{\"dir\":\"none\",\"magnitude\":0,\"x\":0,\"y\":0},\"right\":{\"dir\":\"up-right\",\"magnitude\":1,\"x\":1,\"y\":1}},\"dpad\":\"none\",\"touches\":[]}}"
+}

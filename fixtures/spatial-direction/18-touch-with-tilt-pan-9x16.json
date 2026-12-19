@@ -1,0 +1,146 @@
+{
+  "name": "18-touch-with-tilt-pan-9x16",
+  "description": "Snapshot touch cell center combines additively with pose tilt pan and tilt zoom",
+  "input": {
+    "snapshot": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 60,
+        "roll_deg": -45,
+        "tilt": "tilted left 45 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 1,
+          "raw_x": 700,
+          "raw_y": 500,
+          "norm_x": 0.3645833333333333,
+          "norm_y": 0.46296296296296297,
+          "cell_x": 1,
+          "cell_y": 1,
+          "zone": "center"
+        }
+      ]
+    },
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "dualsense",
+    "focal": {
+      "x": 0.4,
+      "y": 0.35
+    },
+    "crop": {
+      "x": 118,
+      "y": 114,
+      "w": 628,
+      "h": 1116
+    },
+    "zoom": 1.72,
+    "nav": "none",
+    "pan": {
+      "dx": -0.01,
+      "dy": 0
+    },
+    "grid": {
+      "col": 1,
+      "row": 1
+    },
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"dualsense\",\"focal\":{\"x\":0.4,\"y\":0.35},\"crop\":{\"x\":118,\"y\":114,\"w\":628,\"h\":1116},\"zoom\":1.72,\"nav\":\"none\",\"pan\":{\"dx\":-0.01,\"dy\":0},\"grid\":{\"col\":1,\"row\":1},\"target\":{\"width\":1080,\"height\":1920}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.4,
+        "y": 0.35
+      },
+      "crop": {
+        "x": 118,
+        "y": 114,
+        "w": 628,
+        "h": 1116
+      },
+      "zoom": 1.72,
+      "nav": "none",
+      "pan": {
+        "dx": -0.01,
+        "dy": 0
+      },
+      "grid": {
+        "col": 1,
+        "row": 1
+      },
+      "source": "dualsense"
+    },
+    "snapshot": {
+      "window_ms": 200,
+      "transport": "usb",
+      "rate_hz": 249.66499034458863,
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 60,
+        "roll_deg": -45,
+        "tilt": "tilted left 45 deg"
+      },
+      "nav": "none",
+      "sticks": {
+        "left": {
+          "dir": "none",
+          "magnitude": 0.0078125,
+          "x": -0.0078125,
+          "y": 0
+        },
+        "right": {
+          "dir": "none",
+          "magnitude": 0.028168369339562415,
+          "x": -0.015625,
+          "y": 0.0234375
+        }
+      },
+      "dpad": "none",
+      "touches": [
+        {
+          "slot": 0,
+          "id": 1,
+          "raw_x": 700,
+          "raw_y": 500,
+          "norm_x": 0.3645833333333333,
+          "norm_y": 0.46296296296296297,
+          "cell_x": 1,
+          "cell_y": 1,
+          "zone": "center"
+        }
+      ]
+    }
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.4,\"y\":0.35},\"crop\":{\"x\":118,\"y\":114,\"w\":628,\"h\":1116},\"zoom\":1.72,\"nav\":\"none\",\"pan\":{\"dx\":-0.01,\"dy\":0},\"grid\":{\"col\":1,\"row\":1},\"source\":\"dualsense\"},\"snapshot\":{\"window_ms\":200,\"transport\":\"usb\",\"rate_hz\":249.66499034458863,\"reports\":50,\"pose\":{\"pitch_deg\":60,\"roll_deg\":-45,\"tilt\":\"tilted left 45 deg\"},\"nav\":\"none\",\"sticks\":{\"left\":{\"dir\":\"none\",\"magnitude\":0.0078125,\"x\":-0.0078125,\"y\":0},\"right\":{\"dir\":\"none\",\"magnitude\":0.028168369339562415,\"x\":-0.015625,\"y\":0.0234375}},\"dpad\":\"none\",\"touches\":[{\"slot\":0,\"id\":1,\"raw_x\":700,\"raw_y\":500,\"norm_x\":0.3645833333333333,\"norm_y\":0.46296296296296297,\"cell_x\":1,\"cell_y\":1,\"zone\":\"center\"}]}}"
+}

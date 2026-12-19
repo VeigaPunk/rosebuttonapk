@@ -12,6 +12,7 @@ import {
 } from "../src/reports.mjs";
 import { computePhysics, sampleFromInput } from "../src/physics.mjs";
 import { buildSnapshot, clampWindow, filterSamplesByWindow, isUsableInput, response as spatialResponse } from "../src/spatial.mjs";
+import { fromJson as spatialDirectionFromJson } from "../src/spatial-direction.mjs";
 import { ForceState, parseOutputReport as parseOut } from "../src/force.mjs";
 import { parseProfileToml, profileCheckSummary } from "../src/profile.mjs";
 import { measureCorrelate } from "../src/correlate.mjs";
@@ -26,6 +27,7 @@ const USAGE = `rosebutton-dualsense-bridge ${VERSION}
 Usage:
   rosebutton-dualsense-bridge parse-input <hex|@file> [--calibration <hex|@file>] [--json]
   rosebutton-dualsense-bridge spatial --input <file|@hex> [--calibration <file>] [--window-ms N] [--json]
+  rosebutton-dualsense-bridge spatial-direction [<file|->] [--input <file|->] [--json]
   rosebutton-dualsense-bridge parse-output <hex> [--json]
   rosebutton-dualsense-bridge command "<line>" [--json] [--send --device PATH]
   rosebutton-dualsense-bridge profile check <toml> [--json]
@@ -226,6 +228,32 @@ function cmdSpatial(args) {
 	const result = spatialResponse(snapshot);
 	if (parsed.flags.json) printJson(result);
 	else process.stdout.write(`${result.text}\n`);
+}
+
+function readDirectionInput(spec) {
+	if (spec === "-") return fs.readFileSync(0, "utf8");
+	const target = spec.startsWith("@") ? spec.slice(1) : spec;
+	return fs.readFileSync(target, "utf8");
+}
+
+function cmdSpatialDirection(args) {
+	const parsed = parseArgs(args, { flags: ["json"], values: ["input"] });
+	if (parsed.positional.length > 1) throw new UsageError(`unexpected argument "${parsed.positional[1]}"`);
+	if (parsed.positional.length === 1 && parsed.values.input !== undefined) {
+		throw new UsageError("spatial-direction accepts a positional file or --input, not both");
+	}
+	const spec = parsed.values.input ?? parsed.positional[0] ?? "-";
+	const result = spatialDirectionFromJson(readDirectionInput(spec));
+	if (parsed.flags.json) printJson(result);
+	else {
+		const grid = result.grid ? `${result.grid.col},${result.grid.row}` : "null";
+		process.stdout.write(
+			`source=${result.source} focal=${result.focal.x},${result.focal.y} ` +
+				`crop=${result.crop.x},${result.crop.y},${result.crop.w},${result.crop.h} zoom=${result.zoom} ` +
+				`nav=${result.nav} pan=${result.pan.dx},${result.pan.dy} grid=${grid} ` +
+				`target=${result.target.width}x${result.target.height}\n`,
+		);
+	}
 }
 
 function cmdParseOutput(args) {
@@ -441,6 +469,9 @@ async function main() {
 				break;
 			case "spatial":
 				cmdSpatial(rest);
+				break;
+			case "spatial-direction":
+				cmdSpatialDirection(rest);
 				break;
 			case "parse-output":
 				cmdParseOutput(rest);

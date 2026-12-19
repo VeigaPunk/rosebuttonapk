@@ -1,0 +1,72 @@
+{
+  "name": "10-touch-fallback-explicit-9x16",
+  "description": "Explicit touch fallback with no controller snapshot drives source touch and grid {col:0,row:2}",
+  "input": {
+    "snapshot": {},
+    "target": {
+      "width": 1080,
+      "height": 1920
+    },
+    "touch": {
+      "norm_x": 0.25,
+      "norm_y": 0.75
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "touch",
+    "focal": {
+      "x": 0.25,
+      "y": 0.75
+    },
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "w": 1080,
+      "h": 1920
+    },
+    "zoom": 1,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": {
+      "col": 0,
+      "row": 2
+    },
+    "target": {
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"touch\",\"focal\":{\"x\":0.25,\"y\":0.75},\"crop\":{\"x\":0,\"y\":0,\"w\":1080,\"h\":1920},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":0,\"row\":2},\"target\":{\"width\":1080,\"height\":1920}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.25,
+        "y": 0.75
+      },
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 1080,
+        "h": 1920
+      },
+      "zoom": 1,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": {
+        "col": 0,
+        "row": 2
+      },
+      "source": "touch"
+    },
+    "snapshot": {}
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.25,\"y\":0.75},\"crop\":{\"x\":0,\"y\":0,\"w\":1080,\"h\":1920},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":0,\"row\":2},\"source\":\"touch\"},\"snapshot\":{}}"
+}
