@@ -1,0 +1,157 @@
+{
+  "schema": "rosebutton.media.compose-cases.v1",
+  "cases": [
+    {
+      "name": "tiktok-clip-exact-remux",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 30.0, "bytes": 5000000,
+        "video": {"codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p"},
+        "audio": {"codec": "aac", "sample_rate": 48000, "channels": 2}
+      },
+      "expect": {"ok": true, "action": "remux", "needs_host_render": false}
+    },
+    {
+      "name": "tiktok-clip-pcm-mux-audio",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mov", "duration": 10.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p"},
+        "audio": {"codec": "pcm_s16le", "sample_rate": 48000, "channels": 2}
+      },
+      "expect": {"ok": true, "action": "mux_audio", "needs_host_render": false}
+    },
+    {
+      "name": "tiktok-clip-rescale-needs-host",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 10.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"}
+      },
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    },
+    {
+      "name": "youtube-clip-vp9-transcode-needs-host",
+      "platform": "youtube",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 10.0, "bytes": 1000000,
+        "video": {"codec": "vp9", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"}
+      },
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    },
+    {
+      "name": "youtube-clip-h264-yuvj-needs-host",
+      "platform": "youtube",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 10.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuvj420p"}
+      },
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    },
+    {
+      "name": "spotify-audio-needs-host",
+      "platform": "spotify",
+      "role": "audio",
+      "probe": {
+        "container": "wav", "duration": 180.0, "bytes": 30000000,
+        "audio": {"codec": "pcm_s24le", "sample_rate": 44100, "channels": 2}
+      },
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    },
+    {
+      "name": "youtube-music-wrap-audio-only-needs-host",
+      "platform": "youtube",
+      "role": "music_wrap",
+      "probe": {
+        "container": "wav", "duration": 30.0, "bytes": 5000000,
+        "audio": {"codec": "aac", "sample_rate": 48000, "channels": 2}
+      },
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    },
+    {
+      "name": "youtube-music-wrap-video-remux",
+      "platform": "youtube",
+      "role": "music_wrap",
+      "probe": {
+        "container": "mp4", "duration": 30.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"},
+        "audio": {"codec": "aac", "sample_rate": 48000, "channels": 2}
+      },
+      "expect": {"ok": true, "action": "remux", "needs_host_render": false}
+    },
+    {
+      "name": "x-music-wrap-resample-needs-host",
+      "platform": "x",
+      "role": "music_wrap",
+      "probe": {
+        "container": "mp4", "duration": 30.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"},
+        "audio": {"codec": "aac", "sample_rate": 44100, "channels": 2}
+      },
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    },
+    {
+      "name": "pornhub-clip-no-audio-remux",
+      "platform": "pornhub",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 10.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"}
+      },
+      "expect": {"ok": true, "action": "remux", "needs_host_render": false}
+    },
+    {
+      "name": "pornhub-cover-image-normalize",
+      "platform": "pornhub",
+      "role": "cover",
+      "probe": {},
+      "expect": {"ok": true, "action": "image_normalize", "needs_host_render": false}
+    },
+    {
+      "name": "tiktok-clip-over-duration-needs-host",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 601.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p"}
+      },
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    },
+    {
+      "name": "tiktok-clip-over-bytes-needs-host",
+      "platform": "tiktok",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 10.0, "bytes": 4000000001,
+        "video": {"codec": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p"}
+      },
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    },
+    {
+      "name": "spotify-clip-invalid-argument",
+      "platform": "spotify",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 10.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 3000, "height": 3000}
+      },
+      "expect": {"ok": false, "code": "E_ARGUMENT"}
+    },
+    {
+      "name": "loudnorm-option-needs-host",
+      "platform": "youtube",
+      "role": "clip",
+      "probe": {
+        "container": "mp4", "duration": 10.0, "bytes": 1000000,
+        "video": {"codec": "h264", "width": 1920, "height": 1080, "pix_fmt": "yuv420p"}
+      },
+      "options": {"loudnorm": true},
+      "expect": {"ok": true, "action": "needs_host_render", "needs_host_render": true}
+    }
+  ]
+}

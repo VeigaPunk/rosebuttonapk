@@ -1,0 +1,58 @@
+{
+  "schema": "rosebutton.media.disclosure-cases.v1",
+  "cases": [
+    {
+      "platform": "youtube",
+      "expect": {
+        "surface": "api",
+        "field": "status.containsSyntheticMedia",
+        "value": true,
+        "operator_required": null
+      }
+    },
+    {
+      "platform": "vimeo",
+      "expect": {
+        "surface": "web",
+        "field": "Includes AI-generated content that appears real",
+        "value": true,
+        "operator_required_non_null": true
+      }
+    },
+    {
+      "platform": "tiktok",
+      "expect": {
+        "surface": "api",
+        "field": "post_info.is_aigc",
+        "value": true,
+        "operator_required": null
+      }
+    },
+    {
+      "platform": "x",
+      "expect": {
+        "surface": "api",
+        "field": "made_with_ai",
+        "value": true,
+        "operator_required": null
+      }
+    },
+    {
+      "platform": "pornhub",
+      "expect": {
+        "surface": "web",
+        "field": "AI-generated content self-declaration (upload form)",
+        "operator_required_non_null": true
+      }
+    },
+    {
+      "platform": "spotify",
+      "expect": {
+        "surface": "none",
+        "field": null,
+        "value": null,
+        "operator_required_non_null": true
+      }
+    }
+  ]
+}
