@@ -1,11 +1,15 @@
 # Round 2 implementation contract — rosebuttonapk
 
-> **Status (round 3/4/5/6, verified against base `6011b86`):** §0–§5 define the round-2 slice
-> contract; §6 records the round-3 deltas; §7 records the round-4 documentation baseline; §8
-> records the round-5 packaging/release deltas; §9 records the round-6 Consumer IR bridge. The
-> merged tree currently has **4 tabs**, **30** `RosebuttonNative` methods, **17** legacy
-> loopback routes (11 GET + 6 POST) plus the 3 round-4 protocol GET routes, and **47 synced
-> asset files / 884,411 bytes**.
+> **Status (round 3/4/5/6 + Round 3 / 0.3.0, verified against merged `main` 2026-12-18):**
+> §0–§5 define the round-2 slice contract; §6 records the round-3 deltas; §7 records the
+> round-4 documentation baseline; §8 records the round-5 packaging/release deltas; §9 records
+> the round-6 Consumer IR bridge; §10 records the Round 3 / 0.3.0 release and direction/media
+> deltas. The 0.3.0 merged tree has **4 tabs** (direction is a sub-page), **42**
+> `RosebuttonNative` methods, **21** legacy loopback routes (17 pre-round-3 + 4 read-only
+> direction/media GET routes) plus the 3 round-4 protocol GET routes, and **52 synced asset
+> files / 1,106,173 bytes**. The corrected 0.2.2 baseline is **47 synced asset files /
+> 958,021 bytes** and a **523,269 B** signed APK (earlier prose repeated stale 884,411 B /
+> 498,629 B values).
 
 Normative interfaces for the round-2 slices. Scope is **only**
 `/home/vgpnk/Projects/rosebuttonapk`. Sibling checkouts are read-only references. All work happens
@@ -18,15 +22,18 @@ reference, but this contract wins for interfaces.
 
 ## 0. Final product shape
 
-- Current merged inventory (round-6 tree, release 0.2.2 base): 4 tabs in `MainActivity.kt` with
-  labels `rosebutton`, `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`,
-  `/rosebuttonxxt/index.html`, `/bridge/index.html`, `/studio/index.html`; **30**
-  `@JavascriptInterface` methods in `RosebuttonNative.kt` (13 round-1 + 15 round-2/3 + 2
-  round-6 IR); **17** legacy loopback routes in `BridgeHttpServer.kt` (11 GET + 6 POST) plus
-  **3** read-only round-4 protocol GET routes (`/clock`, `/events`, `/tmux/dictionary`);
-  synced assets **47 files / 884,411 bytes** (`tools/sync-assets.mjs --check` clean). See §2
-  for the full interface/route contract, §7 for the round-4 deltas, §8 for the round-5 deltas
-  and §9 for the round-6 Consumer IR bridge.
+- Current merged inventory (0.3.0 tree): 4 tabs in `MainActivity.kt` with labels `rosebutton`,
+  `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`, `/rosebuttonxxt/index.html`,
+  `/bridge/index.html`, `/studio/index.html` (direction is a same-origin sub-page at
+  `/direction/index.html` linked from Studio); **42** `@JavascriptInterface` methods in
+  `RosebuttonNative.kt`; **21** legacy loopback routes in `BridgeHttpServer.kt` (17
+  pre-round-3 + 4 read-only `/direction/platforms`, `/direction/plan`, `/media/list`,
+  `/media/meta` GET routes) plus **3** read-only round-4 protocol GET routes (`/clock`,
+  `/events`, `/tmux/dictionary`); synced assets **52 files / 1,106,173 bytes**
+  (`tools/sync-assets.mjs --check` clean). Corrected 0.2.2 baseline: 47 files / 958,021 bytes
+  (`sync-assets.mjs --check` clean). See §2 for the full interface/route contract, §7 for the
+  round-4 deltas, §8 for the round-5 deltas, §9 for the round-6 Consumer IR bridge and §10
+  for the Round 3 / 0.3.0 deltas.
 - APK tabs stay 4: `rosebutton`, `rosebuttonxxt`, `bridge`, `studio` (4th tab owns the
   OpenDesign image studio, image inspector, self-improvement, and settings/services; `bridge`
   page gains a full-width Spatial section). Labels may be shortened for 360dp fit; every tab
@@ -316,9 +323,10 @@ methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contr
   `profiles` (`android.toml`). Round-5 sync adds deterministic text-font subsetting
   (184,868 -> 82,120 B raw, hinting/OFL retained), per-file rolldown minification of
   non-rosebutton JS (26 files, 577,010 -> 299,999 B; `src/color/index.js` exempt), and drops
-  type-only `schema.js`. Synced tree after round-5 packaging: **47 files / 884,411 bytes**
-  (round-4 recorded 48 files / 1,295,942 bytes; post-tag sync 1,299,484 bytes; round-3 base was
-  58 files / 2,469,308 bytes; `sync-assets.mjs --check` clean); `verify-assets.mjs`
+  type-only `schema.js`. Corrected round-5 / 0.2.2 baseline synced tree: **47 files /
+  958,021 bytes** (round-4 recorded 48 files / 1,295,942 bytes; post-tag sync 1,299,484 bytes;
+  round-3 base was 58 files / 2,469,308 bytes; `sync-assets.mjs --check` clean); the 0.3.0
+  tree supersedes it with **52 files / 1,106,173 bytes** (§10). `verify-assets.mjs`
   external-host allowlist: `appassets.androidplatform.net`, `127.0.0.1`, `localhost`,
   `10.0.2.2`, `[::1]`, `www.w3.org`.
 
@@ -466,7 +474,9 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
     (`83b85ae` added `xxt-png.mjs`/decoder updates; `6011b86` refreshed the xxt colour core)
     the round-3 tree was 58 files / 2,469,308 bytes; round-4 packaging leaves **48 files /
     1,295,942 bytes** (`node tools/sync-assets.mjs --check` clean; post-tag sync made that
-    1,299,484 bytes and round 5 supersedes it with **47 files / 884,411 bytes**, §8).
+    1,299,484 bytes and round 5 supersedes it with **47 files / 958,021 bytes** (corrected
+    baseline; earlier docs repeated 884,411 bytes), §8; 0.3.0 has 52 files / 1,106,173 bytes,
+    §10).
   - Round-3 release APK (recorded at `3da3a7f`, before those post-round-3 asset syncs) rebuilt
     from the merged tree with the same keystore: 1,994,747 bytes, sha256
     `2d78ad5adfae4da01ca0cf4a1cab67b118348db562992dec212e355d9ab4ed78`, version 0.2.0 (2),
@@ -544,21 +554,23 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   non-rosebutton `.js`/`.mjs` (26 files, 577,010 -> 299,999 B raw; treeshake disabled, imports
   external; `src/color/index.js` exempt for the self-improve tamper selftest); (6) Gradle
   wrapper 9.6.1 -> 9.9.4 (cached sha256), unused `androidx-core-ktx` catalog entry dropped,
-  `gradle.properties` pinned to 768 MB heap / no daemon / 1 worker. Synced assets: **47 files /
-  884,411 bytes**; APK entries 67 -> 58 (4 -> 3 Stored); total **829,385 -> 498,629 B
-  (-330,756 B, -39.9%)**.
-- **Release artifact** [MEASURED]: 0.2.2 (versionCode 4), **498,629 bytes**, sha256
-  `1857da3dbd7d25b24675290b61f83ad3550f109d5eb7a9a75df3e3a48ff48e53`, APK Signature Scheme v3
-  with the same signer cert (`CN=rosebutton, O=rosebutton, C=US`, cert sha256 `c5be5a19…`),
-  `zipalign -c -P 16 -v 4`, `apksigner --min-sdk-version 29` and `aapt2 dump badging`
-  (package `dev.rosebutton.apk`, versionCode 4, versionName 0.2.2, minSdk 29, targetSdk 36,
-  non-debuggable, only INTERNET) all pass via `node tools/package-release.mjs`.
+  `gradle.properties` pinned to 768 MB heap / no daemon / 1 worker. Corrected 0.2.2 baseline
+  synced assets: **47 files / 958,021 bytes** (earlier docs repeated 884,411 bytes); APK entries
+  67 -> 58 (4 -> 3 Stored); total **829,385 -> 523,269 B (-306,116 B, -36.9%)** (corrected from
+  stale 498,629 B).
+- **Release artifact** [MEASURED, corrected baseline]: 0.2.2 (versionCode 4), **523,269
+  bytes**, sha256 `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`, APK
+  Signature Scheme v3 with the same signer cert (`CN=rosebutton, O=rosebutton, C=US`, cert
+  sha256 `c5be5a19…`), `zipalign -c -P 16 -v 4`, `apksigner --min-sdk-version 29` and
+  `aapt2 dump badging` (package `dev.rosebutton.apk`, versionCode 4, versionName 0.2.2, minSdk
+  29, targetSdk 36, non-debuggable, permissions INTERNET + TRANSMIT_IR after round 6) all pass
+  via `node tools/package-release.mjs`.
 - **Host gates** [MEASURED]: `verify-host.mjs` (`REQUIRE_RELEASE=1`,
   `RBAPK_RELEASE_APK=dist/rosebuttonapk-0.2.2-release.apk`) **19/19 PASS** — bridge 97/97,
   self-improve 40/40, selftest 18/18, profile ok, sync-assets clean, Gradle 18 suites / 145
   tests, fixtures 40 files, CLI parity 7/7 + spatial 39/39, image offline 12/12, release
   APK signature v3 / zipalign / badging; `verify-assets` 13/13; `verify-xxt-browser` 21/21;
-  `sync-assets --check` clean (47 files / 884,411 bytes).
+  `sync-assets --check` clean (47 files / 958,021 bytes corrected baseline).
 - **Emulator gate** [MEASURED]: see `README.md` Round-5 row and
   `/fast/scratch/tower-apk-mission-20261217/evidence/emulator-rose/` — isolated instance
   `rose-mission` (emulator 5760/5761, private adb 15760, bridge forward 5290, relay 5289,
@@ -621,3 +633,56 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   exception mapping, JSON contract/unknown-field rejection, and strict-Origin/Content-Type
   HTTP route behavior. No real IR hardware exists on the host/emulator, so real LG AC emission
   remains unverified.
+
+## 10. Round 3 deltas (2026-12-18) — 0.3.0 direction/media release
+
+- **Version/packaging**: `app/build.gradle.kts` versionCode 5 / versionName 0.3.0; minSdk 29 /
+  targetSdk 36; R8 enabled; `useLegacyPackaging=true`; v3 signing; no native `lib/` entries;
+  permissions exactly `INTERNET` + `TRANSMIT_IR`; `debuggable=false`. Signed release
+  `dist/rosebuttonapk-0.3.0-release.apk` is **652,390 bytes** (sha256
+  `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`), 63 ZIP entries,
+  0 `lib/` entries, budget **≤ 700,000 B**, delta **+129,121 B (+24.676%)** vs corrected
+  0.2.2 baseline 523,269 B. `tools/package-release.mjs` enforces budget/permissions/lib
+  entries and records `size_bytes`, `size_budget`, `permissions`, `lib_entries`, baseline
+  and delta in the release JSON. Synced assets: **52 files / 1,106,173 bytes** (direction
+  page, all-kind 28-model catalog, self-improve 6-strategy engine).
+- **Direction core**: `tools/sync-direction.mjs` projects ytchan `platforms/*.json` into
+  `web/direction/platforms.json` (`rosebutton.direction.platforms.v1`, 6 platforms, source
+  revision `fc168286db4899575219723a1d3b906170269c05`); `DirectionPlan.kt` parses it and
+  computes provider plans for `cover|clip|music_cover|music_wrap|audio`. Live-source
+  deviation: x `music_wrap` targets `profiles.landscape` **1920×1080** (contract prose said
+  1280×720); `music_cover` remains 1280×720. Spotify `clip=null`, pornhub
+  `cover.source=clip_frame`, additive `profiles`/`cover.source`/`no_upscale` keys.
+- **AMR/media core**: all 8 kinds (image, video, audio_speech, audio_music,
+  audio_sound_effects, audio_generations, 3d_generations, world_generations; 28 entitled
+  models), budget/ledger (`budget_required` / `budget_exceeded` / `outcome_unknown` stop
+  gate), generalized generated media store (`image|video|audio|asset` + sidecars), Range
+  serving, portable `MediaPolicy`/`MediaVerify`/`ImageNormalize`/`VideoCompose`, MediaStore
+  export generalized by MIME, spatial direction shared Kotlin/JS (18 byte-exact fixtures),
+  additive self-improve strategies `cover-grid-v1` / `palette-extract-v1` (base 4 unchanged).
+- **Shell/routes**: 42 `RosebuttonNative` methods (+12 in 0.3.0); 4 read-only GET routes
+  `/direction/platforms`, `/direction/plan?platform=&role=`, `/media/list`, `/media/meta?id=`
+  (21 legacy + 3 protocol total); direction sub-page at `/direction/index.html` linked from
+  Studio (4 tabs preserved); 45 static asset routes verified.
+- **Host gate** [MEASURED]: `verify-host.mjs REQUIRE_RELEASE=1` **26/26 PASS**
+  (`/fast/scratch/rbx-r3/evidence/host-release.json`): bridge 107/107, self-improve 48/48 +
+  selftest 20/20, sync-assets clean, Gradle 32 suites / 252 tests, spatial 39/39,
+  spatial-direction 10/10, image offline 12/12, `directionCatalog` (live ytchan + sync
+  `--check`), `mediaMockMatrix` (28 dry-runs / 8 kinds, loopback POSTs=2, pre-submit ledger
+  `submitting→submitted`, `outcome_unknown` stop gate), `mediaParity` (7 real fixtures,
+  46 overlapping checks vs host `media verify`), release size 652,390 ≤ 700,000, 0 `lib/`,
+  exact permissions, v3 signature, zipalign -P 16, metadata consistency.
+- **Emulator gate** [MEASURED]: `verify-emulator.sh --label r10` on the signed 0.3.0 APK
+  (`ANDYPIP_MEM=1536`, `ANDYPIP_GPU=swiftshader_indirect`, isolated andypip) **78 PASS / 1 FAIL
+  / 1 SKIP** (`/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`): install/launch, 4
+  tabs, studio mock generation/export/xxt handoff, bridge spatial/command/correlation/host
+  sync, direction nav/plan/spatial, mock AMR 8-kind dry-run matrix, budget refusal, portable
+  verify vs host parity, MediaStore export + host parity, app alive/no crash/no secret leak.
+  FAIL is the legacy `bridgeUiPress` UI harness (arm/release/scroll limitation; HTTP
+  `pressDown`/`postPress` and unit/host press resolution pass); SKIP is `liveDualsense`.
+- **Verification limits**: portable verify is a subset of host `media verify` (stricter on
+  dimensions/bytes/sample_rate; device `pix_fmt` skipped; parity compares overlapping checks
+  only); video rescale/transcode and 24-bit FLAC/loudnorm return `needs_host_render`; no paid
+  AMR calls, uploads or publication in default gates; emulator gate runs isolated andypip
+  only; no physical phone/DualSense attached; `bridgeUiPress` remains a known legacy UI
+  harness limitation.

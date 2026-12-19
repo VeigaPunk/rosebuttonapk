@@ -12,14 +12,23 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
-const DEFAULT_EVIDENCE = '/fast/scratch/rosebuttonapk/evidence/host-verify.json';
-const SCRATCH_BASE = process.env.RBAPK_TMP || '/fast/scratch/rosebuttonapk/tmp';
+const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r3/evidence/host-verify.json';
+const SCRATCH_BASE = process.env.RBAPK_TMP || '/fast/scratch/rbx-r3/tmp';
 const GRADLE_TMPDIR = path.join(SCRATCH_BASE, 'verify', 'gradle');
-const SELFIMPROVE_TMPDIR = path.join(SCRATCH_BASE, 'round2', 'verify', 'selfimprove-tmp');
+const SELFIMPROVE_TMPDIR = path.join(SCRATCH_BASE, 'verify', 'selfimprove-tmp');
 const DEFAULT_ANDROID_HOME = '/home/vgpnk/Android/Sdk';
 const GRADLE_TIMEOUT_MS = 900_000;
 const BRIDGE_CLI_REL = 'tools/dualsense-bridge/bin/rosebutton-dualsense-bridge.mjs';
-const RELEASE_APK_REL = 'dist/rosebuttonapk-0.2.2-release.apk';
+const RELEASE_APK_REL = 'dist/rosebuttonapk-0.3.0-release.apk';
+const EXPECTED_RELEASE_VERSION_CODE = '5';
+const EXPECTED_RELEASE_VERSION_NAME = '0.3.0';
+const RELEASE_SIZE_BUDGET = 700_000;
+const BASELINE_0_2_2_BYTES = 523_269;
+const EXPECTED_RELEASE_PERMISSIONS = [
+  'android.permission.INTERNET',
+  'android.permission.TRANSMIT_IR',
+];
+const DEFAULT_ROSEBUTTON_SYNC_DIR = '/fast/scratch/rbx-r3/rosebutton-sync';
 
 const checks = [];
 const summaryLines = [];
@@ -27,7 +36,7 @@ let root = DEFAULT_ROOT;
 let evidencePath = DEFAULT_EVIDENCE;
 
 function usage() {
-  return `usage: node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]\n\nRuns host-side rosebuttonapk verification gates and writes a JSON + human summary.\nOptional slices (bridge tool, profile checker, asset sync, bridge CLI, self-improve, image verify) are reported as SKIP when absent. Release APK checks run when dist/rosebuttonapk-0.2.2-release.apk (or RBAPK_RELEASE_APK) exists, or are required when REQUIRE_RELEASE=1.`;
+  return `usage: node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]\n\nRuns host-side rosebuttonapk verification gates and writes a JSON + human summary.\nOptional slices (bridge tool, profile checker, asset sync, bridge CLI, self-improve, direction/media, spatial direction, image verify) are reported as SKIP when absent. Release APK checks run when dist/rosebuttonapk-0.3.0-release.apk (or RBAPK_RELEASE_APK) exists, or are required when REQUIRE_RELEASE=1.`;
 }
 
 function parseArgs(argv) {
@@ -79,6 +88,39 @@ function fileSha256Safe(filePath) {
   } catch {
     return null;
   }
+}
+
+function listZipEntries(filePath) {
+  const buf = readFileSync(filePath);
+  let eocd = -1;
+  const min = Math.max(0, buf.length - 65_557);
+  for (let i = buf.length - 22; i >= min; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('not a ZIP archive (EOCD not found)');
+  const totalEntries = buf.readUInt16LE(eocd + 10);
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  if (cdOffset + cdSize > buf.length) throw new Error('central directory out of bounds');
+  const entries = [];
+  let offset = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (offset + 46 > buf.length || buf.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Error(`central directory entry ${i} malformed`);
+    }
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const nameStart = offset + 46;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > buf.length) throw new Error(`central directory entry ${i} name out of bounds`);
+    entries.push(buf.toString('utf8', nameStart, nameEnd));
+    offset = nameEnd + extraLen + commentLen;
+  }
+  return entries;
 }
 
 function approxEqual(a, b, tol = 1e-9) {
@@ -306,22 +348,35 @@ function checkSyncAssets() {
   if (!existsSync(sync)) {
     return record('syncAssetsCheck', 'SKIP', 'tools/sync-assets.mjs not present');
   }
+  const hasBuildTools = (dir) => existsSync(path.join(dir, 'node_modules', 'vite', 'bin', 'vite.js'))
+    && existsSync(path.join(dir, 'node_modules', 'typescript', 'bin', 'tsc'));
+  const env = { RBAPK_TMP: SCRATCH_BASE };
+  if (!process.env.RB_ROSEBUTTON_DIR) {
+    const sibling = '/home/vgpnk/Projects/rosebutton';
+    if (!hasBuildTools(sibling)) {
+      const fallback = process.env.RB_SYNC_ROSEBUTTON_DIR || DEFAULT_ROSEBUTTON_SYNC_DIR;
+      if (hasBuildTools(fallback)) env.RB_ROSEBUTTON_DIR = fallback;
+    }
+  }
   const args = ['tools/sync-assets.mjs', '--check'];
-  const res = runCommand(process.execPath, args, { timeoutMs: 120_000 });
+  const res = runCommand(process.execPath, args, { timeoutMs: 180_000, env });
   const command = formatCommand('node', args);
+  const envNote = env.RB_ROSEBUTTON_DIR ? ` (RB_ROSEBUTTON_DIR=${env.RB_ROSEBUTTON_DIR})` : '';
   if (res.timedOut || res.code !== 0) {
-    return record('syncAssetsCheck', 'FAIL', `sync-assets --check failed (exit ${res.code ?? res.error ?? res.signal})`, {
+    return record('syncAssetsCheck', 'FAIL', `sync-assets --check failed${envNote} (exit ${res.code ?? res.error ?? res.signal})`, {
       command,
       exit_code: res.code,
       duration_ms: res.duration_ms,
+      env: { RB_ROSEBUTTON_DIR: env.RB_ROSEBUTTON_DIR ?? null, RBAPK_TMP: SCRATCH_BASE },
       stdout: clip(res.stdout),
       stderr: clip(res.stderr),
     });
   }
-  return record('syncAssetsCheck', 'PASS', 'assets in sync', {
+  return record('syncAssetsCheck', 'PASS', `assets in sync${envNote}`, {
     command,
     exit_code: res.code,
     duration_ms: res.duration_ms,
+    env: { RB_ROSEBUTTON_DIR: env.RB_ROSEBUTTON_DIR ?? null, RBAPK_TMP: SCRATCH_BASE },
     stdout: clip(res.stdout, 2000),
   });
 }
@@ -1049,8 +1104,8 @@ function checkImageVerify() {
       counts,
     });
   }
-  if ((counts.fail ?? 0) !== 0 || (counts.skip ?? 0) !== 0 || (counts.pass ?? 0) < 8) {
-    return record('imageVerify', 'FAIL', `verify-image evidence counts unexpected: pass=${counts.pass} fail=${counts.fail} skip=${counts.skip} (need >=8 pass, 0 fail, 0 skip)`, {
+  if ((counts.fail ?? 0) !== 0 || (counts.skip ?? 0) !== 0 || (counts.pass ?? 0) < 12) {
+    return record('imageVerify', 'FAIL', `verify-image evidence counts unexpected: pass=${counts.pass} fail=${counts.fail} skip=${counts.skip} (need >=12 pass, 0 fail, 0 skip)`, {
       command,
       exit_code: res.code,
       evidence: imageEvidence,
@@ -1066,11 +1121,118 @@ function checkImageVerify() {
   });
 }
 
+function checkSpatialDirectionTests() {
+  const testRel = 'tools/dualsense-bridge/test/spatial-direction.test.mjs';
+  const testAbs = path.join(root, testRel);
+  if (!existsSync(path.join(root, 'tools/dualsense-bridge'))) {
+    return record('spatialDirectionTests', 'SKIP', 'tools/dualsense-bridge not present');
+  }
+  if (!existsSync(testAbs)) {
+    return record('spatialDirectionTests', 'FAIL', `${testRel} missing`);
+  }
+  const args = ['--test', '--test-reporter=tap', testRel];
+  const res = runCommand(process.execPath, args, { timeoutMs: 120_000 });
+  const command = formatCommand('node', args);
+  const stats = {};
+  for (const key of ['tests', 'pass', 'fail', 'cancelled', 'skipped']) {
+    const match = new RegExp(`^# ${key} (\\d+)$`, 'm').exec(res.stdout);
+    if (match) stats[key] = Number(match[1]);
+  }
+  if (res.timedOut || res.code !== 0) {
+    return record('spatialDirectionTests', 'FAIL', `node --test failed (exit ${res.code ?? res.error ?? res.signal})`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      stats,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  if (stats.tests === undefined || stats.pass === undefined || stats.tests < 10 || stats.pass < 10 || (stats.fail ?? 0) !== 0 || (stats.cancelled ?? 0) !== 0) {
+    return record('spatialDirectionTests', 'FAIL', `expected >=10 passing spatial-direction tests (${JSON.stringify(stats)})`, {
+      command,
+      exit_code: res.code,
+      stats,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  return record('spatialDirectionTests', 'PASS', `${stats.tests} tests, ${stats.pass} pass, ${stats.fail ?? 0} fail, ${stats.skipped ?? 0} skipped`, {
+    command,
+    exit_code: res.code,
+    duration_ms: res.duration_ms,
+    stats,
+  });
+}
+
+function checkDirectionMedia() {
+  const script = path.join(root, 'tools/verify/verify-direction-media.mjs');
+  const ids = ['directionCatalog', 'mediaMockMatrix', 'mediaParity'];
+  if (!existsSync(script)) {
+    for (const id of ids) record(id, 'SKIP', 'tools/verify/verify-direction-media.mjs not present');
+    return;
+  }
+  const evidence = path.join(path.dirname(evidencePath), 'direction-media-verify.json');
+  const args = ['tools/verify/verify-direction-media.mjs', '--root', root, '--evidence', evidence, '--scratch', SCRATCH_BASE];
+  const res = runCommand(process.execPath, args, { cwd: root, timeoutMs: 300_000 });
+  const command = formatCommand('node', args);
+  const parsed = existsSync(evidence) ? parseJsonLoose(readFileSync(evidence, 'utf8')) : null;
+  if (!parsed || !Array.isArray(parsed.checks)) {
+    const detail = `verify-direction-media.mjs produced no parseable evidence (exit ${res.code ?? res.error ?? res.signal}): ${clip(res.stderr || res.stdout, 1200)}`;
+    for (const id of ids) record(id, 'FAIL', detail, { command, exit_code: res.code, duration_ms: res.duration_ms, evidence });
+    return;
+  }
+  const byId = new Map(parsed.checks.map((entry) => [entry.id, entry]));
+  let recordedPass = 0;
+  for (const id of ids) {
+    const entry = byId.get(id);
+    if (!entry) {
+      record(id, 'FAIL', `missing from direction-media evidence (exit ${res.code ?? res.error ?? res.signal})`, {
+        command,
+        exit_code: res.code,
+        duration_ms: res.duration_ms,
+        evidence,
+      });
+      continue;
+    }
+    const extra = {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      evidence,
+    };
+    if (Array.isArray(entry.failures) && entry.failures.length) extra.failures = entry.failures.slice(0, 20);
+    if (Array.isArray(entry.cases)) extra.cases = entry.cases;
+    if (entry.live_platforms_compared !== undefined) extra.live_platforms_compared = entry.live_platforms_compared;
+    if (entry.plan_cases !== undefined) extra.plan_cases = entry.plan_cases;
+    if (entry.dry_runs !== undefined) extra.dry_runs = entry.dry_runs;
+    if (entry.loopback_posts !== undefined) extra.loopback_posts = entry.loopback_posts;
+    if (entry.ledger_after !== undefined) extra.ledger_after = entry.ledger_after;
+    if (entry.pre_submit_ledger !== undefined) extra.pre_submit_ledger = entry.pre_submit_ledger;
+    if (entry.harness_compiled !== undefined) extra.harness_compiled = entry.harness_compiled;
+    const status = ['PASS', 'FAIL', 'SKIP'].includes(entry.status) ? entry.status : 'FAIL';
+    record(id, status, entry.detail, extra);
+    if (status === 'PASS') recordedPass += 1;
+  }
+  if ((res.timedOut || res.code !== 0) && recordedPass === ids.length) {
+    record('directionMediaScript', 'FAIL', `verify-direction-media.mjs exited ${res.code ?? res.error ?? res.signal} despite all sub-checks PASS`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+}
+
 function checkReleaseApk() {
   const envApk = process.env.RBAPK_RELEASE_APK;
   const apk = envApk ? path.resolve(root, envApk) : path.join(root, RELEASE_APK_REL);
   const required = process.env.REQUIRE_RELEASE === '1' || Boolean(envApk);
   const skipOthers = (detail) => {
+    record('releaseApkSize', 'SKIP', detail);
+    record('releaseApkEntries', 'SKIP', detail);
+    record('releaseApkMetadata', 'SKIP', detail);
     record('releaseApkSignature', 'SKIP', detail);
     record('releaseApkZipalign', 'SKIP', detail);
     record('releaseApkBadging', 'SKIP', detail);
@@ -1106,6 +1268,99 @@ function checkReleaseApk() {
     mtime: st.mtime.toISOString(),
   });
 
+  // Signed APK size budget + delta vs 0.2.2
+  const sizeDelta = st.size - BASELINE_0_2_2_BYTES;
+  const sizeDetail = `${st.size} bytes (budget <= ${RELEASE_SIZE_BUDGET}; delta ${sizeDelta >= 0 ? '+' : ''}${sizeDelta} B vs 0.2.2 ${BASELINE_0_2_2_BYTES} B)`;
+  if (st.size > RELEASE_SIZE_BUDGET) {
+    record('releaseApkSize', 'FAIL', `${sizeDetail} exceeds budget`, {
+      apk,
+      size_bytes: st.size,
+      size_budget: RELEASE_SIZE_BUDGET,
+      baseline_0_2_2_bytes: BASELINE_0_2_2_BYTES,
+      size_delta_bytes: sizeDelta,
+    });
+  } else {
+    record('releaseApkSize', 'PASS', sizeDetail, {
+      apk,
+      size_bytes: st.size,
+      size_budget: RELEASE_SIZE_BUDGET,
+      baseline_0_2_2_bytes: BASELINE_0_2_2_BYTES,
+      size_delta_bytes: sizeDelta,
+      size_delta_percent: Number(((sizeDelta / BASELINE_0_2_2_BYTES) * 100).toFixed(3)),
+    });
+  }
+
+  // ZIP entry check: zero native lib/ entries
+  let zipEntries = null;
+  let libEntries = null;
+  try {
+    zipEntries = listZipEntries(apk);
+    libEntries = zipEntries.filter((name) => name.startsWith('lib/'));
+    if (libEntries.length > 0) {
+      record('releaseApkEntries', 'FAIL', `release APK contains ${libEntries.length} native lib/ entries: ${libEntries.slice(0, 6).join(', ')}`, {
+        apk,
+        zip_entry_count: zipEntries.length,
+        lib_entries: libEntries,
+      });
+    } else {
+      record('releaseApkEntries', 'PASS', `${zipEntries.length} ZIP entries, 0 lib/ native entries`, {
+        apk,
+        zip_entry_count: zipEntries.length,
+        lib_entries: [],
+      });
+    }
+  } catch (error) {
+    record('releaseApkEntries', 'FAIL', `cannot inspect release APK ZIP entries: ${error.message}`, { apk });
+  }
+
+  // Release metadata JSON (dist/<stem>.json) must match the APK and record the budget contract.
+  const metaPath = apk.replace(/\.apk$/i, '.json');
+  if (!existsSync(metaPath)) {
+    record('releaseApkMetadata', 'FAIL', `release metadata JSON missing: ${metaPath}`, { apk, metadata: metaPath });
+  } else {
+    let meta;
+    try {
+      meta = parseJsonLoose(readFileSync(metaPath, 'utf8'));
+    } catch (error) {
+      meta = null;
+    }
+    if (!meta || typeof meta !== 'object') {
+      record('releaseApkMetadata', 'FAIL', `release metadata JSON unreadable: ${metaPath}`, { apk, metadata: metaPath });
+    } else {
+      const expectedPerms = [...EXPECTED_RELEASE_PERMISSIONS].sort();
+      const metaPerms = Array.isArray(meta.permissions) ? [...meta.permissions].sort() : null;
+      const problems = [];
+      if (meta.package !== 'dev.rosebutton.apk') problems.push(`package=${meta.package}`);
+      if (meta.version_code !== Number(EXPECTED_RELEASE_VERSION_CODE)) problems.push(`version_code=${meta.version_code}`);
+      if (meta.version_name !== EXPECTED_RELEASE_VERSION_NAME) problems.push(`version_name=${meta.version_name}`);
+      if (meta.bytes !== st.size || meta.size_bytes !== st.size) problems.push(`bytes/size_bytes=${meta.bytes}/${meta.size_bytes} != ${st.size}`);
+      if (meta.sha256 !== sha256) problems.push(`sha256 mismatch (${meta.sha256})`);
+      if (meta.size_budget !== RELEASE_SIZE_BUDGET) problems.push(`size_budget=${meta.size_budget} (expected ${RELEASE_SIZE_BUDGET})`);
+      if (!metaPerms || JSON.stringify(metaPerms) !== JSON.stringify(expectedPerms)) problems.push(`permissions=${JSON.stringify(meta.permissions)}`);
+      if (!Array.isArray(meta.lib_entries) || meta.lib_entries.length !== 0) problems.push(`lib_entries=${JSON.stringify(meta.lib_entries)}`);
+      if (meta.baseline_0_2_2_bytes !== BASELINE_0_2_2_BYTES) problems.push(`baseline_0_2_2_bytes=${meta.baseline_0_2_2_bytes}`);
+      if (meta.size_delta_vs_0_2_2_bytes !== sizeDelta) problems.push(`size_delta_vs_0_2_2_bytes=${meta.size_delta_vs_0_2_2_bytes} (expected ${sizeDelta})`);
+      if (meta.debuggable !== false) problems.push(`debuggable=${meta.debuggable}`);
+      const metaExtra = {
+        apk,
+        metadata: metaPath,
+        version_name: meta.version_name,
+        version_code: meta.version_code,
+        size_bytes: meta.size_bytes,
+        size_budget: meta.size_budget,
+        permissions: meta.permissions,
+        lib_entries: meta.lib_entries,
+        size_delta_vs_0_2_2_bytes: meta.size_delta_vs_0_2_2_bytes,
+        size_delta_vs_0_2_2_percent: meta.size_delta_vs_0_2_2_percent,
+      };
+      if (problems.length) {
+        record('releaseApkMetadata', 'FAIL', problems.join('; '), { ...metaExtra, problems });
+      } else {
+        record('releaseApkMetadata', 'PASS', `${meta.version_name} (${meta.version_code}) size=${meta.size_bytes}/${meta.size_budget} delta=${meta.size_delta_vs_0_2_2_bytes >= 0 ? '+' : ''}${meta.size_delta_vs_0_2_2_bytes} B permissions=${meta.permissions.join(',')} lib_entries=[]`, metaExtra);
+      }
+    }
+  }
+
   // Signature
   const apksigner = findBuildTool('apksigner');
   if (!apksigner) {
@@ -1130,7 +1385,7 @@ function checkReleaseApk() {
       const dn = /Signer #1 certificate DN:\s*(.+)/.exec(out)?.[1]?.trim() ?? null;
       const certSha256 = /Signer #1 certificate SHA-256 digest:\s*([0-9a-f]{64})/i.exec(out)?.[1]?.toLowerCase() ?? null;
       const problems = [];
-      if (!scheme.v2 && !scheme.v3) problems.push(`no v2/v3 signature (${JSON.stringify(scheme)})`);
+      if (!scheme.v3) problems.push(`no v3 signature (${JSON.stringify(scheme)})`);
       if (!dn) problems.push('signer DN missing');
       if (dn && /android debug/i.test(dn)) problems.push(`signer DN is Android Debug (${dn})`);
       if (problems.length > 0) {
@@ -1160,18 +1415,18 @@ function checkReleaseApk() {
   if (!zipalign) {
     record('releaseApkZipalign', 'FAIL', `zipalign not found under ${process.env.ANDROID_HOME || DEFAULT_ANDROID_HOME}/build-tools or PATH`);
   } else {
-    const args = ['-c', '-v', '4', apk];
+    const args = ['-c', '-P', '16', '-v', '4', apk];
     const res = runCommand(zipalign, args, { timeoutMs: 60_000 });
     const command = formatCommand(zipalign, args);
-    if (res.timedOut || res.code !== 0) {
-      record('releaseApkZipalign', 'FAIL', `zipalign -c 4 failed (exit ${res.code ?? res.error ?? res.signal})`, {
+    if (res.timedOut || res.code !== 0 || !/Verification successful/i.test(`${res.stdout}${res.stderr}`)) {
+      record('releaseApkZipalign', 'FAIL', `zipalign -c -P 16 -v 4 failed (exit ${res.code ?? res.error ?? res.signal})`, {
         command,
         exit_code: res.code,
         stdout: clip(res.stdout, 1500),
         stderr: clip(res.stderr, 1500),
       });
     } else {
-      record('releaseApkZipalign', 'PASS', 'zipalign -c 4 verification successful', {
+      record('releaseApkZipalign', 'PASS', 'zipalign -c -P 16 -v 4 verification successful', {
         command,
         exit_code: res.code,
         stdout: clip(res.stdout, 800),
@@ -1201,18 +1456,20 @@ function checkReleaseApk() {
       const minSdk = /minSdkVersion:'(\d+)'/.exec(text)?.[1] ?? null;
       const targetSdk = /targetSdkVersion:'(\d+)'/.exec(text)?.[1] ?? null;
       const launchable = /launchable-activity: name='([^']+)'/.exec(text)?.[1] ?? null;
-      const debuggable = /^application-debuggable\s*$/m.test(text);
-      const permissions = [...text.matchAll(/uses-permission(?:-sdk-\d+)?: name='([^']+)'/g)].map((m) => m[1]).sort();
+      const debuggable = /^application-debuggable\b/m.test(text);
+      const permissions = [...text.matchAll(/^uses-permission(?:-sdk-\d+)?: name='([^']+)'\s*$/gm)].map((m) => m[1]).sort();
+      const expectedPermissions = [...EXPECTED_RELEASE_PERMISSIONS].sort();
+      const missingPermissions = expectedPermissions.filter((p) => !permissions.includes(p));
+      const extraPermissions = permissions.filter((p) => !expectedPermissions.includes(p));
       const problems = [];
       if (pkg !== 'dev.rosebutton.apk') problems.push(`package=${pkg}`);
       if (minSdk !== '29') problems.push(`minSdk=${minSdk}`);
       if (targetSdk !== '36') problems.push(`targetSdk=${targetSdk}`);
       if (!(launchable === 'dev.rosebutton.apk.MainActivity' || launchable === 'dev.rosebutton.apk/.MainActivity')) problems.push(`launchable=${launchable}`);
-      if (versionCode !== '4') problems.push(`versionCode=${versionCode} (expected 4)`);
-      if (versionName !== '0.2.2') problems.push(`versionName=${versionName} (expected 0.2.2)`);
+      if (versionCode !== EXPECTED_RELEASE_VERSION_CODE) problems.push(`versionCode=${versionCode} (expected ${EXPECTED_RELEASE_VERSION_CODE})`);
+      if (versionName !== EXPECTED_RELEASE_VERSION_NAME) problems.push(`versionName=${versionName} (expected ${EXPECTED_RELEASE_VERSION_NAME})`);
       if (debuggable) problems.push('application-debuggable present');
-      if (!permissions.includes('android.permission.INTERNET')) problems.push('INTERNET permission missing');
-      const extraPermissions = permissions.filter((p) => p !== 'android.permission.INTERNET');
+      if (missingPermissions.length > 0) problems.push(`missing permissions: ${missingPermissions.join(',')}`);
       if (extraPermissions.length > 0) problems.push(`unexpected permissions: ${extraPermissions.join(',')}`);
       const extra = { package: pkg, versionCode, versionName, minSdk, targetSdk, launchable, debuggable, permissions, aapt2 };
       if (problems.length > 0) {
@@ -1295,6 +1552,7 @@ function writeEvidence() {
     summary: summaryLines,
     artifacts: {
       image_verify: path.join(path.dirname(evidencePath), 'image-verify.json'),
+      direction_media_verify: path.join(path.dirname(evidencePath), 'direction-media-verify.json'),
       release_apk: process.env.RBAPK_RELEASE_APK ? path.resolve(root, process.env.RBAPK_RELEASE_APK) : path.join(root, RELEASE_APK_REL),
     },
   };
@@ -1334,6 +1592,8 @@ function main() {
     checkSpatialFixturesParity();
     checkCommandGrammarCli();
     checkImageVerify();
+    checkSpatialDirectionTests();
+    checkDirectionMedia();
     checkReleaseApk();
   } catch (error) {
     record('verifyHostUnexpectedError', 'FAIL', `${error.stack || error.message}`);

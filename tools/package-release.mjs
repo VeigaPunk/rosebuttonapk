@@ -26,10 +26,17 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXPECTED_PACKAGE = 'dev.rosebutton.apk';
-const EXPECTED_VERSION_CODE = 4;
-const EXPECTED_VERSION_NAME = '0.2.2';
+const EXPECTED_VERSION_CODE = 5;
+const EXPECTED_VERSION_NAME = '0.3.0';
 const EXPECTED_MIN_SDK = 29;
 const EXPECTED_TARGET_SDK = 36;
+const SIZE_BUDGET_BYTES = 700_000;
+const BASELINE_VERSION_NAME = '0.2.2';
+const BASELINE_BYTES = 523_269;
+const EXPECTED_PERMISSIONS = [
+  'android.permission.INTERNET',
+  'android.permission.TRANSMIT_IR',
+];
 const DEFAULT_ANDROID_HOME = '/home/vgpnk/Android/Sdk';
 const DEFAULT_KEY_DIR = path.join(os.homedir(), '.config', 'rosebuttonapk');
 const DEFAULT_KEY_ALIAS = 'rosebutton';
@@ -460,8 +467,8 @@ function verifyApksigner(tools, apkPath) {
   if (signerDns.some((dn) => /CN=Android Debug(?:,|$)/.test(dn))) {
     throw new CliError('refusing a debug-signed APK as a release artifact; configure the release keystore');
   }
-  if (!schemes.v2 && !schemes.v3) {
-    throw new CliError(`release APK has no verified v2/v3 signature (schemes: ${JSON.stringify(schemes)})`);
+  if (!schemes.v3) {
+    throw new CliError(`release APK has no verified v3 signature (schemes: ${JSON.stringify(schemes)})`);
   }
   return {
     passed: true,
@@ -507,6 +514,18 @@ function verifyBadging(tools, apkPath) {
   }
   if (debuggable) throw new CliError('release APK is debuggable (application-debuggable present in badging)');
   if (!launchableActivity) throw new CliError('badging is missing launchable-activity');
+  const permissions = [...text.matchAll(/^uses-permission(?:-sdk-\d+)?: name='([^']+)'\s*$/gm)]
+    .map((match) => match[1])
+    .sort();
+  const expectedPermissions = [...EXPECTED_PERMISSIONS].sort();
+  const missingPermissions = expectedPermissions.filter((permission) => !permissions.includes(permission));
+  const extraPermissions = permissions.filter((permission) => !expectedPermissions.includes(permission));
+  if (missingPermissions.length > 0 || extraPermissions.length > 0) {
+    throw new CliError(
+      `badging permissions mismatch: missing=[${missingPermissions.join(', ')}] unexpected=[${extraPermissions.join(', ')}] ` +
+      `(expected exactly ${expectedPermissions.join(', ')})`,
+    );
+  }
 
   return {
     passed: true,
@@ -517,8 +536,42 @@ function verifyBadging(tools, apkPath) {
     target_sdk: Number(targetSdk),
     debuggable: false,
     launchable_activity: launchableActivity,
+    permissions,
     tool_version: tools.version,
   };
+}
+
+function listZipEntries(apkPath) {
+  const buf = readFileSync(apkPath);
+  let eocd = -1;
+  const min = Math.max(0, buf.length - 65_557);
+  for (let i = buf.length - 22; i >= min; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new CliError('release APK is not a ZIP archive (EOCD not found)');
+  const totalEntries = buf.readUInt16LE(eocd + 10);
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  if (cdOffset + cdSize > buf.length) throw new CliError('release APK central directory is out of bounds');
+  const entries = [];
+  let offset = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (offset + 46 > buf.length || buf.readUInt32LE(offset) !== 0x02014b50) {
+      throw new CliError(`release APK central directory entry ${i} is malformed`);
+    }
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const nameStart = offset + 46;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > buf.length) throw new CliError(`release APK entry ${i} name is out of bounds`);
+    entries.push(buf.toString('utf8', nameStart, nameEnd));
+    offset = nameEnd + extraLen + commentLen;
+  }
+  return entries;
 }
 
 function writeAtomic(dest, data) {
@@ -581,6 +634,18 @@ function main() {
   const badging = verifyBadging(tools, apkPath);
 
   const bytes = statSync(apkPath).size;
+  const sizeDeltaBytes = bytes - BASELINE_BYTES;
+  if (bytes > SIZE_BUDGET_BYTES) {
+    throw new CliError(
+      `release APK size ${bytes} bytes exceeds budget ${SIZE_BUDGET_BYTES} bytes ` +
+      `(delta ${sizeDeltaBytes >= 0 ? '+' : ''}${sizeDeltaBytes} vs ${BASELINE_VERSION_NAME} ${BASELINE_BYTES})`,
+    );
+  }
+  const zipEntries = listZipEntries(apkPath);
+  const libEntries = zipEntries.filter((entry) => entry.startsWith('lib/'));
+  if (libEntries.length > 0) {
+    throw new CliError(`release APK must not contain native lib/ entries: ${libEntries.join(', ')}`);
+  }
   const sha256 = createHash('sha256').update(readFileSync(apkPath)).digest('hex');
   const outDir = path.resolve(opts.outDir ?? path.join(ROOT, 'dist'));
   mkdirSync(outDir, { recursive: true });
@@ -606,6 +671,14 @@ function main() {
     debuggable: badging.debuggable,
     artifact: apkName,
     bytes,
+    size_bytes: bytes,
+    size_budget: SIZE_BUDGET_BYTES,
+    baseline_0_2_2_bytes: BASELINE_BYTES,
+    size_delta_vs_0_2_2_bytes: sizeDeltaBytes,
+    size_delta_vs_0_2_2_percent: Number(((sizeDeltaBytes / BASELINE_BYTES) * 100).toFixed(3)),
+    permissions: badging.permissions,
+    lib_entries: libEntries,
+    zip_entry_count: zipEntries.length,
     sha256,
     signed: !unsigned,
     signature: apksigner

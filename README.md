@@ -6,7 +6,7 @@ that parse DualSense reports, interpret physics and force-driven outputs, supply
 absent from the **andypip vanilla ROM**, and expose the OpenDesign/AMR image-generation,
 spatial, settings and guarded self-improvement surfaces to the phone.
 
-The signed release APK (`dev.rosebutton.apk` 0.2.2, `minSdk 29`, `targetSdk/compileSdk 36`)
+The signed release APK (`dev.rosebutton.apk` 0.3.0, `minSdk 29`, `targetSdk/compileSdk 36`)
 packages all web implementations offline in one WebView shell and exposes a native bridge to
 them and to other guest tools over a loopback HTTP API.
 
@@ -14,13 +14,15 @@ them and to other guest tools over a loopback HTTP API.
 
 | Artifact | Path / identity |
 |---|---|
-| Signed release APK | `dist/rosebuttonapk-0.2.2-release.apk` - **498,629 bytes**, sha256 `1857da3dbd7d25b24675290b61f83ad3550f109d5eb7a9a75df3e3a48ff48e53` |
-| Package / version | `dev.rosebutton.apk`, versionName `0.2.2`, versionCode `4`, minSdk 29, targetSdk 36, no native libs, `debuggable=false` |
+| Signed release APK | `dist/rosebuttonapk-0.3.0-release.apk` - **652,390 bytes** (budget ≤ 700,000 B), sha256 `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d` |
+| Package / version | `dev.rosebutton.apk`, versionName `0.3.0`, versionCode `5`, minSdk 29, targetSdk 36, no native `lib/` entries (63 ZIP entries), `debuggable=false` |
+| Permissions | exactly `android.permission.INTERNET` + `android.permission.TRANSMIT_IR` |
 | Signing | APK Signature Scheme v3, `CN=rosebutton, O=rosebutton, C=US`, cert sha256 `c5be5a1932bd7a2e12b6f0f2a53addb7fda8e99ad826cd20a983435a4903059d`; key lives outside the repo in `~/.config/rosebuttonapk/` |
-| Release metadata | `dist/rosebuttonapk-0.2.2-release.json`, `dist/rosebuttonapk-0.2.2-release.sha256` |
-| Debug APK (dev) | `app/build/outputs/apk/debug/app-debug.apk` - 1,596,890 bytes |
+| Release metadata | `dist/rosebuttonapk-0.3.0-release.json`, `dist/rosebuttonapk-0.3.0-release.sha256` |
+| 0.2.2 baseline (corrected) | `dist/rosebuttonapk-0.2.2-release.apk` - **523,269 bytes**, sha256 `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`; 47 assets / 958,021 B; 0.3.0 delta **+129,121 B (+24.676%)** |
+| Debug APK (dev) | `app/build/outputs/apk/debug/app-debug.apk` |
 
-Sideload on a phone or emulator: `adb install -r dist/rosebuttonapk-0.2.2-release.apk`. The
+Sideload on a phone or emulator: `adb install -r dist/rosebuttonapk-0.3.0-release.apk`. The
 release artifact is produced and verified by `tools/package-release.mjs`; signing setup and
 rotation are documented in `docs/RELEASE.md`. Keystores and passwords are never committed or
 printed.
@@ -32,7 +34,8 @@ printed.
 | `rosebutton` | fresh Vite build of `/home/vgpnk/Projects/rosebutton` (`71246b1`) | universal input inspector (keys, pointer, touch, gamepad, DualSense/raw HID, bridge, interpretations) served from `https://appassets.androidplatform.net/rosebutton/`; the in-APK page gets a small native hint pre-filling the loopback host bridge (`127.0.0.1:5190`) |
 | `xxt` (`rosebuttonxxt`) | real `/home/vgpnk/Projects/rosebuttonxxt` ES modules (`ff37d24`) | color core (43 notations), font core (70 rows), PNG/JPEG/WebP pixel sampler, and panel renderers without any `chrome.*` API; can receive a generated image via `?handoff=/opendesign/generated/<id>` |
 | `bridge` | native Kotlin bridge dashboard | live physics, force output frames, touchpad surface, spatial pose snapshot (windowMs), shortcut profile + press resolution (executes the resolved action), command console, fixture replay, correlation panel, host sync (stored relay URL/token) |
-| `studio` | OpenDesign generation, image inspector, self-improvement, settings & services | native-brokered AMR image generation, 43-notation pixel inspector with generated-image metadata, guarded self-improvement over frozen rosebuttonxxt strategies, write-only encrypted settings, free service probes |
+| `studio` | OpenDesign generation, image inspector, self-improvement, settings & services | native-brokered AMR image generation, 43-notation pixel inspector with generated-image metadata, guarded self-improvement over frozen rosebuttonxxt strategies, write-only encrypted settings, free service probes; same-origin **Direction** link opens the 0.3.0 direction sub-page |
+| `direction` (sub-page) | `web/direction/**` served at `/direction/index.html` (not a 5th tab) | 6-platform ytchan target planner, all-kind AMR generation (8 kinds, 28 entitled models), budget/ledger, media library/verify/normalize/export, synthetic-media disclosure, DualSense/touch spatial direction, guarded self-improvement |
 
 Native pieces:
 
@@ -50,37 +53,52 @@ Native pieces:
     `RosebuttonNative.spatial()/spatialWindow(ms)`; the bridge UI's `windowMs` field drives
     `spatialWindow(ms)`.
   - **OpenDesign/AMR**: `OpenDesignModels`, `OpenDesignWire`, `OpenDesignTransport`,
-    `OpenDesignService`, `GeneratedImageStore` implement schema-driven catalog parsing (bundled
-    public snapshot plus live refresh), free dry-run validation, confirmed single-attempt submit
-    with `Idempotency-Key`, bounded polling, HTTPS/loopback download policy with
-    `Authorization` stripped on signed asset URLs, PNG/JPEG/WebP magic + dimension + SHA-256
-    verification, app-private generated image store with sidecar provenance, and same-origin
-    `/opendesign/generated/<id>` serving.
+    `OpenDesignService`, `GenerationBudget`, `GeneratedImageStore` implement schema-driven
+    catalog parsing (bundled all-kind snapshot: 28 models across 8 kinds, plus live refresh),
+    free dry-run validation for all 8 kinds, confirmed single-attempt submit with fresh
+    `Idempotency-Key`, budget/ledger pre-submit gate (`openDesign.budgetUsd`, `budget_required` /
+    `budget_exceeded` / `outcome_unknown` stop gate), bounded polling, HTTPS/loopback download
+    policy with `Authorization` stripped on signed asset URLs, per-kind magic/dimension/SHA-256
+    verification (`image|video|audio|asset`), app-private generated media store with sidecar
+    provenance, and same-origin `/opendesign/generated/<id>` serving with Range support.
+  - **Direction/media**: `DirectionPlan` projects the ytchan `platforms/*.json` catalog
+    (`rosebutton.direction.platforms.v1`, 6 platforms; spotify `clip=null`, pornhub
+    `cover.source=clip_frame`, x cover/music_cover/music_wrap distinct) and computes per-role
+    provider plans; `MediaPolicy`/`MediaVerify`/`ImageNormalize`/`VideoCompose` implement exact
+    target geometry, portable verification, image scale/crop/pad + byte-cap encode, video
+    track-copy/remux/frame extraction and honest `needs_host_render` handoff; `SpatialDirection`
+    shares one deterministic DualSense/touch focal/crop/nav algorithm with JS (`fixtures/
+    spatial-direction`, 18 byte-exact fixtures).
   - **Settings**: `SettingsStore` validates non-secret settings (base URL, model, host relay,
     local model URL, probe timeout 500–5000 ms) and encrypts the OpenDesign API key / host relay
     token with Android Keystore AES-256-GCM; secrets are write-only and never echoed into the
     page, logs or HTTP responses.
   - **Self-improvement**: `SelfImproveHistory` persists bounded history; the browser engine
-    (`web/self-improve/engine.mjs`, synced to assets) evaluates four frozen, guard-checked
-    strategies (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`) with
-    canonical-JSON/sha256/fingerprint guards and reverts anything that fails or does not beat
-    the 5% margin. The colour guard corpus covers 77 texts (all 37 parseable notations plus
-    case/whitespace/percentage/alpha/negative/legacy edges); the in-APK UI resolves a run to
-    the same 4 kept rounds as the host driver.
+    (`web/self-improve/engine.mjs`, synced to assets) evaluates four frozen base strategies
+    (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`) plus two additive
+    opt-in strategies (`cover-grid-v1`, `palette-extract-v1`) with canonical-JSON/sha256/
+    fingerprint guards and reverts anything that fails or does not beat the 5% margin. The
+    colour guard corpus covers 77 texts (all 37 parseable notations plus
+    case/whitespace/percentage/alpha/negative/legacy edges); `listStrategies()` still returns
+    the base 4 and `listStrategies({extended:true})` returns all 6. The in-APK UI resolves a
+    default run to the same 4 kept rounds as the host driver.
 - **Android shell**: `MainActivity` (4 tabs, hardened WebView asset server with MIME table,
-  generated image route, file chooser, predictive-back handling), `RosebuttonNative` JS
-  interface (30 JSON methods), `BridgeRuntime`, loopback HTTP server on `127.0.0.1:5190`,
+  all-kind generated media route with Range, file chooser, predictive-back handling),
+  `RosebuttonNative` JS interface (42 JSON methods), `BridgeRuntime`, loopback HTTP server on
+  `127.0.0.1:5190` (17 legacy + 4 read-only direction/media GET routes + 3 protocol routes),
   optional `UsbManager` DualSense path for real USB-OTG devices, `ConsumerIrManager` IR bridge
   (manifest declares `TRANSMIT_IR` and optional `android.hardware.consumerir`
   `required="false"`; honest `available:false` degradation without IR hardware), and
   `su -c 'input …'` execution of resolved Android profile actions. Cleartext HTTP is restricted
   by `network_security_config.xml` to loopback and `10.0.2.2`; backups/data extraction are
   disabled.
-- **Bundle assets** (synced, 47 files / 884,411 bytes): `assets/rosebutton/**`,
+- **Bundle assets** (synced, 52 files / 1,106,173 bytes): `assets/rosebutton/**`,
   `assets/rosebuttonxxt/**` (pruned Android-relevant source + page + sample PNG;
   unreferenced `src/lib/pixel.js` and type-only JSDoc `src/color/schema.js` excluded),
-  `assets/bridge/**`, `assets/studio/**`, `assets/self-improve/engine.mjs`, and
-  `assets/profiles/android.toml`. Round-4 packaging: the Nerd Font icon face is subset to the
+  `assets/bridge/**`, `assets/studio/**` (28-model all-kind catalog), `assets/direction/**`
+  (direction page + `platforms.json` projection), `assets/self-improve/engine.mjs`, and
+  `assets/profiles/android.toml`. Round-5 packaging (0.2.2 baseline: 47 files / 958,021 B;
+  APK 523,269 B): the Nerd Font icon face is subset to the
   54 PUA glyphs the bundle uses (934,252 -> 5,792 B), the rosebuttonxxt
   Bold/SemiBold/Regular woff2 copies and OFL are deduped against the rosebutton build (hashed
   paths rewritten at sync time), and the inert PWA manifest/icons are stripped from the APK
@@ -93,8 +111,10 @@ Native pieces:
   `rosebuttonxxt/src/color/index.js` stays readable for the self-improve tamper selftest and
   the Vite-built rosebutton bundle is already minified); the APK stores `classes.dex`
   compressed (`useLegacyPackaging`) and excludes the 8 unused `kotlin/*.kotlin_builtins`
-  resources (0 `Lkotlin/*` classes in dex). The synced release APK shrinks from the stale
-  0.2.1 829,385 B to 498,629 B (-330,756 B, -39.9%).
+  resources (0 `Lkotlin/*` classes in dex). The 0.2.2 baseline APK is 523,269 B
+  (sha256 `13490775…4f14`, 47 assets / 958,021 B; corrected from the stale 498,629 B /
+  884,411 B docs); the 0.3.0 signed APK is 652,390 B (sha256 `c2c5b774…5199d`, 52 assets /
+  1,106,173 B, delta +129,121 B / +24.676% vs 0.2.2, budget ≤ 700,000 B).
 
 ## Host tool: `rosebutton-dualsense-bridge`
 
@@ -370,7 +390,7 @@ Signed release packaging (`docs/RELEASE.md` has full setup, rotation and failure
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 node tools/package-release.mjs --init-key   # one-time, writes ~/.config/rosebuttonapk/ (0700/0600)
 export ROSEBUTTON_KEYSTORE_PROPERTIES="$HOME/.config/rosebuttonapk/keystore.properties"
-node tools/package-release.mjs              # builds 0.2.2, zipalign/apksigner/aapt2 checks, writes dist/
+node tools/package-release.mjs              # builds 0.3.0, zipalign/apksigner/aapt2/budget/permission checks, writes dist/
 ```
 
 Install on an andypip vanilla ROM instance without touching the shared adb server (5037):
@@ -380,7 +400,7 @@ cd /home/vgpnk/Projects/andypip/rom
 export ANDYPIP_STATE=/fast/scratch/rosebuttonapk/tmp/state \
        ANDYPIP_INSTANCE=rosebuttonapk ANDYPIP_PORT=5730 ANDYPIP_ADB_PORT=15730
 ./bin/andypip-rom run
-./bin/andypip-rom adb install -r /home/vgpnk/Projects/rosebuttonapk/dist/rosebuttonapk-0.2.2-release.apk
+./bin/andypip-rom adb install -r /home/vgpnk/Projects/rosebuttonapk/dist/rosebuttonapk-0.3.0-release.apk
 ./bin/andypip-rom shell am start -W -n dev.rosebutton.apk/.MainActivity
 ./bin/andypip-rom adb forward tcp:5190 tcp:5190
 curl -s http://127.0.0.1:5190/health
@@ -391,19 +411,46 @@ curl -s http://127.0.0.1:5190/health
 
 ```sh
 export PATH="$HOME/.local/share/fnm/aliases/default/bin:$PATH"
-node tools/verify/verify-host.mjs --evidence /fast/scratch/tower-apk-mission-20261217/evidence/rose-release/host-release.json
-node tools/verify/verify-assets.mjs --evidence /fast/scratch/tower-apk-mission-20261217/evidence/rose-release/assets-verify.json
-node tools/verify/verify-xxt-browser.mjs --evidence /fast/scratch/tower-apk-mission-20261217/evidence/rose-release/xxt-browser-verify.json
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk ANDROID_HOME=/home/vgpnk/Android/Sdk
+export TMPDIR=/fast/scratch/rbx-r3/tmp
+export RB_ROSEBUTTON_DIR=/fast/scratch/rbx-r3/rosebutton-sync
+export ROSEBUTTON_KEYSTORE_PROPERTIES="$HOME/.config/rosebuttonapk/keystore.properties"
+node tools/package-release.mjs
+REQUIRE_RELEASE=1 node tools/verify/verify-host.mjs --evidence /fast/scratch/rbx-r3/evidence/host-release.json
+node tools/verify/verify-assets.mjs --evidence /fast/scratch/rbx-r3/evidence/assets-verify.json
+node tools/verify/verify-xxt-browser.mjs --evidence /fast/scratch/rbx-r3/evidence/xxt-browser-verify.json
 REQUIRE_RELEASE=1 \
-  bash tools/verify/verify-emulator.sh --apk dist/rosebuttonapk-0.2.2-release.apk --label r5 \
+  bash tools/verify/verify-emulator.sh --apk dist/rosebuttonapk-0.3.0-release.apk --label r10 \
     --port 5760 --adb-port 15760 --bridge-port 5290 --relay-port 5289
 # Disk-constrained hosts: export ANDYPIP_DATA_IMAGE=<sparse 2 GiB ext4 userdata image>
 # (the harness passes `-data` to andypip-rom run; emulator ignores disk.dataPartition.size=2G
 # and otherwise demands ~7.4 GB free on /fast).
 ```
 
-Measured on the merged tree (`5157ceb` + round-5 work, siblings rosebutton `71246b1` /
-rosebuttonxxt `4536d54`) and signed 0.2.2 release APK (2026-12-17):
+Measured on the merged 0.3.0 tree (2026-12-18, siblings ytchan `fc168286…` and the prepared
+rosebutton-sync scratch toolchain) and signed 0.3.0 release APK (652,390 B, sha256
+`c2c5b774…5199d`):
+
+| Gate | Result |
+|---|---|
+| `tools/dualsense-bridge` `node --test` | 107 tests, 107 pass (adds `spatial-direction` 10 tests) |
+| `tools/selfimprove` `node --test` | 48 tests, 48 pass (adds cover-grid/palette-extract coverage) |
+| Self-improve adversarial self-test | 20/20 checks pass (`run.mjs --selftest`, exit 0) |
+| `tools/sync-assets.mjs --check` | clean, 52 files / 1,106,173 bytes (direction page + all-kind catalog synced) |
+| `./gradlew :app:testDebugUnitTest` | 252 tests, 0 failures, 0 errors, 0 skipped (32 suites) |
+| `verify-host.mjs` (`REQUIRE_RELEASE=1`, signed 0.3.0 APK) | PASS **26/26** incl. signature v3, zipalign, badging, sync/assets, spatial 39/39, spatial-direction 10/10, image offline 12/12, `directionCatalog`, `mediaMockMatrix` (28 dry-runs / 8 kinds, loopback POSTs=2, pre-submit ledger), `mediaParity` (7 fixtures / 46 overlapping checks), release size 652,390 ≤ 700,000 B, 0 `lib/` entries, exact permissions (`host-release.json`) |
+| `verify-direction-media.mjs` (called by host gate) | 3/3 PASS: 6-platform catalog vs live ytchan + sync `--check`; mock AMR full matrix dry-run 28 models/8 kinds + budget refusal + pre-submit ledger/outcome_unknown stop gate; portable vs host `media verify` parity 7 real fixtures/46 overlapping checks |
+| `verify-assets.mjs` | PASS **17/17** (direction page CSP/native markers, offline graph, duplicate-file check, external URL scan, 30 JS syntax, 45 routes, traversal) |
+| `verify-image.mjs` (offline) | 12/12 pass (PNG strict fixture/negative decode, color + straight-alpha xxt parity, synthetic tolerance, mock AMR contract, JPEG/WebP header contracts, generated asset sidecar, studio inspector parity, secret scan; optional live-free mode adds 1 SKIP/13 when credentials are set) |
+| `verify-xxt-browser.mjs` (headless Chromium, synced assets) | 21/21 pass (sample default pixel, file inputs incl. straight-alpha/palette/16-bit, handoff straight-alpha paths, fallback/cleanup) |
+| Release artifact | 0.3.0 (versionCode 5), 652,390 B, sha256 `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`, 63 ZIP entries, 0 `lib/`, permissions INTERNET+TRANSMIT_IR, v3 signature, zipalign -P 16, debuggable=false; delta +129,121 B (+24.676%) vs corrected 0.2.2 baseline 523,269 B |
+| `verify-emulator.sh` (0.3.0 release APK, isolated andypip, `--label r10`, `ANDYPIP_MEM=1536`, `ANDYPIP_GPU=swiftshader_indirect`) | **78 PASS / 1 FAIL / 1 SKIP** (`/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`): install/launch, 4 tabs, HTTP/bridge/command/press/spatial/settings/catalog/self-improve, studio settings/probe/external allowlist, mock generation + MediaStore export + xxt handoff/colors/pixel, inspector/meta/self-improve, bridge spatial/command/correlation/host sync (unauth/token/mismatch), direction page nav/plan/spatial, mock AMR 8-kind dry-run matrix, budget refusal (no POST/ledger change), portable verify vs host parity, MediaStore export + host parity, app alive, no crashes/secrets. FAIL `bridgeUiPress`: legacy UI harness cannot reliably arm/release the `press-run` control in the WebView (`pressState` output-prefix/scroll limitation; HTTP `pressDown`/`postPress` and unit/host press resolution PASS). SKIP `liveDualsense` (no controller attached) |
+| Historical baseline (0.2.2, corrected) | 523,269 B sha256 `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`, 47 assets / 958,021 B; stale docs said 498,629 B / 884,411 B / `1857da3d…48e53` |
+| Historical 0.2.2 host gate | 19/19 PASS; bridge 97/97, self-improve 40/40, selftest 18/18, image 12/12, Gradle 18 suites / 145 tests, spatial 39/39; `verify-assets` 13/13; `verify-xxt-browser` 21/21 |
+| Historical 0.2.2 emulator gate | 65 PASS / 3 FAIL / 4 SKIP (three harness-level failures since addressed in the 0.3.0 harness) |
+| Historical measured rows below (rounds 2–5) | retained as historical prose; 0.2.2 baseline numbers corrected to 523,269 B / 958,021 B where they previously repeated the stale 498,629 B / 884,411 B values |
+
+Historical measured rows (rounds 2–5):
 
 | Gate | Result |
 |---|---|
@@ -412,7 +459,7 @@ rosebuttonxxt `4536d54`) and signed 0.2.2 release APK (2026-12-17):
 | Self-improve adversarial self-test | 18/18 checks pass (fails closed on tamper/clock/metric/history cases) |
 | Host self-improve driver (`run.mjs --require-isolation`, bwrap) | Round-4 measured: ok, kept=4, guardFailures=0: color, pixel-cache, pixel-slice and pixel-sextet rounds kept (microsecond timings vary with host load; selftest re-run 18/18 in round 5) |
 | `profiles/test/profile-check.test.mjs` | 20 pass; profile checker ok, 3 profiles, 21 buttons each, 0 warnings |
-| `tools/sync-assets.mjs --check` | clean, 47 files / 884,411 bytes |
+| `tools/sync-assets.mjs --check` | clean, 47 files / 958,021 bytes (corrected 0.2.2 baseline) |
 | `./gradlew :app:testDebugUnitTest` | 145 tests, 0 failures (18 suites) |
 | `verify-host.mjs` (`REQUIRE_RELEASE=1`, signed 0.2.2 APK) | PASS **19/19** incl. signature v3, zipalign, badging, sync/assets, spatial 39/39, image offline 12/12 (`host-release.json`) |
 | `verify-assets.mjs` | PASS **13/13** (offline graph, duplicate-file check, external URL scan, 28 JS syntax, 40 routes, traversal) |
@@ -427,7 +474,7 @@ rosebuttonxxt `4536d54`) and signed 0.2.2 release APK (2026-12-17):
 | APK studio self-improvement e2e (debug WebView CDP, round 2) | adversarial self-test passed; UI run kept=2 (color 8.700→2.200 ms 3.955×; pixel 9.200→0.300 ms), guardFailures=0, history persisted in native storage |
 | Round-3 self-improve extension (host, merged tree) | `gen-golden --check` digest `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35` (77-text corpus); `--selftest` 17/17; `--require-isolation` kept=3; `good-memo.mjs` kept=3 (color 5.304→1.693 ms 3.13×); `bad-cache.mjs` exit 1 `E_GUARD` (color rejected, both pixel rounds kept); `verify-assets` 12/12; `verify-image` 8/8; Gradle unit tests 120/120; `verify-host REQUIRE_RELEASE=1` 19/19 |
 | Round-4 merged tree (0.2.1 release APK, 829,385 B, sha256 `ad3a2854…9a5dc6a`) | assets 48 files / 1,295,942 bytes; `verify-assets` 13/13; `verify-image` 9/9; `sync-assets --check` clean; Gradle 18 suites / 136 tests; `tools/selfimprove` 39/39; `gen-golden --check` digest unchanged; `--require-isolation` 7/7 runs kept=4 (sextet/slice median ratio 0.838); `verify-host REQUIRE_RELEASE=1` 19/19 (`r4/evidence/host-verify-021d.json`); extended emulator gate on the 0.2.1 APK (`ANDYPIP_GPU=swiftshader`, isolated instance): **62 PASS / 5 FAIL / 4 SKIP** — all baseline checks pass; the five failures are the new live-UI automation checks (`studioProbeServices` intermittent, `studioGenerateMock`, `xxtColorFormats`, `bridgeUiPress`) plus `studioSelfImprove` whose timestamp validator was fixed in `2dd9bdc` after that run |
-| Round-5 merged tree (0.2.2 release APK, 498,629 B, sha256 `1857da3d…ff48e53`, merged `main` `5157ceb`) | assets 47 files / 884,411 bytes (`sync-assets --check` clean; rosebutton `71246b1`, rosebuttonxxt `4536d54`); APK entry breakdown: `classes.dex` 153,790 B Defl (raw 318,296; post-tag fixes included), text fonts 82,120 B raw (was 184,868), kotlin builtins removed (0 entries / 0 `Lkotlin/*` classes), 58 zip entries; `verify-host REQUIRE_RELEASE=1` **19/19** (`host-release.json`; bridge 97/97, self-improve 40/40, selftest 18/18, image 12/12, Gradle 18 suites / 145 tests, spatial 39/39); `verify-assets` 13/13; `verify-xxt-browser` 21/21; emulator gate: see next row |
+| Round-5 merged tree (0.2.2 release APK, **523,269 B**, sha256 `13490775…4f14`, merged `main` `5157ceb`) | assets 47 files / **958,021 bytes** (`sync-assets --check` clean; rosebutton `71246b1`, rosebuttonxxt `4536d54`); APK entry breakdown: `classes.dex` 153,790 B Defl (raw 318,296; post-tag fixes included), text fonts 82,120 B raw (was 184,868), kotlin builtins removed (0 entries / 0 `Lkotlin/*` classes), 58 zip entries; `verify-host REQUIRE_RELEASE=1` **19/19** (`host-release.json`; bridge 97/97, self-improve 40/40, selftest 18/18, image 12/12, Gradle 18 suites / 145 tests, spatial 39/39); `verify-assets` 13/13; `verify-xxt-browser` 21/21; emulator gate: see next row |
 | Round-5 emulator gate (0.2.2 release APK, isolated andypip, `ANDYPIP_GPU=swiftshader`, no DualSense) | **65 PASS / 3 FAIL / 4 SKIP** (evidence `/fast/scratch/tower-apk-mission-20261217/evidence/emulator-rose/`): all baseline checks plus `studioSettingsSave`, `studioProbeServices`, `studioExternalAllowlist`, `xxtColorFormats`, `xxtPixelSample`, `studioInspectorLoad`, `studioImageMeta`, `studioSelfImprove`, `bridgeUiSpatial`, `bridgeUiCommand`, `bridgeUiCorrelation`, `bridgeUiHostSyncUnauth` PASS; 3 remaining harness-level FAILs: `studioGenerateMock` (confirm checkbox under the sticky topbar), `bridgeUiPress` (release select vs `press-output` android_command), `bridgeUiHostSyncToken` (cascade after a WebView history return); SKIPs `studioExportSave`/`xxtHandoff`/`bridgeUiHostSyncMismatch` cascade plus `liveDualsense` (no hardware) |
 | Real paid AMR image (host `opdomp_image`) | `gpt-image-2.6-flare`, task `mit_yk9cax90thvd4fei58hfsnru`, 828,365 B, 1024×1024, sha256 `af7b30646793e1fd8c3b28a594e2b6480f7a82127dc6793b5f6be1d90e1ba8d1`, sidecar `synthetic=true`; independent PNG decode + xxt sampled `#f60203` center (512,512) / `#f50203` at (256,256) |
 

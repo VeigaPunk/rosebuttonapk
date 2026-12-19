@@ -1,8 +1,11 @@
 # Release packaging and signing
 
-`rosebuttonapk` 0.2.2 is built as a single universal APK (`dev.rosebutton.apk`, `minSdk 29`,
+`rosebuttonapk` 0.3.0 is built as a single universal APK (`dev.rosebutton.apk`, `minSdk 29`,
 `targetSdk 36`, no native libraries) with R8 minification enabled. The APK `versionName` is
-`0.2.2` and `versionCode` is `4`; the bridge runtime schema version remains `0.1.0` on purpose.
+`0.3.0` and `versionCode` is `5`; the bridge runtime schema version remains `0.1.0` on purpose.
+The previous 0.2.2 baseline artifact is **523,269 bytes** (sha256
+`134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`, 47 synced assets /
+958,021 bytes); earlier docs quoted a stale 498,629 B / 884,411 B / `1857da3d…` baseline.
 
 Release signing material is kept **outside the repository** and is never printed by the build
 or packaging scripts. Never commit a keystore, a `keystore.properties` file, or a password.
@@ -105,11 +108,16 @@ The script:
 2. runs `./gradlew :app:assembleRelease --console=plain` with `ANDROID_HOME` (and propagates the
    resolved `ROSEBUTTON_KEYSTORE_PROPERTIES` to Gradle);
 3. verifies `zipalign -c -P 16 -v 4 <apk>`;
-4. verifies `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`, requires a
-   verified v2/v3 scheme, and refuses an `Android Debug` signer;
-5. checks `aapt2 dump badging <apk>`: package `dev.rosebutton.apk`, `versionCode 4`,
-   `versionName 0.2.2`, `minSdk 29`, a launchable activity, and **no** `application-debuggable`;
-6. copies the signed APK and writes a checksum and non-secret metadata under `dist/`.
+4. verifies `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`, requires a verified
+   **v3** scheme, and refuses an `Android Debug` signer;
+5. checks `aapt2 dump badging <apk>`: package `dev.rosebutton.apk`, `versionCode 5`,
+   `versionName 0.3.0`, `minSdk 29`, `targetSdk 36`, a launchable activity, **no**
+   `application-debuggable`, and permissions exactly `android.permission.INTERNET` +
+   `android.permission.TRANSMIT_IR`;
+6. enforces the signed APK size budget **≤ 700,000 bytes**, rejects any native `lib/` ZIP
+   entry, and records `size_bytes`, `size_budget`, `permissions`, `lib_entries`,
+   `baseline_0_2_2_bytes` (523,269) and `size_delta_vs_0_2_2_bytes` / `_percent` in metadata;
+7. copies the signed APK and writes a checksum and non-secret metadata under `dist/`.
 
 `--keystore-properties <file>` overrides the environment lookup, `--out-dir <dir>` changes the
 output directory (default `<repo>/dist`), and `--help` lists all options. Relative paths passed to
@@ -121,24 +129,25 @@ matching Gradle's `rootProject.file(...)` behavior when Gradle is invoked direct
 
 For a signed release:
 
-- `dist/rosebuttonapk-0.2.2-release.apk`
-- `dist/rosebuttonapk-0.2.2-release.sha256` — `sha256sum` format (`<hex>  <apk-name>`)
-- `dist/rosebuttonapk-0.2.2-release.json` — non-secret metadata: package/version/minSdk/targetSdk,
-  launchable activity, size, SHA-256, signature schemes, signer DN and certificate SHA-256,
-  verification flags, build-tools version and generation timestamp. It contains no keystore
-  paths, passwords, or environment values.
+- `dist/rosebuttonapk-0.3.0-release.apk`
+- `dist/rosebuttonapk-0.3.0-release.sha256` — `sha256sum` format (`<hex>  <apk-name>`)
+- `dist/rosebuttonapk-0.3.0-release.json` — non-secret metadata: package/version/minSdk/targetSdk,
+  launchable activity, size (`bytes`/`size_bytes`), `size_budget`, `permissions`, `lib_entries`,
+  delta vs the 0.2.2 baseline (523,269 B), SHA-256, signature schemes, signer DN and certificate
+  SHA-256, verification flags, build-tools version and generation timestamp. It contains no
+  keystore paths, passwords, or environment values.
 
 Verify the checksum from the `dist/` directory:
 
 ```sh
-cd dist && sha256sum -c rosebuttonapk-0.2.2-release.sha256
+cd dist && sha256sum -c rosebuttonapk-0.3.0-release.sha256
 ```
 
 ### Refusing unsigned builds
 
 `tools/package-release.mjs` refuses to package an unsigned release. Passing `--allow-unsigned`
 is an explicit local-debugging escape hatch: if the build is unsigned it produces a clearly
-separate `dist/rosebuttonapk-0.2.2-unsigned.apk` (plus `.sha256`/`.json` marked
+separate `dist/rosebuttonapk-0.3.0-unsigned.apk` (plus `.sha256`/`.json` marked
 `"signed": false`) and skips `apksigner`, because an unsigned APK is **not** a sideload release.
 `zipalign` and badging checks (including no `application-debuggable`) still run. Passing
 `--allow-unsigned` when a valid keystore is configured does not force an unsigned build: the
@@ -148,7 +157,7 @@ artifact.
 ## Installing on a device or emulator
 
 ```sh
-adb -s <serial> install -r dist/rosebuttonapk-0.2.2-release.apk
+adb -s <serial> install -r dist/rosebuttonapk-0.3.0-release.apk
 ```
 
 A device with an older debug build installed will reject the release APK with
@@ -157,7 +166,7 @@ different. Uninstall the debug build first (this clears app data), then install 
 
 ```sh
 adb -s <serial> uninstall dev.rosebutton.apk
-adb -s <serial> install dist/rosebuttonapk-0.2.2-release.apk
+adb -s <serial> install dist/rosebuttonapk-0.3.0-release.apk
 ```
 
 Future releases must keep using the same release keystore and increment `versionCode` (and
@@ -182,14 +191,36 @@ committed; publish the APK and its `.sha256`/metadata JSON as release assets if 
   (`packaging { dex { useLegacyPackaging = true } }`), excludes the unused
   `kotlin/*.kotlin_builtins` resources (`packaging { resources { excludes += "/kotlin/**" } }`),
   and packages the sync-time subset text fonts and minified non-rosebutton JS assets. The
-  0.2.2 artifact is **498,629 bytes** (sha256
-  `1857da3dbd7d25b24675290b61f83ad3550f109d5eb7a9a75df3e3a48ff48e53`), down from the stale 0.2.1
-  build's 829,385 bytes.
+  **corrected 0.2.2 baseline** is **523,269 bytes** (sha256
+  `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`, 47 synced assets /
+  958,021 bytes; earlier docs repeated a stale 498,629 B / 884,411 B / `1857da3d…` value).
+- Round-3 packaging (0.3.0, versionCode 5): signed APK **652,390 bytes** (sha256
+  `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`), **63 ZIP entries**,
+  **0 `lib/` entries**, permissions exactly `INTERNET` + `TRANSMIT_IR`, `debuggable=false`,
+  v3 signature, zipalign `-P 16`, R8 enabled, `useLegacyPackaging=true`; delta **+129,121 B
+  (+24.676%)** vs 0.2.2, within the ≤700,000 B budget. Synced assets: 52 files / 1,106,173 B.
+  `verify-host.mjs REQUIRE_RELEASE=1` = **26/26 PASS** (including `directionCatalog`,
+  `mediaMockMatrix`, `mediaParity`, `releaseApkSize`, `releaseApkEntries`,
+  `releaseApkMetadata`, `releaseApkBadging`, `spatialDirectionTests`).
 - With `minSdk 29` and `enableV3Signing = true`, `apksigner verify --verbose` typically reports
-  `v1=false`, `v2=false`, `v3=true`; the script requires at least one verified v2/v3 scheme and
-  does not hardcode v2.
+  `v1=false`, `v2=false`, `v3=true`; `package-release.mjs` and `verify-host.mjs` require a
+  verified **v3** scheme (v2-only is rejected).
 - Release builds disable WebView remote debugging (debuggable flag is off) and set
   `vcsInfo { include = false }` / `dependenciesInfo { includeInApk = false }`.
+- `tools/verify/verify-emulator.sh` defaults to `--label r10` with the 0.3.0 APK and checks
+  direction sub-page navigation, mock AMR 8-kind dry-run matrix + budget refusal (zero POSTs),
+  device portable verify vs host `media verify` parity, MediaStore export + host verify parity,
+  and the existing round-2/round-4 UI checks; it records exact PASS/FAIL/SKIP counts in
+  `/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`.
+  Measured r10 (`ANDYPIP_MEM=1536`, `ANDYPIP_GPU=swiftshader_indirect`): **78 PASS / 1 FAIL /
+  1 SKIP**; the only FAIL is the legacy `bridgeUiPress` UI automation check (harness
+  arm/release/scroll limitation; HTTP `pressDown`/`postPress` and unit/host press resolution
+  pass), and the SKIP is `liveDualsense` (no controller attached).
+- Known limits for 0.3.0: host parity compares overlapping checks only (portable verify is
+  stricter on dimensions/bytes/sample_rate; `pix_fmt` is skipped on device); video
+  rescale/transcode, 24-bit FLAC/loudnorm hand off to host `media render`/`media release`; no
+  paid AMR calls or uploads run in default gates; emulator verification is isolated andypip
+  only (no physical phone or DualSense attached).
 - Gradle reads signing properties at configuration time; changing the properties file or
   `ROSEBUTTON_KEYSTORE_PROPERTIES` invalidates the configuration cache. If the output is still
   `app-release-unsigned.apk`, confirm `storeFile` in the properties file and re-run with

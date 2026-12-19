@@ -147,14 +147,18 @@ class GenerationBudget(
                 "paid submission requires a configured budget",
             )
         }
-        if (estimatedUsd != null) {
-            val remaining = budget - spentUsd()
-            if (estimatedUsd > remaining + 1e-9) {
-                throw OpenDesignException(
-                    OpenDesignCodes.BUDGET_EXCEEDED,
-                    "estimated cost exceeds the remaining budget",
-                )
-            }
+        if (estimatedUsd == null) {
+            throw OpenDesignException(
+                OpenDesignCodes.BUDGET_EXCEEDED,
+                "estimated cost is unavailable; refusing paid submission",
+            )
+        }
+        val remaining = budget - spentUsd()
+        if (estimatedUsd > remaining + 1e-9) {
+            throw OpenDesignException(
+                OpenDesignCodes.BUDGET_EXCEEDED,
+                "estimated cost exceeds the remaining budget",
+            )
         }
     }
 

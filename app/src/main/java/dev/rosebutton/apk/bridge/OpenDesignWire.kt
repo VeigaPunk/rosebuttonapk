@@ -1349,7 +1349,24 @@ object OpenDesignWire {
             val lengthMs = (parameters?.get("music_length_ms") as? Number)?.toDouble() ?: return null
             return rate * lengthMs / 60_000.0
         }
-        if (kind == OpenDesignKinds.AUDIO_GENERATIONS) return null
+        if (kind == OpenDesignKinds.AUDIO_GENERATIONS) {
+            val perMinute = unit == "per_audio_minute" || display?.contains("/ minute") == true
+            if (!perMinute) return null
+            val mode = when {
+                body.containsKey("dubbing_video_asset_id") -> "dubbing_video"
+                body.containsKey("reference_video_asset_id") -> "reference_video"
+                body.containsKey("separate_audio_asset_id") -> "separate_audio"
+                else -> "default"
+            }
+            val rate = model.priceTiers.firstOrNull { it.label.equals(mode, ignoreCase = true) }?.usd
+                ?: model.priceTiers.firstOrNull { it.label.equals("default", ignoreCase = true) }?.usd
+                ?: model.priceTiers.firstOrNull()?.usd
+                ?: parseRateFromDisplay(display)
+                ?: return null
+            // Seed Audio publishes per-minute pricing without a duration parameter; estimate one
+            // minute so budget checks are fail-closed on a real number instead of null.
+            return rate
+        }
         if (kind == OpenDesignKinds.THREE_D || kind == OpenDesignKinds.WORLD) {
             val perTask = unit == "per_task" || display?.contains("/ task") == true
             if (!perTask) return null

@@ -4,12 +4,13 @@ Owner: the coordinating parent. Slices implement against this file; they do not 
 Source of truth for byte layouts: `/home/vgpnk/Projects/rosebutton/docs/recon/07-dualsense-reports.md`
 and `/home/vgpnk/Projects/rosebutton/src/capture/hid/dualsense.ts`.
 
-> **Status (round 3/4, verified against base `6011b86`):** this file is the round-1 v1 baseline.
-> Round-2 additions and the round-3/round-4 deltas live in
-> [`docs/CONTRACT-ROUND2.md`](docs/CONTRACT-ROUND2.md) (§0–§7). The Android APK section below is
-> updated to the current merged tree: **4 tabs**, **28 native JSON methods**, and **15 loopback
-> HTTP routes** including `GET /spatial?window_ms=N`. Where the two documents differ, the
-> round-2 contract and its round-3/round-4 deltas take precedence.
+> **Status (round 3/4/5/6 + Round 3 / 0.3.0, verified against merged `main` 2026-12-18):** this
+> file is the round-1 v1 baseline. Round-2 additions and later deltas live in
+> [`docs/CONTRACT-ROUND2.md`](docs/CONTRACT-ROUND2.md) (§0–§10). The Android APK section below is
+> updated to the current merged tree: **4 tabs** (direction is a same-origin sub-page linked from
+> Studio), **42 native JSON methods**, **21 legacy loopback routes** (17 pre-round-3 + 4 read-only
+> `/direction/*` / `/media/*` GET routes) plus **3 protocol routes**. Where documents differ,
+> the round-2 contract and later deltas take precedence.
 
 ## Product
 
@@ -530,22 +531,25 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     readable for the self-improve tamper selftest).
   - `bridge`: all files under `web/bridge/**` (`index.html` and `bridge.js` required);
     `studio`: required `web/studio` files (minus `*.map`/`.DS_Store`) plus deterministically
-    generated `models-data.js`; `self-improve`: only `web/self-improve/engine.mjs`;
-    `profiles`: `profiles/android.toml`.
-  - Synced tree (round-5 packaging): **47 files / 884,411 bytes** (round-4 recorded 48 files /
-    1,295,942 bytes and the post-tag sync 1,299,484 bytes; round-3 base was 58 files /
-    2,469,308 bytes; icon font subset to 54 PUA glyphs, xxt text fonts/OFL deduped against the
-    rosebutton build, inert PWA manifest/icons stripped, round 5 adds deterministic text-font
-    subsetting 184,868 -> 82,120 B raw, per-file rolldown JS minification 26 files
-    577,010 -> 299,999 B, and removes type-only `schema.js`; `node tools/sync-assets.mjs --check`
-    clean, exit 0). `tools/verify/verify-assets.mjs`
-    requires the 4 pages, rejects external URL literals (allowed hosts:
+    generated `models-data.js` (28-model all-kind catalog); `direction`: `web/direction/{index.html,
+    direction.js,direction.css,platforms.json}` plus generated `platforms-data.js`;
+    `self-improve`: only `web/self-improve/engine.mjs`; `profiles`: `profiles/android.toml`.
+  - Synced tree (0.3.0): **52 files / 1,106,173 bytes** (`node tools/sync-assets.mjs --check`
+    clean). Corrected 0.2.2 baseline: **47 files / 958,021 bytes** (earlier docs repeated stale
+    884,411 bytes; round-4 recorded 48 files / 1,295,942 bytes and post-tag sync 1,299,484
+    bytes; round-3 base was 58 files / 2,469,308 bytes; icon font subset to 54 PUA glyphs, xxt
+    text fonts/OFL deduped against the rosebutton build, inert PWA manifest/icons stripped,
+    deterministic text-font subsetting 184,868 -> 82,120 B raw, per-file rolldown JS
+    minification 26 files 577,010 -> 299,999 B, and type-only `schema.js` removed).
+    `tools/verify/verify-assets.mjs` requires the **5** pages (`rosebutton`, `rosebuttonxxt`,
+    `bridge`, `studio`, `direction`), rejects external URL literals (allowed hosts:
     `appassets.androidplatform.net`, `127.0.0.1`, `localhost`, `10.0.2.2`, `[::1]`,
     `www.w3.org`), and checks local references, MIME types and JS syntax.
 - Android USB host support (`UsbManager`) for Sony 054c:0ce6/0df2 HID interface (interrupt IN
   read, control GET_REPORT 0x05, interrupt OUT/control SET_REPORT 0x02) when attached; otherwise
   inactive with a clear status.
-- Manifest: minSdk 29, targetSdk/compileSdk 36; only `android.permission.INTERNET`;
+- Manifest: minSdk 29, targetSdk/compileSdk 36; permissions exactly `android.permission.INTERNET`
+  and `android.permission.TRANSMIT_IR` (round-6 Consumer IR; earlier prose listed only INTERNET);
   `<uses-feature android:name="android.hardware.usb.host" android:required="false"/>`;
   `usesCleartextTraffic=false` with `res/xml/network_security_config.xml` allowing cleartext only
   to `127.0.0.1`, `localhost`, `10.0.2.2` (`::1` is accepted by Kotlin URL policy but is not in
@@ -624,15 +628,30 @@ no su); `bridge_command` is the bridge command string for bridge/rumble actions;
 - Android: `./gradlew :app:testDebugUnitTest` (pure bridge core parity with fixtures and strict
   command/profile tests), `./gradlew :app:assembleDebug` -> APK at
   `app/build/outputs/apk/debug/app-debug.apk`.
-- Web assets: xxt Android page imports real rosebuttonxxt modules; bridge and studio dashboards
-  call `RosebuttonNative`; `node tools/sync-assets.mjs --check` clean; the 4 required pages
-  (`rosebutton`, `rosebuttonxxt`, `bridge`, `studio`) verify offline with no external URL
-  literals (`node tools/verify/verify-assets.mjs`).
+- Web assets: xxt Android page imports real rosebuttonxxt modules; bridge, studio and direction
+  dashboards call `RosebuttonNative`; `node tools/sync-assets.mjs --check` clean; the 5 required
+  pages (`rosebutton`, `rosebuttonxxt`, `bridge`, `studio`, `direction`) verify offline with no
+  external URL literals (`node tools/verify/verify-assets.mjs`).
 - Emulator: on andypip vanilla ROM, install APK, launch, verify activity resumed, WebView loads
-  all 4 tabs (rosebutton/xxt/bridge/studio), loopback API
+  all 4 tabs (rosebutton/xxt/bridge/studio) and the direction sub-page, loopback API
   `/health`/`/state`/`/frame`/`/command`/`/spatial`/`/settings`/`/services`/
-  `/openDesign/catalog`/`/self-improve` respond, profile resolution works, screenshots saved
-  under `/fast/scratch/rosebuttonapk/evidence/`.
+  `/openDesign/catalog`/`/self-improve`/`/direction/platforms`/`/direction/plan`/`/media/list`/
+  `/media/meta` respond, profile resolution works, screenshots saved under
+  `/fast/scratch/rbx-r3/evidence/`.
+- Round 3 (0.3.0) release gate [MEASURED 2026-12-18]: signed APK **652,390 bytes** (sha256
+  `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`, versionCode 5, 63 ZIP
+  entries, 0 `lib/`, permissions INTERNET+TRANSMIT_IR, v3, zipalign -P 16, debuggable=false,
+  ≤700,000 B budget, delta +129,121 B / +24.676% vs corrected 0.2.2 baseline 523,269 B / 47
+  assets 958,021 B). `verify-host.mjs REQUIRE_RELEASE=1` **26/26 PASS** (adds
+  `directionCatalog`, `mediaMockMatrix`, `mediaParity`, `spatialDirectionTests`, release
+  size/entries/metadata/badging); Gradle 252 tests / 32 suites; bridge 107 tests; self-improve
+  48 tests + 20/20 selftest; sync assets 52 files / 1,106,173 B; `verify-assets` 17/17.
+  Limits: portable verify is a subset (host `media verify` authoritative; parity compares
+  overlapping checks), device video rescale/FLAC/loudnorm hand off to host, no paid AMR calls
+  or uploads in default gates, isolated emulator only. Emulator gate r10 [MEASURED]:
+  **78 PASS / 1 FAIL / 1 SKIP** (`/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`);
+  the FAIL is the legacy `bridgeUiPress` WebView UI harness (arm/release/scroll; HTTP
+  `pressDown`/`postPress` and unit/host press resolution pass), SKIP is `liveDualsense`.
 
 ## 4. Transport topology (andypip vanilla ROM)
 

@@ -11,8 +11,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 ROM_BIN="${ANDYPIP_ROM_BIN:-/home/vgpnk/Projects/andypip/rom/bin/andypip-rom}"
 
-EVIDENCE_DIR="${EVIDENCE_DIR:-/fast/scratch/rosebuttonapk/evidence}"
-SCRATCH_DIR="${SCRATCH_DIR:-/fast/scratch/rosebuttonapk/tmp/verify}"
+EVIDENCE_DIR="${EVIDENCE_DIR:-/fast/scratch/rbx-r3/evidence}"
+SCRATCH_DIR="${SCRATCH_DIR:-/fast/scratch/rbx-r3/tmp/verify}"
 LOG_FILE=""
 JSON_FILE=""
 SHOT_FILE=""
@@ -25,18 +25,27 @@ LIVE_EVIDENCE_FILE=""
 BRIDGE_UI_FILE=""
 STUDIO_ACTIONS_UI_FILE=""
 XXT_UI_FILE=""
+DIRECTION_UI_FILE=""
+DIRECTION_PLAN_UI_FILE=""
+DIRECTION_SPATIAL_UI_FILE=""
+DIRECTION_MATRIX_FILE=""
+DIRECTION_VERIFY_FILE=""
 FIXTURE_LOG_FILE=""
 FIXTURE_LOG_EVIDENCE=""
 LABEL=""
 
-STATE_DIR="${ANDYPIP_STATE:-/fast/scratch/rosebuttonapk/tmp/verify-andypip-state}"
+STATE_DIR="${ANDYPIP_STATE:-/fast/scratch/rbx-r3/tmp/verify-andypip-state}"
 INSTANCE="${ANDYPIP_INSTANCE:-rosebuttonapk-verify}"
 PORT="${ANDYPIP_PORT:-5730}"
 ADB_PORT="${ANDYPIP_ADB_PORT:-15730}"
 HOST_BRIDGE_PORT="${VERIFY_BRIDGE_PORT:-5190}"
 RELAY_PORT="${VERIFY_RELAY_PORT:-5189}"
+HOST_CDP_PORT="${VERIFY_CDP_PORT:-5291}"
 FIXTURE_SCRIPT="$SCRIPT_DIR/verify-emulator-fixtures.mjs"
+CDP_SCRIPT="$SCRIPT_DIR/cdp-eval.mjs"
+EMEDIA_SCRIPT="$SCRIPT_DIR/emulator-media-fixtures.mjs"
 HOST_FIXTURE_PID=""
+CDP_FORWARD_ADDED=0
 REVERSE_ADDED=0
 REVERSE_PORT=""
 FIXTURE_PORTS=""
@@ -90,9 +99,10 @@ Environment overrides: ANDYPIP_STATE, ANDYPIP_INSTANCE, ANDYPIP_PORT,
 ANDYPIP_ADB_PORT, APK_PATH, EVIDENCE_DIR, VERIFY_BRIDGE_PORT, VERIFY_RELAY_PORT,
 ANDYPIP_DATA_IMAGE=<path> (pass `-data <path>` to `andypip-rom run` for a pre-created
 sparse userdata image on disk-constrained hosts),
-REQUIRE_RELEASE=1 (require non-debuggable 0.2.2 release APK),
+REQUIRE_RELEASE=1 (require non-debuggable 0.3.0 release APK),
 RBAPK_LIVE_DUAL=1 (enable read-only live DualSense relay check via
-tools/verify/verify-live-dualsense.mjs).
+tools/verify/verify-live-dualsense.mjs),
+ANDYPIP_OUT=<dir> (reuse a prebuilt andypip rom-out directory; e.g. the R21 probe output).
 
 Outputs (default): $EVIDENCE_DIR/emulator-verify.{log,json},
   emulator-bridge.png, emulator-ui.xml, emulator-logcat.txt (+ round-2
@@ -182,9 +192,14 @@ LIVE_EVIDENCE_FILE="$EVIDENCE_DIR/emulator-live-dualsense${SUFFIX}.json"
 BRIDGE_UI_FILE="$EVIDENCE_DIR/emulator-ui-bridge${SUFFIX}.xml"
 STUDIO_ACTIONS_UI_FILE="$EVIDENCE_DIR/emulator-ui-studio-actions${SUFFIX}.xml"
 XXT_UI_FILE="$EVIDENCE_DIR/emulator-ui-xxt${SUFFIX}.xml"
+DIRECTION_UI_FILE="$EVIDENCE_DIR/emulator-ui-direction${SUFFIX}.xml"
+DIRECTION_PLAN_UI_FILE="$EVIDENCE_DIR/emulator-ui-direction-plan${SUFFIX}.xml"
+DIRECTION_SPATIAL_UI_FILE="$EVIDENCE_DIR/emulator-ui-direction-spatial${SUFFIX}.xml"
+DIRECTION_MATRIX_FILE="$EVIDENCE_DIR/emulator-direction-matrix${SUFFIX}.json"
+DIRECTION_VERIFY_FILE="$EVIDENCE_DIR/emulator-direction-verify${SUFFIX}.json"
 FIXTURE_LOG_EVIDENCE="$EVIDENCE_DIR/emulator-host-fixture${SUFFIX}.jsonl"
 
-for _p in "$PORT" "$ADB_PORT" "$HOST_BRIDGE_PORT" "$RELAY_PORT"; do
+for _p in "$PORT" "$ADB_PORT" "$HOST_BRIDGE_PORT" "$RELAY_PORT" "$HOST_CDP_PORT"; do
   if ! printf '%s' "$_p" | grep -Eq '^[0-9]+$' || [ "$_p" -lt 1024 ] || [ "$_p" -gt 65535 ]; then
     echo "verify-emulator: invalid port: $_p" >&2
     exit 2
@@ -206,7 +221,7 @@ for cand in "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node
 done
 
 mkdir -p "$EVIDENCE_DIR" "$SCRATCH_DIR" "$STATE_DIR" 2>/dev/null || true
-rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_SCROLL_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" "$BRIDGE_UI_FILE" "$STUDIO_ACTIONS_UI_FILE" "$XXT_UI_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
+rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_SCROLL_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" "$BRIDGE_UI_FILE" "$STUDIO_ACTIONS_UI_FILE" "$XXT_UI_FILE" "$DIRECTION_UI_FILE" "$DIRECTION_PLAN_UI_FILE" "$DIRECTION_SPATIAL_UI_FILE" "$DIRECTION_MATRIX_FILE" "$DIRECTION_VERIFY_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
 rm -f "$EVIDENCE_DIR"/emulator-tab-*"${SUFFIX}".png 2>/dev/null || true
 : > "$LOG_FILE" 2>/dev/null || true
 exec > >(tee "$LOG_FILE") 2>&1
@@ -846,13 +861,118 @@ try {
     check(typeof versionName === 'string' && versionName.length > 0, 'versionName missing', f);
     check(typeof versionCode === 'string' && /^\d+$/.test(versionCode), 'versionCode missing', f);
     if (expectRelease) {
-      check(versionName === '0.2.2', `versionName=${versionName} (expected 0.2.2)`, f);
-      check(versionCode === '4', `versionCode=${versionCode} (expected 4)`, f);
+      check(versionName === '0.3.0', `versionName=${versionName} (expected 0.3.0)`, f);
+      check(versionCode === '5', `versionCode=${versionCode} (expected 5)`, f);
       check(!debuggable, 'release APK is debuggable (flag DEBUGGABLE present)', f);
       if (minSdk !== null) check(minSdk === '29', `minSdk=${minSdk} (expected 29)`, f);
       if (targetSdk !== null) check(targetSdk === '36', `targetSdk=${targetSdk} (expected 36)`, f);
     }
     finish(f, `ok versionName=${versionName} versionCode=${versionCode} debuggable=${debuggable} minSdk=${minSdk} targetSdk=${targetSdk} flags=${JSON.stringify(flags.slice(0, 120))}`);
+  } else if (cmd === 'mediaParity') {
+    const device = readJson(args[0]);
+    const host = readJson(args[1]);
+    const f = [];
+    check(device && typeof device === 'object', 'device verdict not object', f);
+    check(host && typeof host === 'object', 'host verdict not object', f);
+    check(device?.portable === true && device?.host_authoritative === true, `device portable/host_authoritative=${device?.portable}/${device?.host_authoritative}`, f);
+    check(host?.kind === 'media-verify', `host kind=${host?.kind}`, f);
+    check(device?.platform === host?.platform, `platform mismatch device=${device?.platform} host=${host?.platform}`, f);
+    const deviceChecks = Array.isArray(device?.checks) ? device.checks : [];
+    const hostChecks = Array.isArray(host?.checks) ? host.checks : [];
+    check(deviceChecks.length > 0, 'device checks empty', f);
+    check(hostChecks.length > 0, 'host checks empty', f);
+    const hostMap = new Map();
+    for (const c of hostChecks) hostMap.set(c.name, c.skipped ? 'skipped' : (c.ok ? 'pass' : 'fail'));
+    const devMap = new Map();
+    for (const c of deviceChecks) devMap.set(c.name, c.status);
+    const pairs = [
+      ['video_stream', 'video_stream'], ['audio_stream', 'audio_stream'], ['container', 'container'],
+      ['video_codec', 'video_codec'], ['pix_fmt', 'pix_fmt'], ['audio_codec', 'audio_codec'],
+      ['channels', 'channels'], ['max_bytes', 'max_bytes'], ['max_duration', 'max_duration_seconds'],
+    ];
+    const overlap = [];
+    const mismatches = [];
+    for (const [h, d] of pairs) {
+      if (!hostMap.has(h) || !devMap.has(d)) continue;
+      // A portable check the Android framework cannot observe is skipped on device and
+      // remains host-authoritative; compare only observable overlapping checks.
+      if (devMap.get(d) === 'skipped') continue;
+      overlap.push(`${h}:${hostMap.get(h)}`);
+      if (hostMap.get(h) !== devMap.get(d)) mismatches.push(`${h} host=${hostMap.get(h)} device=${devMap.get(d)}`);
+    }
+    check(overlap.length >= 4, `only ${overlap.length} overlapping checks`, f);
+    for (const m of mismatches) f.push(m);
+    finish(f, `ok overlap=${overlap.length} ${overlap.join(' ')}`);
+  } else if (cmd === 'directionMatrixDry') {
+    const j = readJson(args[0]);
+    const f = [];
+    const expected = ['3d_generations', 'audio_generations', 'audio_music', 'audio_sound_effects', 'audio_speech', 'image', 'video', 'world_generations'];
+    const expectedRoutes = {
+      image: 'POST /api/v1/media/images/generations',
+      video: 'POST /api/v1/media/videos/tasks',
+      audio_speech: 'POST /api/v1/media/audio/speech',
+      audio_music: 'POST /api/v1/media/audio/music',
+      audio_sound_effects: 'POST /api/v1/media/audio/sound-effects',
+      audio_generations: 'POST /api/v1/media/audio/generations',
+      '3d_generations': 'POST /api/v1/media/3d/tasks',
+      world_generations: 'POST /api/v1/media/worlds/tasks',
+    };
+    check(j?.ok === true, `matrix result ok=${j?.ok}`, f);
+    const kinds = Array.isArray(j?.kinds) ? [...j.kinds].sort() : [];
+    check(JSON.stringify(kinds) === JSON.stringify(expected), `kinds=${JSON.stringify(kinds)}`, f);
+    const dry = Array.isArray(j?.dry) ? j.dry : [];
+    check(dry.length === 8, `dry entries=${dry.length} (expected 8)`, f);
+    for (const entry of dry) {
+      check(entry && entry.ok === true && entry.dryRun === true, `${entry?.kind}: ok=${entry?.ok} dryRun=${entry?.dryRun} code=${entry?.code}`, f);
+      if (entry && expectedRoutes[entry.kind]) {
+        check(entry.route === expectedRoutes[entry.kind], `${entry.kind} route=${entry.route} (expected ${expectedRoutes[entry.kind]})`, f);
+      }
+    }
+    if ('posts_before' in (j || {}) || 'posts_after' in (j || {})) {
+      check(Number(j?.posts_before) === Number(j?.posts_after), `loopback POSTs changed ${j?.posts_before}->${j?.posts_after}`, f);
+    }
+    finish(f, `ok kinds=${kinds.length} dry=${dry.length} posts=${j?.posts_before ?? '?'}->${j?.posts_after ?? '?'} routes=${dry.map((d) => d.kind).join(',')}`);
+  } else if (cmd === 'directionMatrixBudget') {
+    const j = readJson(args[0]);
+    const f = [];
+    check(j?.ok === true, `matrix result ok=${j?.ok}`, f);
+    check(j?.noBudget?.ok === false && j.noBudget.code === 'budget_required', `noBudget=${JSON.stringify(j?.noBudget)}`, f);
+    check(j?.exceeded?.ok === false && j.exceeded.code === 'budget_exceeded', `exceeded=${JSON.stringify(j?.exceeded)}`, f);
+    const before = Array.isArray(j?.beforeBudget?.ledger) ? j.beforeBudget.ledger.length : -1;
+    const after = Array.isArray(j?.afterBudget?.ledger) ? j.afterBudget.ledger.length : -1;
+    check(before >= 0 && before === after, `ledger length changed before=${before} after=${after}`, f);
+    check(j?.afterBudget?.ok === true, `budget ok=${j?.afterBudget?.ok}`, f);
+    finish(f, `ok budget_required+budget_exceeded refused pre-submit; ledger entries unchanged=${after}`);
+  } else if (cmd === 'directionVerifyResult') {
+    const j = readJson(args[0]);
+    const clipOut = args[1];
+    const audioOut = args[2];
+    const f = [];
+    const clipV = j?.clipV;
+    const audioV = j?.audioV;
+    const clipE = j?.clipE;
+    const audioE = j?.audioE;
+    check(clipV?.ok === true, `clipV ok=${clipV?.ok} code=${clipV?.code}`, f);
+    check(clipV?.platform === 'youtube' && clipV?.role === 'clip', `clipV platform/role=${clipV?.platform}/${clipV?.role}`, f);
+    check(clipV?.portable === true && clipV?.host_authoritative === true, 'clipV portable flags missing', f);
+    check(Array.isArray(clipV?.checks) && clipV.checks.length > 0, 'clipV checks missing', f);
+    check(audioV?.ok === true, `audioV ok=${audioV?.ok} code=${audioV?.code}`, f);
+    check(audioV?.platform === 'spotify' && audioV?.role === 'audio', `audioV platform/role=${audioV?.platform}/${audioV?.role}`, f);
+    check(audioV?.portable === true && audioV?.host_authoritative === true, 'audioV portable flags missing', f);
+    check(Array.isArray(audioV?.checks) && audioV.checks.length > 0, 'audioV checks missing', f);
+    check(clipE?.ok === true && typeof clipE?.uri === 'string' && clipE.uri.startsWith('content://media/'), `clipE=${JSON.stringify(clipE)}`, f);
+    check(audioE?.ok === true && typeof audioE?.uri === 'string' && audioE.uri.startsWith('content://media/'), `audioE=${JSON.stringify(audioE)}`, f);
+    check(typeof clipE?.sidecar_uri === 'string' && clipE.sidecar_uri.startsWith('content://media/'), `clipE.sidecar_uri=${clipE?.sidecar_uri}`, f);
+    check(typeof audioE?.sidecar_uri === 'string' && audioE.sidecar_uri.startsWith('content://media/'), `audioE.sidecar_uri=${audioE?.sidecar_uri}`, f);
+    if (f.length === 0) {
+      try {
+        writeFileSync(clipOut, `${JSON.stringify(clipV, null, 2)}\n`);
+        writeFileSync(audioOut, `${JSON.stringify(audioV, null, 2)}\n`);
+      } catch (error) {
+        f.push(`cannot write verdict files: ${error.message}`);
+      }
+    }
+    finish(f, `ok clipV ok=${clipV?.ok} checks=${clipV?.checks?.length} audioV ok=${audioV?.ok} checks=${audioV?.checks?.length} exports saved`);
   } else if (cmd === 'spatial') {
     const j = readJson(args[0]);
     const f = [];
@@ -1070,6 +1190,14 @@ try {
     else if (n.y1 < rect.y1) state = 'above';
     else if (n.y2 > rect.y2) state = 'below';
     pass(`${state} 0 0 ${n.x1} ${n.y1} ${n.x2} ${n.y2}`);
+  } else if (cmd === 'uirawcenter') {
+    const text = readFileSync(args[0], 'utf8');
+    const selector = args[1] ?? '';
+    const nodes = parseUiNodes(text);
+    const matches = nodes.filter((n) => uiMatches(n, selector) && n.x2 > n.x1 && n.y2 > n.y1);
+    if (!matches.length) fail(`no raw node for ${selector}`);
+    const n = matches[0];
+    pass(`${Math.round((n.x1 + n.x2) / 2)} ${Math.round((n.y1 + n.y2) / 2)}`);
   } else if (cmd === 'uirect') {
     const text = readFileSync(args[0], 'utf8');
     const selector = args[1] ?? '';
@@ -1190,6 +1318,25 @@ try {
     check(lower.includes('android_command'), 'missing android_command label', f);
     check(!lower.includes('unknown control'), 'press reported unknown control', f);
     finish(f, 'ok press release resolved android:key:enter input keyevent 66');
+  } else if (cmd === 'pressState') {
+    const raw = readFileSync(args[0], 'utf8');
+    const text = decodeXml(raw);
+    const idx = text.indexOf('resource-id="press-output"');
+    if (idx < 0) fail('press-output node not found');
+    const tail = text.slice(idx);
+    const stop = tail.slice(1).search(/resource-id="section-|resource-id="command-|resource-id="sync-/);
+    const block = stop >= 0 ? tail.slice(0, stop + 1) : tail.slice(0, Math.min(tail.length, 12000));
+    const nodes = [];
+    for (const m of block.matchAll(/<node\b[^>]*>/g)) {
+      const tm = /text="([^"]*)"/.exec(m[0]);
+      if (tm) nodes.push(decodeXml(tm[1]));
+    }
+    const present = nodes.includes('CONTROL') || nodes.some((t) => t.toLowerCase().includes('raw press() json'));
+    const labelNext = (label) => {
+      const i = nodes.findIndex((t) => t.toUpperCase() === label);
+      return i >= 0 && i + 1 < nodes.length ? nodes[i + 1] : null;
+    };
+    pass(`${present ? 'present' : 'empty'} event=${labelNext('EVENT') ?? 'none'} action=${labelNext('ACTION.RAW') ?? 'none'} android=${labelNext('ANDROID_COMMAND') ?? 'none'}`);
   } else if (cmd === 'pressOut') {
     // Inspect only the press-output subtree: confirms the arm (event=press) or release
     // (event=release) click rendered a real native press() response.
@@ -1472,7 +1619,13 @@ META_KV+=(
   "artifacts.bridge_ui_dump=$BRIDGE_UI_FILE"
   "artifacts.studio_actions_ui_dump=$STUDIO_ACTIONS_UI_FILE"
   "artifacts.xxt_ui_dump=$XXT_UI_FILE"
+  "artifacts.direction_ui_dump=$DIRECTION_UI_FILE"
+  "artifacts.direction_plan_ui_dump=$DIRECTION_PLAN_UI_FILE"
+  "artifacts.direction_spatial_ui_dump=$DIRECTION_SPATIAL_UI_FILE"
+  "artifacts.direction_matrix=$DIRECTION_MATRIX_FILE"
+  "artifacts.direction_verify=$DIRECTION_VERIFY_FILE"
   "artifacts.host_fixture_log=$FIXTURE_LOG_EVIDENCE"
+  "ports.cdp=$HOST_CDP_PORT"
 )
 
 rom_timeout() {
@@ -1681,6 +1834,59 @@ ui_tap_selector() { # selector outfile direction max
   return 0
 }
 
+ui_tap_selector_center() { # selector outfile direction max — keep target clear of sticky top bar
+  local sel="$1" out="$2" dir="${3:-down}" max="${4:-18}" rect cx cy attempt mid_top
+  # Only nodes sitting right under the sticky top bar (~90 px) need a nudge; using the swipe
+  # start coordinate here would oscillate the page between top and bottom.
+  mid_top=125
+  for attempt in 1 2 3 4 5 6; do
+    ui_dismiss_ime
+    if rect="$(ui_scroll_to "$sel" "$out" "$dir" "$max")"; then
+      cx="$(printf '%s' "$rect" | awk '{print $1}')"
+      cy="$(printf '%s' "$rect" | awk '{print $2}')"
+      if [ "$cy" -lt "$mid_top" ]; then
+        ui_page_up_fine
+        sleep 0.25
+        continue
+      fi
+      rom_timeout 20 shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+      sleep 0.4
+      printf '%s\n' "$rect"
+      return 0
+    fi
+    # A top-clipped node (zero-height bounds under the sticky bar) needs the page to move down.
+    ui_page_up_fine
+    sleep 0.25
+  done
+  return 1
+}
+
+ui_tap_raw_selector() { # selector outfile — tap a node by raw positive bounds (sticky-header links)
+  local sel="$1" out="$2" center cx cy
+  ui_dump_to "$out" || return 1
+  center="$(validator uirawcenter "$out" "$sel")" || return 1
+  printf '%s' "$center" | grep -Eq '^[0-9]+ [0-9]+$' || return 1
+  cx="${center%% *}"
+  cy="${center##* }"
+  rom_timeout 20 shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+  sleep 0.5
+  printf '%s\n' "$center"
+  return 0
+}
+
+ensure_reverse() { # re-assert the adb reverse for the mock AMR provider; returns 1 if unavailable
+  [ -n "${REVERSE_PORT:-}" ] || return 1
+  if rom_timeout 20 adb reverse --list 2>/dev/null | tr -d '\r' | grep -q "tcp:${REVERSE_PORT}"; then
+    REVERSE_ADDED=1
+    return 0
+  fi
+  if rom_timeout 20 adb reverse "tcp:${REVERSE_PORT}" "tcp:${REVERSE_PORT}" >/dev/null 2>&1; then
+    REVERSE_ADDED=1
+    return 0
+  fi
+  return 1
+}
+
 ui_set_text() { # selector value outfile direction max verify
   local sel="$1" value="$2" out="$3" dir="${4:-down}" max="${5:-18}" verify="${6:-1}"
   local rect cx cy dels i escaped id
@@ -1718,12 +1924,16 @@ ui_poll_has() { # needle outfile tries pause
 }
 
 ui_dismiss_ime() {
-  # mInputShown is the actual IME visibility; mIsInputViewShown can stay stale true after
-  # the IME hides, and a BACK sent when the IME is already hidden would reach MainActivity's
-  # OnBackInvokedCallback and navigate WebView history to the previous tab page.
+  # Blur the focused input by tapping the non-interactive page header instead of sending BACK.
+  # BACK can reach MainActivity's OnBackInvokedCallback and navigate WebView history to the
+  # previous tab page when WebView has already dropped the IME (mInputShown can lag).
   if rom_timeout 20 shell 'dumpsys input_method' 2>/dev/null | tr -d '\r' | grep -qE '^[[:space:]]*mInputShown=true'; then
-    rom_timeout 20 shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
-    sleep 0.8
+    rom_timeout 20 shell input tap "${UI_CX:-270}" 115 >/dev/null 2>&1 || true
+    sleep 0.5
+    if rom_timeout 20 shell 'dumpsys input_method' 2>/dev/null | tr -d '\r' | grep -qE '^[[:space:]]*mInputShown=true'; then
+      rom_timeout 20 shell input keyevent KEYCODE_ESCAPE >/dev/null 2>&1 || true
+      sleep 0.3
+    fi
   fi
 }
 
@@ -1870,6 +2080,10 @@ stop_fixture_servers() {
 do_stop_and_cleanup() {
   [ "$STOPPED_CHECKED" -eq 1 ] && return 0
   STOPPED_CHECKED=1
+  if [ "$CDP_FORWARD_ADDED" -eq 1 ]; then
+    rom_timeout 20 adb forward --remove "tcp:${HOST_CDP_PORT}" >/dev/null 2>&1 || true
+    CDP_FORWARD_ADDED=0
+  fi
   if [ "$FORWARD_ADDED" -eq 1 ]; then
     if rom_timeout 20 adb forward --remove "tcp:${HOST_BRIDGE_PORT}" >/dev/null 2>&1; then
       FORWARD_STATE="true"
@@ -1903,7 +2117,7 @@ do_stop_and_cleanup() {
     reap_private_adb
   fi
   local deadline=$((SECONDS + 20)) busy="" p state
-  local port_list="$PORT $((PORT + 1)) $ADB_PORT $HOST_BRIDGE_PORT"
+  local port_list="$PORT $((PORT + 1)) $ADB_PORT $HOST_BRIDGE_PORT $HOST_CDP_PORT"
   [ -n "$FIXTURE_PORTS" ] && port_list="$port_list $FIXTURE_PORTS"
   while :; do
     busy=""
@@ -2012,22 +2226,23 @@ record PASS preflightApk "APK present: $APK_PATH (${APK_BYTES} bytes sha256=${AP
 META_KV+=("apk_sha256=$APK_SHA256" "apk_bytes=$APK_BYTES" "apk_kind=$APK_KIND")
 
 FORBIDDEN_PORTS=" 5037 5580 5582 5583 5590 5591 15042 5554 5555 "
-for p in "$PORT" $((PORT + 1)) "$ADB_PORT" "$HOST_BRIDGE_PORT" "$RELAY_PORT"; do
+for p in "$PORT" $((PORT + 1)) "$ADB_PORT" "$HOST_BRIDGE_PORT" "$RELAY_PORT" "$HOST_CDP_PORT"; do
   case "$FORBIDDEN_PORTS" in
     *" $p "*) fatal preflightIsolation "forbidden port $p (live demo 5590/5037 or parent 5582/15042 must never be used)" ;;
   esac
 done
-if [ "$PORT" = "$ADB_PORT" ] || [ "$PORT" = "$HOST_BRIDGE_PORT" ] || [ "$PORT" = "$RELAY_PORT" ] \
-  || [ "$ADB_PORT" = "$HOST_BRIDGE_PORT" ] || [ "$ADB_PORT" = "$RELAY_PORT" ] \
-  || [ "$HOST_BRIDGE_PORT" = "$RELAY_PORT" ] || [ $((PORT + 1)) = "$ADB_PORT" ] \
-  || [ $((PORT + 1)) = "$HOST_BRIDGE_PORT" ] || [ $((PORT + 1)) = "$RELAY_PORT" ]; then
-  fatal preflightIsolation "ports not distinct: emulator=${PORT}/$((PORT + 1)) adb=${ADB_PORT} bridge=${HOST_BRIDGE_PORT} relay=${RELAY_PORT}"
+if [ "$PORT" = "$ADB_PORT" ] || [ "$PORT" = "$HOST_BRIDGE_PORT" ] || [ "$PORT" = "$RELAY_PORT" ] || [ "$PORT" = "$HOST_CDP_PORT" ] \
+  || [ "$ADB_PORT" = "$HOST_BRIDGE_PORT" ] || [ "$ADB_PORT" = "$RELAY_PORT" ] || [ "$ADB_PORT" = "$HOST_CDP_PORT" ] \
+  || [ "$HOST_BRIDGE_PORT" = "$RELAY_PORT" ] || [ "$HOST_BRIDGE_PORT" = "$HOST_CDP_PORT" ] || [ "$RELAY_PORT" = "$HOST_CDP_PORT" ] \
+  || [ $((PORT + 1)) = "$ADB_PORT" ] || [ $((PORT + 1)) = "$HOST_BRIDGE_PORT" ] \
+  || [ $((PORT + 1)) = "$RELAY_PORT" ] || [ $((PORT + 1)) = "$HOST_CDP_PORT" ]; then
+  fatal preflightIsolation "ports not distinct: emulator=${PORT}/$((PORT + 1)) adb=${ADB_PORT} bridge=${HOST_BRIDGE_PORT} relay=${RELAY_PORT} cdp=${HOST_CDP_PORT}"
 fi
-record PASS preflightIsolation "isolated ports emulator=${PORT},$((PORT + 1)) adb=${ADB_PORT} bridge=${HOST_BRIDGE_PORT} relay=${RELAY_PORT} avoid 5037/5582/5590/15042"
+record PASS preflightIsolation "isolated ports emulator=${PORT},$((PORT + 1)) adb=${ADB_PORT} bridge=${HOST_BRIDGE_PORT} relay=${RELAY_PORT} cdp=${HOST_CDP_PORT} avoid 5037/5582/5590/15042"
 
 busy_ports=""
 probe_errors=""
-PREFLIGHT_PORT_LIST="$PORT $((PORT + 1)) $ADB_PORT $HOST_BRIDGE_PORT"
+PREFLIGHT_PORT_LIST="$PORT $((PORT + 1)) $ADB_PORT $HOST_BRIDGE_PORT $HOST_CDP_PORT"
 for p in $PREFLIGHT_PORT_LIST; do
   state="$(port_check "$p")"
   case "$state" in
@@ -2041,7 +2256,7 @@ fi
 if [ -n "$busy_ports" ]; then
   fatal preflightPorts "host ports already listening:${busy_ports} (isolated run requires free ports)"
 fi
-record PASS preflightPorts "ports ${PORT},$((PORT + 1)),${ADB_PORT},${HOST_BRIDGE_PORT} free"
+record PASS preflightPorts "ports ${PORT},$((PORT + 1)),${ADB_PORT},${HOST_BRIDGE_PORT},${HOST_CDP_PORT} free"
 
 STATUS_PRE="$(rom_timeout 20 status 2>&1 || true)"
 if printf '%s\n' "$STATUS_PRE" | grep -qE '^state[[:space:]]+(running|booting)'; then
@@ -2163,7 +2378,7 @@ else
   printf '%s\n' "$DUMPSYS_OUT" | tail -n 20
 fi
 
-# Installed package metadata (version/debuggable) from dumpsys; require release 0.2.2
+# Installed package metadata (version/debuggable) from dumpsys; require release 0.3.0
 # when the APK is a release build or REQUIRE_RELEASE=1.
 DUMPSYS_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
 printf '%s' "$DUMPSYS_PKG" > "$WORK_DIR/dumpsys-package.txt"
@@ -2708,6 +2923,7 @@ else
 
   PROBE_OK=0
   if [ "$STUDIO_SETTINGS_OK" -eq 1 ]; then
+    ensure_reverse || true
     if ui_tap_selector id:probe-services "$DUMP" down 14 >/dev/null && ui_poll_has "probe completed" "$DUMP" 34 1; then
       ui_scroll_soft "text:probe completed" "$DUMP" down 3 >/dev/null 2>&1 || true
       PROBE_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=token;path=/health;auth=match;status=200" "role=openai;pathContains=/models;auth=match;status=200" 2>&1)" || true
@@ -2747,6 +2963,9 @@ else
       fi
       rom_timeout 30 shell am start -W -n "$ACTIVITY" >/dev/null 2>&1 || true
       sleep 1.5
+      # Free the throwaway WebView browser process: it holds a second WebView devtools socket and
+      # memory the 1 GiB low-ram guest needs for the release UI/media checks below.
+      rom_timeout 20 shell am force-stop org.chromium.webview_shell >/dev/null 2>&1 || true
     fi
   else
     record FAIL studioExternalAllowlist "Open docs button not reachable in studio settings"
@@ -2754,6 +2973,7 @@ else
 
   # ---- Phase 2: mock-provider generation, MediaStore Save, xxt handoff
   GEN_OK=0
+  ensure_reverse || REVERSE_OK=0
   if [ "$FIXTURE_OK" -ne 1 ] || [ "$REVERSE_OK" -ne 1 ]; then
     record FAIL studioGenerateMock "fixture servers/adb reverse unavailable"
   elif [ "$STUDIO_SETTINGS_OK" -ne 1 ]; then
@@ -2774,15 +2994,31 @@ else
     if [ "$GEN_STEP_OK" -eq 1 ]; then
       GEN_STEP="confirm"
       ui_dismiss_ime
-      ui_tap_selector id:gen-confirm "$DUMP" down 6 >/dev/null || true
-      sleep 0.5
-      ui_dump_to "$DUMP" || true
-      if ! validator uiattr "$DUMP" gen-confirm checked true >/dev/null 2>&1; then
-        ui_tap_selector "text:Confirm paid generation" "$DUMP" down 6 >/dev/null || true
+      # WebView exposes the checkbox node with checkable=false/checked=false; the Generate button
+      # becoming enabled is the observable confirmation state. Keep the target clear of the sticky
+      # top bar before tapping.
+      CONFIRM_OK=0
+      for _cf in 1 2 3 4; do
+        ui_tap_selector_center id:gen-confirm "$DUMP" down 12 >/dev/null || true
         sleep 0.5
         ui_dump_to "$DUMP" || true
-      fi
-      validator uiattr "$DUMP" gen-confirm checked true >/dev/null 2>&1 || GEN_STEP_OK=0
+        if validator uiattr "$DUMP" gen-confirm checked true >/dev/null 2>&1 \
+          || validator uiattr "$DUMP" gen-generate enabled true >/dev/null 2>&1; then
+          CONFIRM_OK=1
+          break
+        fi
+        ui_tap_selector_center "text:Confirm paid generation" "$DUMP" down 12 >/dev/null || true
+        sleep 0.5
+        ui_dump_to "$DUMP" || true
+        if validator uiattr "$DUMP" gen-confirm checked true >/dev/null 2>&1 \
+          || validator uiattr "$DUMP" gen-generate enabled true >/dev/null 2>&1; then
+          CONFIRM_OK=1
+          break
+        fi
+        ui_page_up_fine
+        sleep 0.3
+      done
+      [ "$CONFIRM_OK" -eq 1 ] || GEN_STEP_OK=0
     fi
     if [ "$GEN_STEP_OK" -eq 1 ]; then
       GEN_STEP="generate-enabled"
@@ -2795,7 +3031,7 @@ else
       done
       [ "$GEN_READY" -eq 1 ] || GEN_STEP_OK=0
     fi
-    if [ "$GEN_STEP_OK" -eq 1 ] && ui_tap_selector id:gen-generate "$DUMP" down 8 >/dev/null; then
+    if [ "$GEN_STEP_OK" -eq 1 ] && ui_tap_selector_center id:gen-generate "$DUMP" down 8 >/dev/null; then
       if ui_poll_has "Task task_mock_r4 succeeded with 1 asset(s)." "$DUMP" 28 1; then
         ui_scroll_soft "text:Task task_mock_r4 succeeded" "$DUMP" down 4 >/dev/null 2>&1 || true
         ui_dump_to "$DUMP" || true
@@ -2812,6 +3048,7 @@ else
         record FAIL studioGenerateMock "Task task_mock_r4 succeeded not observed: ${GEN_ERR:-no error text} (mock=${OPENAI_URL})"
       fi
     else
+      cp -f "$DUMP" "$EVIDENCE_DIR/emulator-ui-confirm-fail${SUFFIX}.xml" 2>/dev/null || true
       record FAIL studioGenerateMock "step ${GEN_STEP:-generate-tap} failed (prompt/confirm/generate not ready via UI)"
     fi
   fi
@@ -2884,8 +3121,17 @@ else
       ui_set_text_retry id:pixel-x "50" "$DUMP" down 8 1 3 || PIX_STEP_OK=0
       [ "$PIX_STEP_OK" -eq 1 ] && { ui_set_text_retry id:pixel-y "50" "$DUMP" down 4 1 3 || PIX_STEP_OK=0; }
       [ "$PIX_STEP_OK" -eq 1 ] && { ui_dismiss_ime; ui_tap_selector id:pixel-submit "$DUMP" down 4 >/dev/null || PIX_STEP_OK=0; }
-      if [ "$PIX_STEP_OK" -eq 1 ] && ui_poll_has "Sampled device pixel (50, 50)" "$DUMP" 8 0.5; then
-        ui_scroll_soft "text:Sampled device pixel (50, 50)" "$DUMP" down 6 >/dev/null 2>&1 || true
+      PIX_SHOWN=0
+      if [ "$PIX_STEP_OK" -eq 1 ]; then
+        for _t in 1 2 3 4 5 6 7 8; do
+          if ui_dump_to "$DUMP" && ui_scroll_soft "text:Sampled device pixel (50, 50)" "$DUMP" down 4 >/dev/null 2>&1; then
+            PIX_SHOWN=1
+            break
+          fi
+          sleep 0.5
+        done
+      fi
+      if [ "$PIX_SHOWN" -eq 1 ]; then
         ui_dump_to "$DUMP" || true
         PIX_OUT="$(validator xxtPixel "$DUMP" 50 50 "230, 40, 90" "#e6285a" "rgb(230 40 90)" "#282828" 2>&1)" || PIX_OUT=""
         if printf '%s' "$PIX_OUT" | grep -q '^ok '; then
@@ -3013,45 +3259,86 @@ else
       record FAIL bridgeUiSpatial "spatial-window input/probe button not reachable"
     fi
 
-    # press resolution: arm with press (default event), then switch to release and fire short action
+    # press resolution: arm with press, then switch to release and fire short action through the UI.
+    # The press-output card is often clipped at the viewport edge; scroll to its summary before
+    # validating, and never retap an already-armed press (a second press after 750 ms fires the
+    # long action, leaving the release with no action).
     if ui_scroll_to id:press-run "$DUMP" down 30 >/dev/null 2>&1; then
       ARM_OK=0
-      for _arm in 1 2 3; do
-        ui_dismiss_ime
-        ui_tap_selector id:press-run "$DUMP" down 4 >/dev/null || true
-        sleep 0.7
-        if ui_dump_to "$DUMP" && validator pressOut "$DUMP" press >/dev/null 2>&1; then ARM_OK=1; break; fi
-        sleep 0.5
-      done
-      if [ "$ARM_OK" -eq 1 ]; then
-        SEL_OK=0
-        for _sel in 1 2; do
-          if ui_select_option press-event release "$DUMP"; then
-            sleep 0.4
-            if ui_dump_to "$DUMP" && validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then SEL_OK=1; break; fi
+      RELEASE_OK=0
+      ACTION_OK=0
+      PRESS_REL_DUMP="$WORK_DIR/press-release.xml"
+      for _cycle in 1 2 3; do
+        ui_dump_to "$DUMP" || true
+        if ! validator uiattr "$DUMP" press-event text press >/dev/null 2>&1; then
+          ui_select_option press-event press "$DUMP" >/dev/null 2>&1 || true
+          sleep 0.4
+        fi
+        if ! validator uiattr "$DUMP" press-control text cross >/dev/null 2>&1; then
+          ui_set_text_retry id:press-control cross "$DUMP" down 6 1 2 >/dev/null 2>&1 || true
+        fi
+        ARM_OK=0
+        for _arm in 1 2 3; do
+          ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null || true
+          PRESS_STATE=""
+          for _w in 1 2 3 4 5 6; do
+            sleep 0.45
+            ui_dump_to "$DUMP" || true
+            PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
+            if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
+          done
+          if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then
+            ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
+            ui_dump_to "$DUMP" || true
+            cp -f "$DUMP" "$WORK_DIR/press-arm.xml" 2>/dev/null || true
+            if validator pressOut "$DUMP" press >/dev/null 2>&1; then ARM_OK=1; break; fi
+            # Output is present but not the press event: never retap (long-press hazard).
+            break
           fi
         done
-        RELEASE_OK=0
-        if [ "$SEL_OK" -eq 1 ] && ui_tap_selector id:press-run "$DUMP" down 6 >/dev/null; then
-          for _rel in 1 2 3 4; do
-            sleep 0.5
-            ui_dump_to "$DUMP" || true
-            if validator pressOut "$DUMP" release >/dev/null 2>&1; then RELEASE_OK=1; break; fi
-          done
+        [ "$ARM_OK" -eq 1 ] || continue
+        if ! ui_select_option press-event release "$DUMP"; then
+          continue
         fi
-        if ui_scroll_soft "text:android_command" "$DUMP" down 4 >/dev/null 2>&1; then
+        sleep 0.5
+        ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
+        ui_dump_to "$DUMP" || true
+        cp -f "$DUMP" "$WORK_DIR/press-after-select.xml" 2>/dev/null || true
+        if validator pressOut "$DUMP" release >/dev/null 2>&1; then
+          RELEASE_OK=1
+          ACTION_OK=1
+          cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
+          break
+        fi
+        ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null || true
+        for _rel in 1 2 3 4 5 6 7 8; do
+          sleep 0.45
           ui_dump_to "$DUMP" || true
-        fi
-        PRESS_OUT="$(validator bridgePress "$DUMP" 2>&1)" || true
-        if [ "$RELEASE_OK" -eq 1 ] && printf '%s' "$PRESS_OUT" | grep -q '^ok '; then
-          record PASS bridgeUiPress "$PRESS_OUT"
-        else
-          REL_DUMP="$(validator pressOut "$DUMP" release 2>&1 || true)"
-          record FAIL bridgeUiPress "arm=${ARM_OK} select=${SEL_OK} release=${RELEASE_OK} validator=${PRESS_OUT:-none} pressOut=${REL_DUMP:-none}"
-        fi
+          PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
+          if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then
+            ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
+            ui_dump_to "$DUMP" || true
+            cp -f "$DUMP" "$WORK_DIR/press-after-release.xml" 2>/dev/null || true
+            if validator pressOut "$DUMP" release >/dev/null 2>&1; then
+              RELEASE_OK=1
+              ACTION_OK=1
+              cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
+              break
+            fi
+            if printf '%s' "$PRESS_STATE" | grep -q 'event=release'; then break; fi
+          fi
+        done
+        if [ "$RELEASE_OK" -eq 1 ] && [ "$ACTION_OK" -eq 1 ]; then break; fi
+      done
+      PRESS_OUT="$(validator bridgePress "$PRESS_REL_DUMP" 2>&1)" || true
+      PRESS_OUT_REL="$(validator pressOut "$PRESS_REL_DUMP" release 2>&1)" || true
+      if [ "$RELEASE_OK" -eq 1 ] && [ "$ACTION_OK" -eq 1 ] && printf '%s' "$PRESS_OUT" | grep -q '^ok '; then
+        record PASS bridgeUiPress "release observed; ${PRESS_OUT_REL}; ${PRESS_OUT}"
       else
-        ARM_DUMP="$(validator pressOut "$DUMP" press 2>&1 || true)"
-        record FAIL bridgeUiPress "arm press click did not render press response: ${ARM_DUMP:-no press-output}"
+        cp -f "${WORK_DIR}/press-arm.xml" "$EVIDENCE_DIR/emulator-ui-press-arm${SUFFIX}.xml" 2>/dev/null || true
+        cp -f "${WORK_DIR}/press-after-select.xml" "$EVIDENCE_DIR/emulator-ui-press-after-select${SUFFIX}.xml" 2>/dev/null || true
+        cp -f "${WORK_DIR}/press-after-release.xml" "$EVIDENCE_DIR/emulator-ui-press-after-release${SUFFIX}.xml" 2>/dev/null || true
+        record FAIL bridgeUiPress "arm=${ARM_OK} release=${RELEASE_OK} action=${ACTION_OK} validator=${PRESS_OUT:-none} pressOut=${PRESS_OUT_REL:-none}"
       fi
     else
       record FAIL bridgeUiPress "press-run control not reachable by scrolling"
@@ -3134,7 +3421,7 @@ else
 
     if [ "$HOST_TOKEN_OK" -eq 1 ]; then
       if ui_set_text_retry id:sync-url "$MISMATCH_URL" "$DUMP" down 6 1 3; then
-        if ui_tap_selector id:sync-host "$DUMP" down 4 >/dev/null && ui_poll_has "host returned HTTP 401" "$DUMP" 12 0.6; then
+        if ui_tap_selector id:sync-host "$DUMP" down 4 >/dev/null && { ui_scroll_soft "text:host returned HTTP 401" "$DUMP" down 8 >/dev/null 2>&1 || true; ui_poll_has "host returned HTTP 401" "$DUMP" 12 0.6; }; then
           ui_scroll_soft "text:host returned HTTP 401" "$DUMP" down 3 >/dev/null 2>&1 || true
           http_get_retry /state "$WORK_DIR/state-host-mismatch.json"
           HS_OUT="$(validator hoststate "$WORK_DIR/state-host-mismatch.json" "$TOKEN_MARKER" 2>&1)" || HS_OUT=""
@@ -3164,6 +3451,305 @@ else
     record SKIP bridgeUiHostSyncMismatch "bridge tab not reachable"
   fi
 
+  if [ -f "$FIXTURE_LOG_FILE" ]; then
+    cp -f "$FIXTURE_LOG_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
+  fi
+fi
+
+# ---------------------------------------------------------------- round-3 direction sub-page / mock matrix / verify+export parity
+DIRECTION_CHECK_IDS="directionPageNav directionUiPlan directionUiSpatial directionMockMatrix directionBudgetRefusal directionMediaVerify directionMediaParity directionExportSave directionExportHostVerify"
+if [ "$ROUND2_MODE" != "round2" ]; then
+  for _id in $DIRECTION_CHECK_IDS; do record SKIP "$_id" "base APK: round-3 direction/media surfaces absent"; done
+elif [ "$UI_OK" -ne 1 ] || [ "$HEALTH_OK" -ne 1 ]; then
+  for _id in $DIRECTION_CHECK_IDS; do record SKIP "$_id" "UI/bridge unavailable for round-3 direction checks"; done
+else
+  WM_SIZE_DIR="$(rom_timeout 20 shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/ {print $2; exit}' || true)"
+  SW=540; SH=960
+  case "$WM_SIZE_DIR" in
+    [0-9]*x[0-9]*) SW="${WM_SIZE_DIR%x*}"; SH="${WM_SIZE_DIR#*x}" ;;
+  esac
+  UI_CX=$((SW / 2))
+  UI_Y_DOWN_START=$((SH * 80 / 100))
+  UI_Y_DOWN_END=$((SH * 33 / 100))
+  UI_Y_UP_START=$((SH * 33 / 100))
+  UI_Y_UP_END=$((SH * 80 / 100))
+  DUMP="$WORK_DIR/ui-live.xml"
+
+  DIRECTION_UI_OK=0
+  if tap_tab studio "OpenDesign Generate"; then
+    ui_wait_studio_ready "$DUMP" 30 || true
+    ui_page_up
+    ui_page_up
+    if ui_tap_raw_selector id:studio-direction-link "$DUMP" >/dev/null; then
+      if ui_poll_has "Platform plan" "$DUMP" 18 0.7; then
+        ui_dump_to "$DUMP" || true
+        cp -f "$DUMP" "$DIRECTION_UI_FILE" 2>/dev/null || true
+        if validator uihas "$DUMP" "Platform plan" "plan-platform" >/dev/null 2>&1; then
+          record PASS directionPageNav "studio Direction link opened /direction/index.html (Platform plan + plan-platform present)"
+          DIRECTION_UI_OK=1
+        else
+          record FAIL directionPageNav "direction page loaded but Platform plan/plan-platform markers missing"
+        fi
+      else
+        record FAIL directionPageNav "Platform plan not observed after tapping studio Direction link"
+      fi
+    else
+      record FAIL directionPageNav "studio Direction link not reachable"
+    fi
+  else
+    record FAIL directionPageNav "studio tab not reachable"
+  fi
+
+  if [ "$DIRECTION_UI_OK" -eq 1 ]; then
+    PLAN_COVER_OK=0
+    if ui_poll_has "640×360" "$DUMP" 15 0.6; then
+      ui_dump_to "$DUMP" || true
+      cp -f "$DUMP" "$DIRECTION_PLAN_UI_FILE" 2>/dev/null || true
+      if validator uihas "$DUMP" "640×360" "clip_frame" >/dev/null 2>&1; then PLAN_COVER_OK=1; fi
+    fi
+    PLAN_CLIP_OK=0
+    if ui_tap_selector id:role-clip "$DUMP" up 20 >/dev/null && ui_poll_has "1920×1080" "$DUMP" 12 0.6; then
+      ui_dump_to "$DUMP" || true
+      if validator uihas "$DUMP" "1920×1080" "magi-2" >/dev/null 2>&1; then PLAN_CLIP_OK=1; fi
+    fi
+    if [ "$PLAN_COVER_OK" -eq 1 ] && [ "$PLAN_CLIP_OK" -eq 1 ]; then
+      record PASS directionUiPlan "pornhub cover plan 640×360 source clip_frame; role-clip plan 1920×1080 provider magi-2"
+    else
+      record FAIL directionUiPlan "cover_ok=${PLAN_COVER_OK} clip_ok=${PLAN_CLIP_OK}"
+    fi
+
+    SPATIAL_UI_OK=0
+    if ui_tap_selector id:spatial-cell-1-1 "$DUMP" down 30 >/dev/null && ui_poll_has "spatial direction source: touch" "$DUMP" 12 0.6; then
+      ui_scroll_soft "text:spatial direction source: touch" "$DUMP" down 3 >/dev/null 2>&1 || true
+      ui_dump_to "$DUMP" || true
+      cp -f "$DUMP" "$DIRECTION_SPATIAL_UI_FILE" 2>/dev/null || true
+      if validator uihas "$DUMP" "spatial direction source: touch" "focal x" >/dev/null 2>&1; then
+        SPATIAL_UI_OK=1
+      fi
+    fi
+    if [ "$SPATIAL_UI_OK" -eq 1 ]; then
+      record PASS directionUiSpatial "3×3 touch cell tap -> native directionSpatial source=touch focal/crop rendered"
+    else
+      record FAIL directionUiSpatial "touch cell tap or directionSpatial output not observed"
+    fi
+  else
+    record SKIP directionUiPlan "direction page navigation failed"
+    record SKIP directionUiSpatial "direction page navigation failed"
+  fi
+
+  # CDP forward for device-level native matrix / verify / export checks (uiautomator stays the
+  # release UI surface; CDP only evaluates window.RosebuttonNative calls on the loaded page).
+  CDP_OK=0
+  DIR_APP_PID="$(rom_timeout 20 shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+  DEVTOOLS_SOCK=""
+  if printf '%s' "$DIR_APP_PID" | grep -Eq '^[0-9]+$'; then
+    # The app's WebView socket is named for the app pid; other WebView processes (e.g. the
+    # allowlist browser) can expose a second socket and must not be selected.
+    if rom_timeout 20 shell "cat /proc/net/unix 2>/dev/null | grep -q 'webview_devtools_remote_${DIR_APP_PID}'" >/dev/null 2>&1; then
+      DEVTOOLS_SOCK="webview_devtools_remote_${DIR_APP_PID}"
+    else
+      DEVTOOLS_SOCK="$(rom_timeout 20 shell "cat /proc/net/unix 2>/dev/null | grep -o 'webview_devtools_remote_[0-9]*' | head -n 1" 2>/dev/null | tr -d '\r\n ' || true)"
+    fi
+  fi
+  if [ -n "$DEVTOOLS_SOCK" ] && [ -f "$CDP_SCRIPT" ]; then
+    if rom_timeout 20 adb forward "tcp:${HOST_CDP_PORT}" "localabstract:${DEVTOOLS_SOCK}" >/dev/null 2>&1; then
+      CDP_FORWARD_ADDED=1
+      for _c in 1 2 3 4 5; do
+        CDP_PROBE="$("$NODE_BIN" "$CDP_SCRIPT" --port "$HOST_CDP_PORT" --expr 'typeof window.RosebuttonNative === "object" ? "native-ok" : "native-missing"' --timeout-ms 6000 2>/dev/null || true)"
+        if printf '%s' "$CDP_PROBE" | grep -q 'native-ok'; then CDP_OK=1; break; fi
+        sleep 0.6
+      done
+    fi
+  fi
+  if [ "$CDP_OK" -ne 1 ]; then
+    record FAIL directionMockMatrix "WebView CDP unavailable (pid=${DIR_APP_PID:-none} socket=${DEVTOOLS_SOCK:-none})"
+    record FAIL directionBudgetRefusal "WebView CDP unavailable"
+    record FAIL directionMediaVerify "WebView CDP unavailable"
+    record FAIL directionMediaParity "WebView CDP unavailable"
+    record FAIL directionExportSave "WebView CDP unavailable"
+    record FAIL directionExportHostVerify "WebView CDP unavailable"
+  else
+    cat > "$WORK_DIR/direction-matrix.js" <<'JS'
+(async () => {
+  const raw = window.RosebuttonNative;
+  if (!raw) return { ok: false, error: 'no native bridge' };
+  const parse = (s) => (typeof s === 'string' ? JSON.parse(s) : s);
+  const cat = parse(raw.openDesignCatalog(false));
+  const models = (cat && cat.models) || [];
+  const byKind = {};
+  for (const m of models) { if (m && m.kind && !byKind[m.kind]) byKind[m.kind] = m; }
+  const kinds = Object.keys(byKind).sort();
+  const dry = [];
+  let videoReq = null;
+  for (const kind of kinds) {
+    const m = byKind[kind];
+    const req = { kind, model: m.id, prompt: 'e2e matrix' };
+    if (kind === 'image') {
+      let pair = m.defaultPair;
+      if (!pair && m.pairs) {
+        const res = Object.keys(m.pairs)[0];
+        const aspect = m.pairs[res] && m.pairs[res][0];
+        if (res && aspect) pair = aspect + '@' + res;
+      }
+      if (!pair) pair = '1:1@1K';
+      const parts = String(pair).split('@');
+      req.output = { aspect_ratio: parts[0], resolution: parts[1] };
+    } else if (kind === 'video') {
+      req.ratio = (m.ratios && m.ratios[0]) || '16:9';
+      req.resolution = (m.resolutions && m.resolutions[0]) || '720p';
+      req.duration = (m.durations && m.durations[0]) || 5;
+      videoReq = Object.assign({}, req, { confirm: true });
+    } else if (kind === 'audio_speech') {
+      req.voice = (m.voices && m.voices[0]) || 'alloy';
+    } else if (kind === '3d_generations' || kind === 'world_generations') {
+      req.operation = (m.operations && m.operations[0]) || 'text_to_model';
+    }
+    const r = parse(raw.openDesignDryRun(JSON.stringify(req)));
+    dry.push({ kind, model: m.id, ok: r && r.ok === true, dryRun: r && r.dryRun === true, route: r && r.route || null, code: r && r.code || null });
+  }
+  const beforeBudget = parse(raw.openDesignBudget());
+  parse(raw.openDesignSaveBudget(JSON.stringify({ budget_usd: 0 })));
+  const noBudget = videoReq ? parse(raw.openDesignSubmit(JSON.stringify(videoReq))) : { ok: false, code: 'no_video_model' };
+  parse(raw.openDesignSaveBudget(JSON.stringify({ budget_usd: 0.000001 })));
+  const exceeded = videoReq ? parse(raw.openDesignSubmit(JSON.stringify(videoReq))) : { ok: false, code: 'no_video_model' };
+  parse(raw.openDesignSaveBudget(JSON.stringify({ budget_usd: 0 })));
+  const afterBudget = parse(raw.openDesignBudget());
+  return { ok: true, kinds, dry, videoReq, noBudget, exceeded, beforeBudget, afterBudget };
+})()
+JS
+    POSTS_BEFORE="$(grep -c '"method":"POST"' "$FIXTURE_LOG_FILE" 2>/dev/null || true)"
+    [ -n "$POSTS_BEFORE" ] || POSTS_BEFORE=0
+    if "$NODE_BIN" "$CDP_SCRIPT" --port "$HOST_CDP_PORT" --expr-file "$WORK_DIR/direction-matrix.js" --timeout-ms 20000 > "$WORK_DIR/direction-matrix-result.json" 2>"$WORK_DIR/cdp-matrix.err"; then
+      POSTS_AFTER="$(grep -c '"method":"POST"' "$FIXTURE_LOG_FILE" 2>/dev/null || true)"
+      [ -n "$POSTS_AFTER" ] || POSTS_AFTER=0
+      "$NODE_BIN" -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));j.posts_before=Number(process.argv[2]);j.posts_after=Number(process.argv[3]);fs.writeFileSync(process.argv[4],JSON.stringify(j));' "$WORK_DIR/direction-matrix-result.json" "$POSTS_BEFORE" "$POSTS_AFTER" "$DIRECTION_MATRIX_FILE" 2>/dev/null || true
+      DRY_OUT="$(validator directionMatrixDry "$DIRECTION_MATRIX_FILE" 2>&1)" || true
+      if printf '%s' "$DRY_OUT" | grep -q '^ok '; then
+        record PASS directionMockMatrix "$DRY_OUT"
+      else
+        record FAIL directionMockMatrix "${DRY_OUT:-validator failed}"
+      fi
+      BUD_OUT="$(validator directionMatrixBudget "$DIRECTION_MATRIX_FILE" 2>&1)" || true
+      if printf '%s' "$BUD_OUT" | grep -q '^ok ' && [ "$POSTS_BEFORE" = "$POSTS_AFTER" ]; then
+        record PASS directionBudgetRefusal "$BUD_OUT; loopback POSTs unchanged=${POSTS_AFTER}"
+      else
+        record FAIL directionBudgetRefusal "${BUD_OUT:-validator failed}; posts ${POSTS_BEFORE}->${POSTS_AFTER}"
+      fi
+    else
+      record FAIL directionMockMatrix "CDP matrix evaluation failed: $(tail -n 2 "$WORK_DIR/cdp-matrix.err" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+      record FAIL directionBudgetRefusal "CDP matrix evaluation failed"
+    fi
+
+    if [ -f "$EMEDIA_SCRIPT" ] && "$NODE_BIN" "$EMEDIA_SCRIPT" --outdir "$WORK_DIR/emedia" > "$WORK_DIR/emedia-summary.json" 2>"$WORK_DIR/emedia.err"; then
+      CLIP_SHA="$("$NODE_BIN" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).clip.sha256)' "$WORK_DIR/emedia-summary.json" 2>/dev/null || true)"
+      AUDIO_SHA="$("$NODE_BIN" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).audio.sha256)' "$WORK_DIR/emedia-summary.json" 2>/dev/null || true)"
+      if [ -z "${APP_UID:-}" ] || ! printf '%s' "$APP_UID" | grep -Eq '^[0-9]+$'; then
+        APP_UID="$(rom_timeout 20 shell 'stat -c %u /data/data/dev.rosebutton.apk' 2>/dev/null | tr -d '\r\n ' || true)"
+        APP_GID="$(rom_timeout 20 shell 'stat -c %g /data/data/dev.rosebutton.apk' 2>/dev/null | tr -d '\r\n ' || true)"
+      fi
+      SEED_OK=0
+      if printf '%s' "$APP_UID" | grep -Eq '^[0-9]+$' && printf '%s' "$APP_GID" | grep -Eq '^[0-9]+$'; then
+        rom_timeout 20 shell 'rm -rf /data/local/tmp/e2eseed && mkdir -p /data/local/tmp/e2eseed/clip /data/local/tmp/e2eseed/audio' >/dev/null 2>&1 || true
+        if rom_timeout 30 adb push "$WORK_DIR/emedia/clip/video.mp4" /data/local/tmp/e2eseed/clip/ >/dev/null 2>&1 \
+          && rom_timeout 30 adb push "$WORK_DIR/emedia/clip/video.mp4.generation.json" /data/local/tmp/e2eseed/clip/ >/dev/null 2>&1 \
+          && rom_timeout 30 adb push "$WORK_DIR/emedia/audio/audio.wav" /data/local/tmp/e2eseed/audio/ >/dev/null 2>&1 \
+          && rom_timeout 30 adb push "$WORK_DIR/emedia/audio/audio.wav.generation.json" /data/local/tmp/e2eseed/audio/ >/dev/null 2>&1 \
+          && rom_timeout 30 shell "su -c 'mkdir -p /data/data/dev.rosebutton.apk/files/generated/e2eclip /data/data/dev.rosebutton.apk/files/generated/e2eaudio && cp /data/local/tmp/e2eseed/clip/* /data/data/dev.rosebutton.apk/files/generated/e2eclip/ && cp /data/local/tmp/e2eseed/audio/* /data/data/dev.rosebutton.apk/files/generated/e2eaudio/ && chown -R ${APP_UID}:${APP_GID} /data/data/dev.rosebutton.apk/files/generated && chmod 755 /data/data/dev.rosebutton.apk/files/generated && chmod 700 /data/data/dev.rosebutton.apk/files/generated/e2eclip /data/data/dev.rosebutton.apk/files/generated/e2eaudio && chmod 600 /data/data/dev.rosebutton.apk/files/generated/e2eclip/* /data/data/dev.rosebutton.apk/files/generated/e2eaudio/* && rm -rf /data/local/tmp/e2eseed'" >/dev/null 2>&1; then
+          DEV_CLIP_SHA="$(rom_timeout 20 shell "su -c 'sha256sum /data/data/dev.rosebutton.apk/files/generated/e2eclip/video.mp4'" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+          DEV_AUDIO_SHA="$(rom_timeout 20 shell "su -c 'sha256sum /data/data/dev.rosebutton.apk/files/generated/e2eaudio/audio.wav'" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+          if [ "$DEV_CLIP_SHA" = "$CLIP_SHA" ] && [ "$DEV_AUDIO_SHA" = "$AUDIO_SHA" ]; then SEED_OK=1; fi
+        fi
+      fi
+      if [ "$SEED_OK" -ne 1 ]; then
+        record FAIL directionMediaVerify "media fixture seed failed (clip=${CLIP_SHA:0:12}… audio=${AUDIO_SHA:0:12}… uid=${APP_UID:-none})"
+        record FAIL directionMediaParity "media fixture seed failed"
+        record FAIL directionExportSave "media fixture seed failed"
+        record FAIL directionExportHostVerify "media fixture seed failed"
+      else
+        ensure_reverse || true
+        cat > "$WORK_DIR/direction-verify.js" <<'JS'
+(async () => {
+  const raw = window.RosebuttonNative;
+  if (!raw) return { ok: false, error: 'no native bridge' };
+  const parse = (s) => (typeof s === 'string' ? JSON.parse(s) : s);
+  const clipV = parse(raw.openDesignMediaVerify('e2eclip', 'youtube'));
+  const audioV = parse(raw.openDesignMediaVerify('e2eaudio', 'spotify'));
+  const clipE = parse(raw.openDesignExportMedia('e2eclip', 'save'));
+  const audioE = parse(raw.openDesignExportMedia('e2eaudio', 'save'));
+  return { ok: true, clipV, audioV, clipE, audioE };
+})()
+JS
+        if "$NODE_BIN" "$CDP_SCRIPT" --port "$HOST_CDP_PORT" --expr-file "$WORK_DIR/direction-verify.js" --timeout-ms 20000 > "$DIRECTION_VERIFY_FILE" 2>"$WORK_DIR/cdp-verify.err"; then
+          VERIFY_OUT="$(validator directionVerifyResult "$DIRECTION_VERIFY_FILE" "$WORK_DIR/device-clip-verdict.json" "$WORK_DIR/device-audio-verdict.json" 2>&1)" || true
+          if printf '%s' "$VERIFY_OUT" | grep -q '^ok '; then
+            record PASS directionMediaVerify "$VERIFY_OUT"
+            VERIFY_OK=1
+          else
+            record FAIL directionMediaVerify "${VERIFY_OUT:-validator failed}"
+            VERIFY_OK=0
+          fi
+        else
+          record FAIL directionMediaVerify "CDP verify/export evaluation failed: $(tail -n 2 "$WORK_DIR/cdp-verify.err" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+          VERIFY_OK=0
+        fi
+
+        YTCHAN_SRC="${YTCHAN_DIR:-/home/vgpnk/Projects/ytchan}/src"
+        if [ "$VERIFY_OK" -eq 1 ] && [ -d "$YTCHAN_SRC/trndsttr_media" ] && command -v python3 >/dev/null 2>&1; then
+          PYTHONPATH="$YTCHAN_SRC" PYTHONDONTWRITEBYTECODE=1 python3 -m trndsttr_media verify "$WORK_DIR/emedia/clip/video.mp4" --platform youtube --json > "$WORK_DIR/host-clip-verdict.json" 2>"$WORK_DIR/host-clip.err" || true
+          PYTHONPATH="$YTCHAN_SRC" PYTHONDONTWRITEBYTECODE=1 python3 -m trndsttr_media verify "$WORK_DIR/emedia/audio/audio.wav" --platform spotify --json > "$WORK_DIR/host-audio-verdict.json" 2>"$WORK_DIR/host-audio.err" || true
+          CLIP_PAR="$(validator mediaParity "$WORK_DIR/device-clip-verdict.json" "$WORK_DIR/host-clip-verdict.json" 2>&1)" || true
+          AUD_PAR="$(validator mediaParity "$WORK_DIR/device-audio-verdict.json" "$WORK_DIR/host-audio-verdict.json" 2>&1)" || true
+          if printf '%s' "$CLIP_PAR" | grep -q '^ok ' && printf '%s' "$AUD_PAR" | grep -q '^ok '; then
+            record PASS directionMediaParity "clip: $CLIP_PAR | audio: $AUD_PAR"
+          else
+            record FAIL directionMediaParity "clip=${CLIP_PAR:-fail} | audio=${AUD_PAR:-fail}"
+          fi
+        else
+          record SKIP directionMediaParity "device verdict missing or ytchan/python3 unavailable"
+        fi
+
+        # Export files to MediaStore and pull them back for host media verify parity.
+        EXPORT_LIST="$(rom_timeout 20 shell 'ls -1 /sdcard/Movies/rosebutton /sdcard/Music/rosebutton /sdcard/Download/rosebutton 2>&1' 2>/dev/null | tr -d '\r' || true)"
+        EXPORT_SAVE_OK=0
+        if printf '%s\n' "$EXPORT_LIST" | grep -q '^video.mp4$' \
+          && printf '%s\n' "$EXPORT_LIST" | grep -q '^audio.wav$' \
+          && printf '%s\n' "$EXPORT_LIST" | grep -q '^video.mp4.generation.json$' \
+          && printf '%s\n' "$EXPORT_LIST" | grep -q '^audio.wav.generation.json$'; then
+          EXPORT_SAVE_OK=1
+        fi
+        if [ "$VERIFY_OK" -eq 1 ] && [ "$EXPORT_SAVE_OK" -eq 1 ]; then
+          record PASS directionExportSave "MediaStore save: Movies/rosebutton/video.mp4 + Music/rosebutton/audio.wav + Download/rosebutton sidecars"
+        else
+          record FAIL directionExportSave "verify_ok=${VERIFY_OK} files=$(printf '%s' "$EXPORT_LIST" | tr '\n' ' ' | cut -c1-220)"
+        fi
+
+        rm -f "$WORK_DIR/exported-video.mp4" "$WORK_DIR/exported-audio.wav" 2>/dev/null || true
+        rom_timeout 60 adb pull /sdcard/Movies/rosebutton/video.mp4 "$WORK_DIR/exported-video.mp4" >/dev/null 2>&1 || true
+        rom_timeout 60 adb pull /sdcard/Music/rosebutton/audio.wav "$WORK_DIR/exported-audio.wav" >/dev/null 2>&1 || true
+        EXP_CLIP_SHA="$(sha256sum "$WORK_DIR/exported-video.mp4" 2>/dev/null | awk '{print $1}' || true)"
+        EXP_AUDIO_SHA="$(sha256sum "$WORK_DIR/exported-audio.wav" 2>/dev/null | awk '{print $1}' || true)"
+        if [ "$VERIFY_OK" -eq 1 ] && [ "$EXP_CLIP_SHA" = "$CLIP_SHA" ] && [ "$EXP_AUDIO_SHA" = "$AUDIO_SHA" ] \
+          && [ -d "$YTCHAN_SRC/trndsttr_media" ] && command -v python3 >/dev/null 2>&1; then
+          PYTHONPATH="$YTCHAN_SRC" PYTHONDONTWRITEBYTECODE=1 python3 -m trndsttr_media verify "$WORK_DIR/exported-video.mp4" --platform youtube --json > "$WORK_DIR/host-exported-clip.json" 2>"$WORK_DIR/host-exported-clip.err" || true
+          PYTHONPATH="$YTCHAN_SRC" PYTHONDONTWRITEBYTECODE=1 python3 -m trndsttr_media verify "$WORK_DIR/exported-audio.wav" --platform spotify --json > "$WORK_DIR/host-exported-audio.json" 2>"$WORK_DIR/host-exported-audio.err" || true
+          CLIP_EXP_PAR="$(validator mediaParity "$WORK_DIR/device-clip-verdict.json" "$WORK_DIR/host-exported-clip.json" 2>&1)" || true
+          AUD_EXP_PAR="$(validator mediaParity "$WORK_DIR/device-audio-verdict.json" "$WORK_DIR/host-exported-audio.json" 2>&1)" || true
+          if printf '%s' "$CLIP_EXP_PAR" | grep -q '^ok ' && printf '%s' "$AUD_EXP_PAR" | grep -q '^ok '; then
+            record PASS directionExportHostVerify "pulled exports sha match; clip: $CLIP_EXP_PAR | audio: $AUD_EXP_PAR"
+          else
+            record FAIL directionExportHostVerify "clip=${CLIP_EXP_PAR:-fail} | audio=${AUD_EXP_PAR:-fail}"
+          fi
+        else
+          record FAIL directionExportHostVerify "export pull/sha failed (verify_ok=${VERIFY_OK} clip_sha=${EXP_CLIP_SHA:0:12} audio_sha=${EXP_AUDIO_SHA:0:12})"
+        fi
+      fi
+    else
+      record FAIL directionMediaVerify "emulator media fixture generation failed: $(tail -n 2 "$WORK_DIR/emedia.err" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+      record FAIL directionMediaParity "emulator media fixture generation failed"
+      record FAIL directionExportSave "emulator media fixture generation failed"
+      record FAIL directionExportHostVerify "emulator media fixture generation failed"
+    fi
+  fi
   if [ -f "$FIXTURE_LOG_FILE" ]; then
     cp -f "$FIXTURE_LOG_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
   fi

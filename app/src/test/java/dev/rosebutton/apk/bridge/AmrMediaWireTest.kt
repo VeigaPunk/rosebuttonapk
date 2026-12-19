@@ -279,7 +279,7 @@ class AmrMediaWireTest {
 
         val generation = dry("""{"kind":"audio_generations","model":"aud-gen","prompt":"ambience","outputFormat":"mp3","audioConfig":{"sample_rate":24000},"include":["subtitles.srt"]}""")
         assertEquals("POST /api/v1/media/audio/generations", generation["route"])
-        assertNull(generation["estimated_usd"])
+        assertEquals(0.05, generation["estimated_usd"] as Double, 1e-9)
         val genBody = body(generation)
         assertEquals("ambience", genBody["prompt"])
         assertEquals("mp3", genBody["output_format"])
