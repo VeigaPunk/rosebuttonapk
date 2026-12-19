@@ -207,7 +207,7 @@ committed; publish the APK and its `.sha256`/metadata JSON as release assets if 
   verified **v3** scheme (v2-only is rejected).
 - Release builds disable WebView remote debugging (debuggable flag is off) and set
   `vcsInfo { include = false }` / `dependenciesInfo { includeInApk = false }`.
-- `tools/verify/verify-emulator.sh` defaults to `--label r10` with the 0.3.0 APK and checks
+- `tools/verify/verify-emulator.sh` (measured with `--label r10` on the 0.3.0 APK) checks
   direction sub-page navigation, mock AMR 8-kind dry-run matrix + budget refusal (zero POSTs),
   device portable verify vs host `media verify` parity, MediaStore export + host verify parity,
   and the existing round-2/round-4 UI checks; it records exact PASS/FAIL/SKIP counts in
