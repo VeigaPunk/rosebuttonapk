@@ -4,7 +4,7 @@
 // Sources (sibling checkouts, read-only; never written to):
 //   - rosebutton       -> fresh production build in a scratch copy (sibling dist/ is stale)
 //   - rosebuttonxxt    -> package snapshot + bundled Android page + sample PNG
-//   - web/xxt-android.* and web/bridge/*, web/studio/** -> WebView pages owned by this repository
+//   - web/xxt-android.* and web/bridge/*, web/studio/**, web/direction/** -> WebView pages owned by this repository
 //   - web/self-improve/** -> optional recursively self-improving engine module (skipped when absent)
 //   - profiles/android.toml -> bundled single-source-of-truth shortcut profile
 //
@@ -16,7 +16,7 @@
 // rosebutton Vite bundle is already minified.
 //
 // Usage:
-//   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,profiles}[,self-improve]
+//   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,direction,profiles}[,self-improve]
 //   node tools/sync-assets.mjs --write   explicit write mode (same as no flags)
 //   node tools/sync-assets.mjs --check   build the expected tree and fail if assets differ
 //
@@ -41,7 +41,7 @@ const RUN_DIR = join(SCRATCH_DIR, `run-${process.pid}`);
 const BUILD_DIR = join(RUN_DIR, "rosebutton-build");
 const STAGE_DIR = join(RUN_DIR, "stage");
 
-const BASE_MANAGED_DIRS = ["rosebutton", "rosebuttonxxt", "bridge", "studio", "profiles"];
+const BASE_MANAGED_DIRS = ["rosebutton", "rosebuttonxxt", "bridge", "studio", "direction", "profiles"];
 const OPTIONAL_MANAGED_DIRS = ["self-improve"];
 const SHARED_FONT_WEIGHTS = ["Regular", "SemiBold", "Bold"];
 const FONT_SUBSET_RANGES = [
@@ -58,7 +58,7 @@ const TEXT_ASSET_EXTENSIONS = new Set([
   ".html", ".htm", ".js", ".mjs", ".css", ".json", ".toml", ".txt", ".md", ".svg", ".webmanifest",
 ]);
 const SCRIPT_ASSET_EXTENSIONS = new Set([".js", ".mjs"]);
-const MINIFIED_MANAGED_DIRS = ["rosebuttonxxt", "bridge", "studio", "self-improve"];
+const MINIFIED_MANAGED_DIRS = ["rosebuttonxxt", "bridge", "studio", "direction", "self-improve"];
 // tools/selfimprove selftest tampers the literal `text: written` line in the bundled color
 // core index.js to prove golden rejection; keep that single module readable and minify the
 // rest of the module graph (semantics and golden digest are unchanged).
@@ -138,7 +138,7 @@ function usage() {
   return [
     "Usage: node tools/sync-assets.mjs [--write | --check]",
     "",
-    "  (no flags)  rebuild/sync app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,profiles} (+ self-improve when web/self-improve exists)",
+    "  (no flags)  rebuild/sync app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,direction,profiles} (+ self-improve when web/self-improve exists)",
     "  --write     explicit write mode (same as no flags)",
     "  --check     fail (exit 1) if synced assets differ from sources/pages",
     "",
@@ -571,6 +571,23 @@ function copyStudioPage(destDir, fontTargets) {
   writeFileSync(join(destDir, "models-data.js"), moduleText);
 }
 
+function copyDirectionPage(destDir, fontTargets) {
+  copyOwnedPage("web/direction", destDir, ["index.html", "direction.js", "direction.css", "platforms.json"]);
+  const cssPath = join(destDir, "direction.css");
+  writeFileSync(cssPath, rewriteSharedFontRefs(
+    readFileSync(cssPath, "utf8"), "../rosebuttonxxt/src/assets/fonts/", "../rosebutton/assets/", fontTargets, "direction/direction.css",
+  ));
+  // CSP connect-src 'none' blocks fetch() and JSON module imports, so expose the S1-generated
+  // platforms.json as a static ES module generated deterministically from the copied JSON.
+  const platforms = JSON.parse(readFileSync(join(destDir, "platforms.json"), "utf8"));
+  const moduleText = [
+    "// Generated from platforms.json by tools/sync-assets.mjs; do not hand-edit.",
+    `export default ${JSON.stringify(platforms)};`,
+    "",
+  ].join("\n");
+  writeFileSync(join(destDir, "platforms-data.js"), moduleText);
+}
+
 function copyOptionalSelfImprove(destDir) {
   const srcDir = join(REPO_ROOT, "web", "self-improve");
   if (!existsSync(srcDir)) return false;
@@ -646,6 +663,7 @@ async function buildStage() {
   copyXxtSnapshot(join(STAGE_DIR, "rosebuttonxxt"), fontTargets);
   copyBridgePage(join(STAGE_DIR, "bridge"), fontTargets);
   copyStudioPage(join(STAGE_DIR, "studio"), fontTargets);
+  copyDirectionPage(join(STAGE_DIR, "direction"), fontTargets);
   copyOptionalSelfImprove(join(STAGE_DIR, "self-improve"));
   copyProfileAsset(join(STAGE_DIR, "profiles"));
   const subset = subsetSharedFonts(rosebuttonDir, fontTargets, STAGE_DIR);

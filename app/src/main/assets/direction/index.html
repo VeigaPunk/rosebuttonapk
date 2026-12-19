@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>rosebutton direction</title>
+<link rel="icon" type="image/png" href="../rosebuttonxxt/icons/icon32.png">
+<link rel="stylesheet" href="./direction.css">
+<script type="module" src="./direction.js"></script>
+</head>
+<body data-page="direction">
+<header class="topbar">
+  <div>
+    <h1><span class="brand">rosebutton</span> direction</h1>
+    <p class="sub">ytchan targets &middot; OpenDesign/AMR generation &middot; media library &middot; spatial &amp; self-improvement</p>
+  </div>
+  <div class="top-actions">
+    <a class="btn-link" id="link-studio" data-testid="link-studio" href="../studio/index.html">Studio</a>
+    <button type="button" id="direction-refresh" data-testid="direction-refresh">Refresh all</button>
+  </div>
+</header>
+<div id="direction-native-banner" class="banner" data-testid="direction-native-banner" role="status" aria-live="polite">checking native bridge&hellip;</div>
+<main class="layout">
+  <section id="section-plan" class="card" data-testid="section-plan" aria-labelledby="heading-plan">
+    <h2 id="heading-plan">Platform plan</h2>
+    <p class="hint">Choose one of the six ytchan platforms and a deliverable role. The plan card comes from native <code>directionPlan(platform, role)</code>; dry-run is free and local, and every network or secret operation stays behind <code>window.RosebuttonNative</code> (<code>connect-src 'none'</code>).</p>
+    <div class="controls">
+      <div class="field">
+        <label for="plan-platform">Platform</label>
+        <select id="plan-platform" data-testid="plan-platform"></select>
+      </div>
+    </div>
+    <div class="role-tabs" id="plan-roles" data-testid="plan-roles" role="tablist" aria-label="Deliverable role">
+      <button type="button" class="role-tab" id="role-cover" data-role="cover" data-testid="role-cover" role="tab" aria-selected="true">Cover</button>
+      <button type="button" class="role-tab" id="role-clip" data-role="clip" data-testid="role-clip" role="tab" aria-selected="false">Clip</button>
+      <button type="button" class="role-tab" id="role-music_cover" data-role="music_cover" data-testid="role-music_cover" role="tab" aria-selected="false">Music cover</button>
+      <button type="button" class="role-tab" id="role-music_wrap" data-role="music_wrap" data-testid="role-music_wrap" role="tab" aria-selected="false">Music wrap</button>
+      <button type="button" class="role-tab" id="role-audio" data-role="audio" data-testid="role-audio" role="tab" aria-selected="false">Audio bed</button>
+    </div>
+    <div id="plan-card" class="plan-card" data-testid="plan-card"></div>
+    <div id="plan-output" class="output-stack" data-testid="plan-output"></div>
+  </section>
+
+  <section id="section-generate" class="card" data-testid="section-generate" aria-labelledby="heading-generate">
+    <h2 id="heading-generate">Generate</h2>
+    <p class="hint">Pick a kind and an entitled model from the bundled catalog, describe the asset, dry-run for free, confirm, then submit. Paid submits are single-attempt, never auto-retried, and gated by the budget below.</p>
+    <div class="controls">
+      <div class="field">
+        <label for="gen-kind">Media kind</label>
+        <select id="gen-kind" data-testid="gen-kind"></select>
+      </div>
+      <div class="field grow">
+        <label for="gen-model">Model</label>
+        <select id="gen-model" data-testid="gen-model"></select>
+      </div>
+    </div>
+    <p class="hint" id="gen-model-meta" data-testid="gen-model-meta"></p>
+    <div class="field">
+      <label for="gen-prompt">Prompt</label>
+      <textarea id="gen-prompt" data-testid="gen-prompt" rows="3" placeholder="Describe the cover, clip, audio bed or asset&hellip;" spellcheck="false" autocomplete="off"></textarea>
+    </div>
+    <div class="kind-fields" id="gen-kind-fields" data-testid="gen-kind-fields">
+      <div class="controls" id="gen-image-fields" data-kind="image" hidden>
+        <div class="field">
+          <label for="gen-resolution">Image resolution</label>
+          <select id="gen-resolution" data-testid="gen-resolution"></select>
+        </div>
+        <div class="field">
+          <label for="gen-aspect">Image aspect ratio</label>
+          <select id="gen-aspect" data-testid="gen-aspect"></select>
+        </div>
+      </div>
+      <div class="controls" id="gen-video-fields" data-kind="video" hidden>
+        <div class="field">
+          <label for="gen-video-ratio">Video ratio</label>
+          <select id="gen-video-ratio" data-testid="gen-video-ratio"></select>
+        </div>
+        <div class="field">
+          <label for="gen-video-resolution">Video resolution</label>
+          <select id="gen-video-resolution" data-testid="gen-video-resolution"></select>
+        </div>
+        <div class="field">
+          <label for="gen-video-duration">Duration (seconds)</label>
+          <select id="gen-video-duration" data-testid="gen-video-duration"></select>
+        </div>
+        <label class="check-label" for="gen-generate-audio">
+          <input type="checkbox" id="gen-generate-audio" data-testid="gen-generate-audio">
+          <span>Generate audio</span>
+        </label>
+      </div>
+      <div class="controls" id="gen-audio-fields" data-kind="audio_speech" hidden>
+        <div class="field grow">
+          <label for="gen-voice">Voice</label>
+          <select id="gen-voice" data-testid="gen-voice"></select>
+        </div>
+      </div>
+      <div class="controls" id="gen-spatial-fields" data-kind="3d_generations world_generations" hidden>
+        <div class="field grow">
+          <label for="gen-operation">Operation</label>
+          <select id="gen-operation" data-testid="gen-operation"></select>
+        </div>
+      </div>
+      <div id="gen-options" class="option-grid" data-testid="gen-options"></div>
+    </div>
+    <div class="row-wrap">
+      <button type="button" id="gen-dry-run" data-testid="gen-dry-run">Dry run (free)</button>
+      <label class="check-label" for="gen-confirm">
+        <input type="checkbox" id="gen-confirm" data-testid="gen-confirm">
+        <span>Confirm paid generation (spends workspace credit; single attempt)</span>
+      </label>
+      <button type="button" class="primary" id="gen-generate" data-testid="gen-generate" disabled>Generate (paid)</button>
+    </div>
+    <div id="gen-dryrun-output" class="output-stack" data-testid="gen-dryrun-output"></div>
+    <div id="gen-task" class="task-panel output-stack" data-testid="gen-task" hidden></div>
+    <div id="gen-results" class="results-stack" data-testid="gen-results"></div>
+    <div id="gen-output" class="output-stack" data-testid="gen-output"></div>
+  </section>
+
+  <section id="section-budget" class="card" data-testid="section-budget" aria-labelledby="heading-budget">
+    <h2 id="heading-budget">Budget &amp; ledger</h2>
+    <p class="hint">Direction paid submits are refused with <code>budget_required</code> while the budget is 0 and with <code>budget_exceeded</code> when the estimate would exceed the remainder. Each paid POST writes a pre-submit ledger row with a fresh idempotency key.</p>
+    <div class="controls">
+      <div class="field narrow">
+        <label for="budget-usd">Budget (USD)</label>
+        <input id="budget-usd" data-testid="budget-usd" type="number" inputmode="decimal" min="0" step="0.01" value="0">
+      </div>
+      <button type="button" class="primary" id="budget-save" data-testid="budget-save">Save budget</button>
+      <button type="button" id="budget-refresh" data-testid="budget-refresh">Refresh budget</button>
+    </div>
+    <div id="budget-status" class="output-stack" data-testid="budget-status"></div>
+  </section>
+
+  <section id="section-library" class="card" data-testid="section-library" aria-labelledby="heading-library">
+    <h2 id="heading-library">Library</h2>
+    <p class="hint">All stored media kinds (image, video, audio, 3D/world asset). Verify and normalize use the plan platform and role selected above; normalize uses the spatial focal point when one is computed.</p>
+    <div class="row-wrap">
+      <button type="button" id="library-refresh" data-testid="library-refresh">Refresh library</button>
+    </div>
+    <div id="library-list" class="results-stack" data-testid="library-list"></div>
+  </section>
+
+  <section id="section-disclosure" class="card" data-testid="section-disclosure" aria-labelledby="heading-disclosure">
+    <h2 id="heading-disclosure">Disclosure</h2>
+    <p class="hint">Synthetic-media disclosure for the selected platform and role. Web and none surfaces still require the operator to mark synthetic media; API surfaces expose a platform field.</p>
+    <div id="disclosure-panel" class="kv-grid" data-testid="disclosure-panel"></div>
+    <div id="disclosure-note" class="output-stack" data-testid="disclosure-note"></div>
+  </section>
+
+  <section id="section-spatial" class="card" data-testid="section-spatial" aria-labelledby="heading-spatial">
+    <h2 id="heading-spatial">Spatial direction</h2>
+    <p class="hint">Read the live DualSense <code>spatial</code> snapshot and compute focal/crop/zoom/nav through native <code>directionSpatial</code>. No controller? Use the 3&times;3 touch fallback or explicit normalized coordinates.</p>
+    <div class="controls">
+      <div class="field narrow">
+        <label for="spatial-width">Target width</label>
+        <input id="spatial-width" data-testid="spatial-width" type="number" inputmode="numeric" min="1" step="1" value="1080">
+      </div>
+      <div class="field narrow">
+        <label for="spatial-height">Target height</label>
+        <input id="spatial-height" data-testid="spatial-height" type="number" inputmode="numeric" min="1" step="1" value="1920">
+      </div>
+      <div class="field narrow">
+        <label for="spatial-mode">Mode</label>
+        <select id="spatial-mode" data-testid="spatial-mode">
+          <option value="auto">auto</option>
+          <option value="touch">touch</option>
+          <option value="dualsense">dualsense</option>
+          <option value="cell">cell</option>
+          <option value="norm">norm</option>
+          <option value="continuous">continuous</option>
+        </select>
+      </div>
+    </div>
+    <div class="row-wrap">
+      <button type="button" id="spatial-snapshot" data-testid="spatial-snapshot">Read DualSense snapshot</button>
+      <button type="button" id="spatial-run-dualsense" data-testid="spatial-run-dualsense">Apply DualSense direction</button>
+    </div>
+    <div id="spatial-snapshot-output" class="output-stack" data-testid="spatial-snapshot-output"></div>
+    <div class="spatial-layout">
+      <div>
+        <h3>Touch fallback (3&times;3)</h3>
+        <div id="spatial-grid" class="spatial-grid" data-testid="spatial-grid" role="group" aria-label="Touch cell grid"></div>
+      </div>
+      <div class="spatial-norm">
+        <h3>Normalized touch</h3>
+        <div class="controls">
+          <div class="field narrow">
+            <label for="spatial-touch-x">Touch X (0..1)</label>
+            <input id="spatial-touch-x" data-testid="spatial-touch-x" type="number" inputmode="decimal" min="0" max="1" step="0.01" value="0.5">
+          </div>
+          <div class="field narrow">
+            <label for="spatial-touch-y">Touch Y (0..1)</label>
+            <input id="spatial-touch-y" data-testid="spatial-touch-y" type="number" inputmode="decimal" min="0" max="1" step="0.01" value="0.5">
+          </div>
+        </div>
+        <div class="row-wrap">
+          <button type="button" id="spatial-run-touch" data-testid="spatial-run-touch">Apply touch direction</button>
+        </div>
+      </div>
+    </div>
+    <div id="spatial-output" class="output-stack" data-testid="spatial-output"></div>
+  </section>
+
+  <section id="section-self-improve" class="card" data-testid="section-self-improve" aria-labelledby="heading-self-improve">
+    <h2 id="heading-self-improve">Self-improvement</h2>
+    <p class="hint">Runs the guarded cover-grid and palette-extract strategies from <code>../self-improve/engine.mjs</code> against a small bundled 16&times;16 cover fixture. Palette parsing reuses the rosebuttonxxt color core and PNG decoder; no network, no dynamic code loading.</p>
+    <div class="meta-row">
+      <span class="badge" id="si-engine" data-testid="si-engine">engine: loading</span>
+      <span class="badge" id="si-fixture" data-testid="si-fixture">fixture: loading</span>
+    </div>
+    <div id="si-strategies" class="output-stack" data-testid="si-strategies"></div>
+    <div id="si-palette" class="palette-grid" data-testid="si-palette"></div>
+    <div id="si-color-raw" class="output-stack" data-testid="si-color-raw"></div>
+    <div class="controls">
+      <div class="field narrow">
+        <label for="si-rounds">Rounds (1..6)</label>
+        <input id="si-rounds" data-testid="si-rounds" type="number" inputmode="numeric" min="1" max="6" step="1" value="3">
+      </div>
+      <div class="field narrow">
+        <label for="si-iterations">Iterations (1..256)</label>
+        <input id="si-iterations" data-testid="si-iterations" type="number" inputmode="numeric" min="1" max="256" step="1" value="16">
+      </div>
+    </div>
+    <div class="row-wrap">
+      <button type="button" id="si-adversarial" data-testid="si-adversarial" disabled>Adversarial self-test</button>
+      <button type="button" class="primary" id="si-run" data-testid="si-run" disabled>Run self-improvement</button>
+    </div>
+    <div id="si-selftest" class="output-stack" data-testid="si-selftest"></div>
+    <div id="si-summary" class="output-stack" data-testid="si-summary"></div>
+    <div id="si-rounds-list" class="output-stack" data-testid="si-rounds-list"></div>
+  </section>
+</main>
+<p class="sr-only" id="direction-announce" aria-live="polite" aria-atomic="true"></p>
+</body>
+</html>
