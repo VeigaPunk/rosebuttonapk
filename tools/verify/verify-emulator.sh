@@ -2,8 +2,8 @@
 # Isolated emulator verification for rosebuttonapk on the andypip vanilla ROM.
 # Never touches the shared adb server on 5037 or any other andypip instance:
 # all commands run with a private ANDYPIP_STATE / ANDYPIP_INSTANCE / ANDYPIP_PORT /
-# ANDYPIP_ADB_PORT. Evidence goes to /fast/scratch/rosebuttonapk/evidence/ and
-# scratch files to /fast/scratch/rosebuttonapk/tmp/verify/.
+# ANDYPIP_ADB_PORT. Evidence goes to /fast/scratch/rbx-r4/evidence/ and
+# scratch files to /fast/scratch/rbx-r4/tmp/verify/.
 
 set -uo pipefail
 
@@ -11,8 +11,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 ROM_BIN="${ANDYPIP_ROM_BIN:-/home/vgpnk/Projects/andypip/rom/bin/andypip-rom}"
 
-EVIDENCE_DIR="${EVIDENCE_DIR:-/fast/scratch/rbx-r3/evidence}"
-SCRATCH_DIR="${SCRATCH_DIR:-/fast/scratch/rbx-r3/tmp/verify}"
+EVIDENCE_DIR="${EVIDENCE_DIR:-/fast/scratch/rbx-r4/evidence}"
+SCRATCH_DIR="${SCRATCH_DIR:-/fast/scratch/rbx-r4/tmp/verify}"
 LOG_FILE=""
 JSON_FILE=""
 SHOT_FILE=""
@@ -34,13 +34,14 @@ FIXTURE_LOG_FILE=""
 FIXTURE_LOG_EVIDENCE=""
 LABEL=""
 
-STATE_DIR="${ANDYPIP_STATE:-/fast/scratch/rbx-r3/tmp/verify-andypip-state}"
+STATE_DIR="${ANDYPIP_STATE:-/fast/scratch/rbx-r4/tmp/verify-andypip-state}"
 INSTANCE="${ANDYPIP_INSTANCE:-rosebuttonapk-verify}"
 PORT="${ANDYPIP_PORT:-5730}"
 ADB_PORT="${ANDYPIP_ADB_PORT:-15730}"
 HOST_BRIDGE_PORT="${VERIFY_BRIDGE_PORT:-5190}"
 RELAY_PORT="${VERIFY_RELAY_PORT:-5189}"
 HOST_CDP_PORT="${VERIFY_CDP_PORT:-5291}"
+FIXTURES_DIR="$SCRIPT_DIR/fixtures"
 FIXTURE_SCRIPT="$SCRIPT_DIR/verify-emulator-fixtures.mjs"
 CDP_SCRIPT="$SCRIPT_DIR/cdp-eval.mjs"
 EMEDIA_SCRIPT="$SCRIPT_DIR/emulator-media-fixtures.mjs"
@@ -54,6 +55,7 @@ ACTIVITY="dev.rosebutton.apk/.MainActivity"
 APK_PATH="${APK_PATH:-}"
 FORCE_DEBUG_APK=0
 NO_LIVE=0
+SELF_TEST=0
 REQUIRE_RELEASE="${REQUIRE_RELEASE:-0}"
 RUN_DATA_IMAGE="${ANDYPIP_DATA_IMAGE:-}"
 ROUND2_MODE="unknown"
@@ -89,9 +91,10 @@ Options:
   --relay-port <n>          reserved relay/host bridge port (default 5189)
   --state-dir <dir>         isolated andypip state dir
   --instance <name>         isolated andypip instance name
-  --evidence-dir <dir>      evidence output dir (default /fast/scratch/rosebuttonapk/evidence)
+  --evidence-dir <dir>      evidence output dir (default /fast/scratch/rbx-r4/evidence)
   --label <name>            suffix for evidence filenames (emulator-verify-<name>.json, ...)
-  --no-live                 skip live DualSense relay even if RBAPK_LIVE_DUAL=1
+  --no-live                 skip live/replay DualSense checks
+  --self-test               run only the offline helper/fixture self-test (no emulator/rom/adb)
   --debug                   prefer the debug APK default path over release
   --help, -h                show this help
 
@@ -99,14 +102,19 @@ Environment overrides: ANDYPIP_STATE, ANDYPIP_INSTANCE, ANDYPIP_PORT,
 ANDYPIP_ADB_PORT, APK_PATH, EVIDENCE_DIR, VERIFY_BRIDGE_PORT, VERIFY_RELAY_PORT,
 ANDYPIP_DATA_IMAGE=<path> (pass `-data <path>` to `andypip-rom run` for a pre-created
 sparse userdata image on disk-constrained hosts),
-REQUIRE_RELEASE=1 (require non-debuggable 0.3.0 release APK),
-RBAPK_LIVE_DUAL=1 (enable read-only live DualSense relay check via
-tools/verify/verify-live-dualsense.mjs),
-ANDYPIP_OUT=<dir> (reuse a prebuilt andypip rom-out directory; e.g. the R21 probe output).
+REQUIRE_RELEASE=1 (require non-debuggable 0.3.1 release APK),
+RBAPK_LIVE_DUAL=1 (read-only hidraw live capture relay via
+tools/verify/verify-live-dualsense.mjs), RBAPK_LIVE_DUAL=replay or unset (default:
+fixture replay fixtures/rest.hex into the APK bridge, recorded as spatialReplay),
+RBAPK_LIVE_DUAL=0 (disable replay; liveDualsense and spatialReplay SKIP),
+ANDYPIP_OUT=<dir> (reuse a prebuilt andypip rom-out directory; when unset, preflight
+falls back to /fast/scratch/rbx-r3/probe/R21AndypipBootProbe/rom-out if the default
+rom/out lacks emulator/image/adb).
 
-Outputs (default): $EVIDENCE_DIR/emulator-verify.{log,json},
+Outputs (default under /fast/scratch/rbx-r4/evidence): $EVIDENCE_DIR/emulator-verify.{log,json},
   emulator-bridge.png, emulator-ui.xml, emulator-logcat.txt (+ round-2
   emulator-studio.png / emulator-ui-studio.xml / emulator-tab-*.png).
+  Live/replay DualSense evidence is written to $LIVE_EVIDENCE_FILE.
 EOF
 }
 
@@ -143,6 +151,8 @@ while [ $# -gt 0 ]; do
       LABEL="$2"; shift 2 ;;
     --no-live)
       NO_LIVE=1; shift ;;
+    --self-test)
+      SELF_TEST=1; shift ;;
     --debug)
       FORCE_DEBUG_APK=1; shift ;;
     --help|-h)
@@ -180,7 +190,11 @@ if [ -n "$LABEL" ] && ! printf '%s\n' "$LABEL" | grep -Eq '^[A-Za-z0-9._-]+$'; t
 fi
 SUFFIX=""
 [ -n "$LABEL" ] && SUFFIX="-$LABEL"
-LOG_FILE="$EVIDENCE_DIR/emulator-verify${SUFFIX}.log"
+if [ "$SELF_TEST" -eq 1 ]; then
+  LOG_FILE="$SCRATCH_DIR/emulator-self-test.log"
+else
+  LOG_FILE="$EVIDENCE_DIR/emulator-verify${SUFFIX}.log"
+fi
 JSON_FILE="$EVIDENCE_DIR/emulator-verify${SUFFIX}.json"
 SHOT_FILE="$EVIDENCE_DIR/emulator-bridge${SUFFIX}.png"
 UI_FILE="$EVIDENCE_DIR/emulator-ui${SUFFIX}.xml"
@@ -220,20 +234,31 @@ for cand in "$HOME/.local/share/fnm/aliases/default/bin/node" "$(command -v node
   fi
 done
 
-mkdir -p "$EVIDENCE_DIR" "$SCRATCH_DIR" "$STATE_DIR" 2>/dev/null || true
-rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_SCROLL_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" "$BRIDGE_UI_FILE" "$STUDIO_ACTIONS_UI_FILE" "$XXT_UI_FILE" "$DIRECTION_UI_FILE" "$DIRECTION_PLAN_UI_FILE" "$DIRECTION_SPATIAL_UI_FILE" "$DIRECTION_MATRIX_FILE" "$DIRECTION_VERIFY_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
-rm -f "$EVIDENCE_DIR"/emulator-tab-*"${SUFFIX}".png 2>/dev/null || true
-: > "$LOG_FILE" 2>/dev/null || true
-exec > >(tee "$LOG_FILE") 2>&1
+if [ "$SELF_TEST" -eq 1 ]; then
+  # Offline helper/fixture self-test: never touches emulator/rom/adb state or existing evidence.
+  mkdir -p "$SCRATCH_DIR" 2>/dev/null || true
+  : > "$LOG_FILE" 2>/dev/null || true
+  exec > >(tee "$LOG_FILE") 2>&1
+  echo "rosebuttonapk verify-emulator self-test (root: $REPO_ROOT)"
+else
+  mkdir -p "$EVIDENCE_DIR" "$SCRATCH_DIR" "$STATE_DIR" 2>/dev/null || true
+  rm -f "$JSON_FILE" "$SHOT_FILE" "$UI_FILE" "$LOGCAT_FILE" "$STUDIO_SHOT_FILE" "$STUDIO_SCROLL_FILE" "$STUDIO_UI_FILE" "$LIVE_EVIDENCE_FILE" "$BRIDGE_UI_FILE" "$STUDIO_ACTIONS_UI_FILE" "$XXT_UI_FILE" "$DIRECTION_UI_FILE" "$DIRECTION_PLAN_UI_FILE" "$DIRECTION_SPATIAL_UI_FILE" "$DIRECTION_MATRIX_FILE" "$DIRECTION_VERIFY_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
+  rm -f "$EVIDENCE_DIR"/emulator-tab-*"${SUFFIX}".png 2>/dev/null || true
+  : > "$LOG_FILE" 2>/dev/null || true
+  exec > >(tee "$LOG_FILE") 2>&1
 
-echo "rosebuttonapk emulator verification (root: $REPO_ROOT)"
-echo "rom: $ROM_BIN | instance: $INSTANCE | ports: $PORT/$((PORT + 1)), adb $ADB_PORT, bridge $HOST_BRIDGE_PORT relay $RELAY_PORT${LABEL:+ | label $LABEL}"
-echo "apk: $APK_PATH"
+  echo "rosebuttonapk emulator verification (root: $REPO_ROOT)"
+  echo "rom: $ROM_BIN | instance: $INSTANCE | ports: $PORT/$((PORT + 1)), adb $ADB_PORT, bridge $HOST_BRIDGE_PORT relay $RELAY_PORT${LABEL:+ | label $LABEL}"
+  echo "apk: $APK_PATH"
+fi
 
 write_minimal_failure_json() { # id detail
+  if [ "$SELF_TEST" -eq 1 ]; then return 0; fi
   printf '{"schema":"rosebutton.verify.emulator.v2","ok":false,"counts":{"pass":0,"fail":1,"skip":0},"checks":[{"id":"%s","status":"FAIL","detail":"%s"}]}\n' "$1" "$2" > "$JSON_FILE" 2>/dev/null || true
 }
-write_minimal_failure_json runStarted "verification did not complete"
+if [ "$SELF_TEST" -ne 1 ]; then
+  write_minimal_failure_json runStarted "verification did not complete"
+fi
 
 if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
   echo "FAIL preflight: no working node >= 18 (looked at fnm default alias and PATH)"
@@ -861,8 +886,8 @@ try {
     check(typeof versionName === 'string' && versionName.length > 0, 'versionName missing', f);
     check(typeof versionCode === 'string' && /^\d+$/.test(versionCode), 'versionCode missing', f);
     if (expectRelease) {
-      check(versionName === '0.3.0', `versionName=${versionName} (expected 0.3.0)`, f);
-      check(versionCode === '5', `versionCode=${versionCode} (expected 5)`, f);
+      check(versionName === '0.3.1', `versionName=${versionName} (expected 0.3.1)`, f);
+      check(versionCode === '6', `versionCode=${versionCode} (expected 6)`, f);
       check(!debuggable, 'release APK is debuggable (flag DEBUGGABLE present)', f);
       if (minSdk !== null) check(minSdk === '29', `minSdk=${minSdk} (expected 29)`, f);
       if (targetSdk !== null) check(targetSdk === '36', `targetSdk=${targetSdk} (expected 36)`, f);
@@ -1309,13 +1334,20 @@ try {
     check(lower.includes('rumble'), 'missing rumble interpretation', f);
     finish(f, 'ok command panel rendered interpretation + wire hex');
   } else if (cmd === 'bridgePress') {
+    // Fence to the press-output subtree (same extraction as pressOut) so static TOML/mapping
+    // text elsewhere on the page can never satisfy the resolved-release assertions.
     const text = decodeXml(readFileSync(args[0], 'utf8'));
-    const lower = text.toLowerCase();
+    const idx = text.indexOf('resource-id="press-output"');
+    if (idx < 0) fail('press-output node not found');
+    const tail = text.slice(idx);
+    const stop = tail.slice(1).search(/resource-id="section-|resource-id="command-|resource-id="sync-/);
+    const block = stop >= 0 ? tail.slice(0, stop + 1) : tail.slice(0, Math.min(tail.length, 12000));
+    const lower = block.toLowerCase();
     const f = [];
-    check(text.includes('android:key:enter'), 'missing action.raw android:key:enter', f);
-    check(text.includes('input keyevent 66'), 'missing android_command input keyevent 66', f);
-    check(lower.includes('action.raw'), 'missing action.raw label', f);
-    check(lower.includes('android_command'), 'missing android_command label', f);
+    check(block.includes('text="android:key:enter"'), 'press-output action.raw android:key:enter missing', f);
+    check(block.includes('text="input keyevent 66"'), 'press-output android_command input keyevent 66 missing', f);
+    check(lower.includes('action.raw'), 'press-output action.raw label missing', f);
+    check(lower.includes('android_command'), 'press-output android_command label missing', f);
     check(!lower.includes('unknown control'), 'press reported unknown control', f);
     finish(f, 'ok press release resolved android:key:enter input keyevent 66');
   } else if (cmd === 'pressState') {
@@ -1336,7 +1368,7 @@ try {
       const i = nodes.findIndex((t) => t.toUpperCase() === label);
       return i >= 0 && i + 1 < nodes.length ? nodes[i + 1] : null;
     };
-    pass(`${present ? 'present' : 'empty'} event=${labelNext('EVENT') ?? 'none'} action=${labelNext('ACTION.RAW') ?? 'none'} android=${labelNext('ANDROID_COMMAND') ?? 'none'}`);
+    pass(`ok ${present ? 'present' : 'empty'} event=${labelNext('EVENT') ?? 'none'} action=${labelNext('ACTION.RAW') ?? 'none'} android=${labelNext('ANDROID_COMMAND') ?? 'none'}`);
   } else if (cmd === 'pressOut') {
     // Inspect only the press-output subtree: confirms the arm (event=press) or release
     // (event=release) click rendered a real native press() response.
@@ -1636,6 +1668,7 @@ rom_timeout() {
     ANDYPIP_INSTANCE="$INSTANCE" \
     ANDYPIP_PORT="$PORT" \
     ANDYPIP_ADB_PORT="$ADB_PORT" \
+    ${ANDYPIP_OUT:+ANDYPIP_OUT="$ANDYPIP_OUT"} \
     "$ROM_BIN" "$@"
 }
 
@@ -1722,6 +1755,87 @@ check_validator() {
   fi
   return 0
 }
+
+# Offline helper/fixture self-test (<2s, no emulator/rom/adb). Pins the pressState `ok ` gate
+# prefix, pressOut/pressState subtree shapes, bridgePress fencing and the mutation proof.
+harness_self_test() { # prints a concise summary on success, or the failing assertions
+  local arm="$FIXTURES_DIR/press-arm.xml"
+  local release="$FIXTURES_DIR/press-release.xml"
+  local unresolved="$FIXTURES_DIR/press-unresolved.xml"
+  local no_output="$FIXTURES_DIR/press-no-output.xml"
+  local static_only="$FIXTURES_DIR/press-static-text-only.xml"
+  local mut="$WORK_DIR/validate-mutant.mjs"
+  local fails=() out rc mutant_out mrc f
+  for f in "$arm" "$release" "$unresolved" "$no_output" "$static_only"; do
+    [ -s "$f" ] || fails+=("fixture missing: ${f#"$SCRIPT_DIR"/}")
+  done
+  if [ "${#fails[@]}" -gt 0 ]; then
+    local IFS='; '
+    printf '%s' "${fails[*]}"
+    return 1
+  fi
+  # (a) pristine arm dump: pressState gate prefix + event=press.
+  out="$(validator pressState "$arm" 2>&1)"; rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s' "$out" | grep -q '^ok present ' || ! printf '%s' "$out" | grep -q 'event=press'; then
+    fails+=("pressState(press-arm.xml) expected '^ok present ' + event=press, got rc=$rc '$out'")
+  fi
+  # (b) pressOut: arm ok, real release ok, unresolved release fails.
+  out="$(validator pressOut "$arm" press 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] || fails+=("pressOut(press-arm.xml, press) expected ok, got rc=$rc '$out'")
+  out="$(validator pressOut "$release" release 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] || fails+=("pressOut(press-release.xml, release) expected ok, got rc=$rc '$out'")
+  out="$(validator pressOut "$unresolved" release 2>&1)"; rc=$?
+  [ "$rc" -ne 0 ] || fails+=("pressOut(press-unresolved.xml, release) expected fail, got '$out'")
+  # (c) missing press-output node: explicit failure (never ENOENT or false pass).
+  out="$(validator pressState "$no_output" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] || ! printf '%s' "$out" | grep -q 'press-output node not found'; then
+    fails+=("pressState(press-no-output.xml) expected fail 'press-output node not found', got rc=$rc '$out'")
+  fi
+  # (d) bridgePress: true release passes; static strings outside press-output must NOT pass.
+  out="$(validator bridgePress "$release" 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] || fails+=("bridgePress(press-release.xml) expected ok, got rc=$rc '$out'")
+  out="$(validator bridgePress "$static_only" 2>&1)"; rc=$?
+  [ "$rc" -ne 0 ] || fails+=("bridgePress(press-static-text-only.xml) expected fail (strings only outside press-output), got '$out'")
+  # (e) mutation proof: strip the `ok ` prefix from pressState and prove the gate stops matching.
+  sed 's/pass(`ok ${present/pass(`${present/' "$HELPER" > "$mut" 2>/dev/null || true
+  if ! [ -s "$mut" ] || cmp -s "$HELPER" "$mut"; then
+    fails+=("helper mutation not applied (pristine and mutant identical)")
+  else
+    out="$(validator pressState "$arm" 2>&1)"; rc=$?
+    mutant_out="$("$NODE_BIN" "$mut" pressState "$arm" 2>&1)"; mrc=$?
+    if ! printf '%s' "$out" | grep -q '^ok present '; then
+      fails+=("pristine helper gate '^ok present ' did not match (rc=$rc '$out')")
+    fi
+    if printf '%s' "$mutant_out" | grep -q '^ok present '; then
+      fails+=("mutant helper gate '^ok present ' unexpectedly matched (rc=$mrc '$mutant_out')")
+    fi
+    if ! printf '%s' "$mutant_out" | grep -q 'present event=press'; then
+      fails+=("mutant helper did not emit prefix-stripped output (rc=$mrc '$mutant_out')")
+    fi
+  fi
+  if [ "${#fails[@]}" -gt 0 ]; then
+    local IFS='; '
+    printf '%s' "${fails[*]}"
+    return 1
+  fi
+  printf 'ok fixtures pressState/pressOut/bridgePress + mutation gate (pristine matches ^ok present , mutant does not)'
+  return 0
+}
+
+if [ "$SELF_TEST" -eq 1 ]; then
+  if HST_OUT="$(harness_self_test 2>&1)"; then
+    echo "PASS harnessSelfTest: $HST_OUT"
+    exit 0
+  else
+    echo "FAIL harnessSelfTest: ${HST_OUT:-harness self-test failed}"
+    exit 1
+  fi
+fi
+if HST_OUT="$(harness_self_test 2>&1)"; then
+  record PASS harnessSelfTest "$HST_OUT"
+else
+  record FAIL harnessSelfTest "${HST_OUT:-harness self-test failed}"
+fi
 
 # --- WebView UI automation helpers (uiautomator dump + input tap/swipe/text) ---
 UI_CX=270
@@ -2041,7 +2155,7 @@ write_evidence_or_fallback() {
 reap_private_adb() {
   # Only touches our isolated private adb server on $ADB_PORT (never shared 5037).
   local adb_bin="" cand pid
-  for cand in /home/vgpnk/Projects/andypip/rom/out/adb/adb /home/vgpnk/Projects/andypip/rom/adb/adb "$(command -v adb 2>/dev/null || true)"; do
+  for cand in "${ANDYPIP_OUT:-/home/vgpnk/Projects/andypip/rom/out}/adb/adb" /home/vgpnk/Projects/andypip/rom/out/adb/adb /home/vgpnk/Projects/andypip/rom/adb/adb "$(command -v adb 2>/dev/null || true)"; do
     [ -n "$cand" ] && [ -x "$cand" ] && { adb_bin="$cand"; break; }
   done
   if [ -n "$adb_bin" ]; then
@@ -2209,6 +2323,26 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # ---------------------------------------------------------------- preflight
+# Resolve the andypip rom-out: honor explicit ANDYPIP_OUT, else fall back to the R21 prebuilt
+# rom-out when the default rom/out lacks emulator/image/adb.
+ROM_OUT_DEFAULT="/home/vgpnk/Projects/andypip/rom/out"
+ROM_OUT_PREBUILT="/fast/scratch/rbx-r3/probe/R21AndypipBootProbe/rom-out"
+ANDYPIP_OUT_DEFAULTED=0
+if [ -z "${ANDYPIP_OUT:-}" ]; then
+  if { [ ! -d "$ROM_OUT_DEFAULT/emulator" ] || [ ! -d "$ROM_OUT_DEFAULT/image" ] || [ ! -x "$ROM_OUT_DEFAULT/adb/adb" ]; } \
+    && [ -d "$ROM_OUT_PREBUILT" ]; then
+    ANDYPIP_OUT="$ROM_OUT_PREBUILT"
+    ANDYPIP_OUT_DEFAULTED=1
+  fi
+fi
+ANDYPIP_ROM_OUT_USED="${ANDYPIP_OUT:-$ROM_OUT_DEFAULT}"
+echo "rom-out: $ANDYPIP_ROM_OUT_USED (ANDYPIP_OUT=${ANDYPIP_OUT:-unset}; defaulted=$ANDYPIP_OUT_DEFAULTED)"
+META_KV+=("andypip_out=$ANDYPIP_ROM_OUT_USED" "andypip_out_defaulted=$ANDYPIP_OUT_DEFAULTED")
+if [ "$ANDYPIP_OUT_DEFAULTED" -eq 1 ]; then
+  record PASS preflightRomOut "ANDYPIP_OUT unset; default rom out lacks emulator/image/adb; using prebuilt $ANDYPIP_ROM_OUT_USED"
+else
+  record PASS preflightRomOut "using rom-out $ANDYPIP_ROM_OUT_USED"
+fi
 if [ ! -x "$ROM_BIN" ]; then
   fatal preflight "andypip-rom not executable at $ROM_BIN"
 fi
@@ -2378,7 +2512,7 @@ else
   printf '%s\n' "$DUMPSYS_OUT" | tail -n 20
 fi
 
-# Installed package metadata (version/debuggable) from dumpsys; require release 0.3.0
+# Installed package metadata (version/debuggable) from dumpsys; require release 0.3.1
 # when the APK is a release build or REQUIRE_RELEASE=1.
 DUMPSYS_PKG="$(rom_timeout 20 shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' || true)"
 printf '%s' "$DUMPSYS_PKG" > "$WORK_DIR/dumpsys-package.txt"
@@ -2472,7 +2606,7 @@ else
     record FAIL postFrame "fixtures/rest.hex line 1 is not a 64-byte USB 0x01 report"
   else
     printf '%s' "$FRAME_HEX" > "$WORK_DIR/frame-body.txt"
-    http_post /frame "$WORK_DIR/frame-body.txt" "$WORK_DIR/frame.json" text/plain
+    http_post /frame "$WORK_DIR/frame-body.txt" "$WORK_DIR/frame.json" application/json
     if [ "$HTTP_CODE" = "200" ]; then
       FRAME_OUT="$(validator frame "$WORK_DIR/frame.json")"
       FRAME_RC=$?
@@ -2494,7 +2628,7 @@ if [ "$HEALTH_OK" -eq 1 ] && [ "$FRAME_OK" -eq 1 ]; then
   WIN_COUNT=0
   for line in "${REST_LINES[@]}"; do
     printf '%s' "$line" > "$WORK_DIR/frame-body.txt"
-    http_post /frame "$WORK_DIR/frame-body.txt" "$WORK_DIR/frame-last.json" text/plain
+    http_post /frame "$WORK_DIR/frame-body.txt" "$WORK_DIR/frame-last.json" application/json
     WIN_COUNT=$((WIN_COUNT + 1))
     if [ "$HTTP_CODE" != "200" ] || ! grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$WORK_DIR/frame-last.json" 2>/dev/null; then
       WIN_FAIL=$((WIN_FAIL + 1))
@@ -2515,7 +2649,7 @@ fi
 
 if [ "$HEALTH_OK" -eq 1 ]; then
   printf '%s' 'rumble 200 120 100' > "$WORK_DIR/command-body.txt"
-  http_post /command "$WORK_DIR/command-body.txt" "$WORK_DIR/command.json" text/plain
+  http_post /command "$WORK_DIR/command-body.txt" "$WORK_DIR/command.json" application/json
   if [ "$HTTP_CODE" = "200" ]; then
     check_validator postCommand command "$WORK_DIR/command.json"
   else
@@ -2538,7 +2672,7 @@ if [ "$HEALTH_OK" -eq 1 ]; then
   if [ -s "$CAL_FIXTURE" ]; then
     CAL_HEX="$(sed -n '1p' "$CAL_FIXTURE" | tr -d '\r\n ')"
     printf '%s' "$CAL_HEX" > "$WORK_DIR/calibration-body.txt"
-    http_post /calibration "$WORK_DIR/calibration-body.txt" "$WORK_DIR/calibration.json" text/plain
+    http_post /calibration "$WORK_DIR/calibration-body.txt" "$WORK_DIR/calibration.json" application/json
     if [ "$HTTP_CODE" = "200" ]; then
       check_validator postCalibration calibration "$WORK_DIR/calibration.json"
     else
@@ -3268,68 +3402,107 @@ else
       RELEASE_OK=0
       ACTION_OK=0
       PRESS_REL_DUMP="$WORK_DIR/press-release.xml"
-      for _cycle in 1 2 3; do
-        ui_dump_to "$DUMP" || true
-        if ! validator uiattr "$DUMP" press-event text press >/dev/null 2>&1; then
-          ui_select_option press-event press "$DUMP" >/dev/null 2>&1 || true
-          sleep 0.4
-        fi
-        if ! validator uiattr "$DUMP" press-control text cross >/dev/null 2>&1; then
-          ui_set_text_retry id:press-control cross "$DUMP" down 6 1 2 >/dev/null 2>&1 || true
-        fi
-        ARM_OK=0
-        for _arm in 1 2 3; do
-          ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null || true
-          PRESS_STATE=""
-          for _w in 1 2 3 4 5 6; do
-            sleep 0.45
-            ui_dump_to "$DUMP" || true
-            PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
-            if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
-          done
-          if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then
-            ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
-            ui_dump_to "$DUMP" || true
-            cp -f "$DUMP" "$WORK_DIR/press-arm.xml" 2>/dev/null || true
-            if validator pressOut "$DUMP" press >/dev/null 2>&1; then ARM_OK=1; break; fi
-            # Output is present but not the press event: never retap (long-press hazard).
-            break
-          fi
-        done
-        [ "$ARM_OK" -eq 1 ] || continue
-        if ! ui_select_option press-event release "$DUMP"; then
-          continue
-        fi
-        sleep 0.5
-        ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
-        ui_dump_to "$DUMP" || true
-        cp -f "$DUMP" "$WORK_DIR/press-after-select.xml" 2>/dev/null || true
-        if validator pressOut "$DUMP" release >/dev/null 2>&1; then
-          RELEASE_OK=1
-          ACTION_OK=1
-          cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
-          break
-        fi
+      : > "$PRESS_REL_DUMP"
+      # Arm once with event=press. Never retap press-run after a press output is present
+      # (a second press after 750 ms fires the long action, leaving the release with no action).
+      ui_dump_to "$DUMP" || true
+      if ! validator uiattr "$DUMP" press-event text press >/dev/null 2>&1; then
+        ui_select_option press-event press "$DUMP" >/dev/null 2>&1 || true
+        sleep 0.4
+      fi
+      if ! validator uiattr "$DUMP" press-control text cross >/dev/null 2>&1; then
+        ui_set_text_retry id:press-control cross "$DUMP" down 6 1 2 >/dev/null 2>&1 || true
+      fi
+      ui_dump_to "$DUMP" || true
+      if validator pressOut "$DUMP" press >/dev/null 2>&1; then
+        ARM_OK=1
+      elif validator pressState "$DUMP" 2>&1 | grep -q '^ok present '; then
+        # A press-output card is already rendered: never retap while event=press.
+        cp -f "$DUMP" "$WORK_DIR/press-arm.xml" 2>/dev/null || true
+      else
+        # Dispatch arm exactly once; polling alone decides the outcome (no second tap that
+        # could turn a slow first press into the long action).
         ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null || true
-        for _rel in 1 2 3 4 5 6 7 8; do
+        PRESS_STATE=""
+        for _w in 1 2 3 4 5 6 7 8; do
           sleep 0.45
           ui_dump_to "$DUMP" || true
           PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
-          if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then
-            ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
-            ui_dump_to "$DUMP" || true
-            cp -f "$DUMP" "$WORK_DIR/press-after-release.xml" 2>/dev/null || true
-            if validator pressOut "$DUMP" release >/dev/null 2>&1; then
-              RELEASE_OK=1
-              ACTION_OK=1
-              cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
-              break
-            fi
-            if printf '%s' "$PRESS_STATE" | grep -q 'event=release'; then break; fi
-          fi
+          if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
         done
-        if [ "$RELEASE_OK" -eq 1 ] && [ "$ACTION_OK" -eq 1 ]; then break; fi
-      done
+        if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then
+          ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          cp -f "$DUMP" "$WORK_DIR/press-arm.xml" 2>/dev/null || true
+          if validator pressOut "$DUMP" press >/dev/null 2>&1; then ARM_OK=1; fi
+        fi
+      fi
+      if [ "$ARM_OK" -eq 1 ]; then
+        # Switch to release, assert the selector reflects release, set durationMs to 0 (short
+        # deterministic release), tap press-run once and poll pressOut release with a bound.
+        for _rel_try in 1 2 3; do
+          ui_dump_to "$DUMP" || true
+          if ! validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then
+            ui_select_option press-event release "$DUMP" >/dev/null 2>&1 || true
+            sleep 0.4
+          fi
+          REL_SELECTED=0
+          for _rel_sel in 1 2 3 4; do
+            ui_dump_to "$DUMP" || true
+            if validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then REL_SELECTED=1; break; fi
+            sleep 0.4
+          done
+          if [ "$REL_SELECTED" -ne 1 ]; then
+            cp -f "$DUMP" "$WORK_DIR/press-after-select.xml" 2>/dev/null || true
+            continue
+          fi
+          if ! validator uistarts "$DUMP" press-duration "0" >/dev/null 2>&1; then
+            ui_set_text_retry id:press-duration "0" "$DUMP" down 6 1 2 >/dev/null 2>&1 || true
+            ui_dump_to "$DUMP" || true
+            if ! validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then
+              ui_select_option press-event release "$DUMP" >/dev/null 2>&1 || true
+              sleep 0.4
+              ui_dump_to "$DUMP" || true
+            fi
+          fi
+          ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          cp -f "$DUMP" "$WORK_DIR/press-after-select.xml" 2>/dev/null || true
+          # Tap press-run once with event=release (never re-arm with event=press after ARM_OK).
+          ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null || true
+          for _rel in 1 2 3 4 5 6 7 8; do
+            sleep 0.45
+            ui_dump_to "$DUMP" || true
+            PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
+            if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then
+              ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
+              ui_dump_to "$DUMP" || true
+              cp -f "$DUMP" "$WORK_DIR/press-after-release.xml" 2>/dev/null || true
+              if validator pressOut "$DUMP" release >/dev/null 2>&1; then
+                RELEASE_OK=1
+                ACTION_OK=1
+                cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
+                break
+              fi
+              if printf '%s' "$PRESS_STATE" | grep -q 'event=release'; then
+                cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
+                break
+              fi
+            fi
+          done
+          if [ "$RELEASE_OK" -eq 1 ] && [ "$ACTION_OK" -eq 1 ]; then break; fi
+          [ -s "$WORK_DIR/press-after-release.xml" ] && cp -f "$WORK_DIR/press-after-release.xml" "$PRESS_REL_DUMP" 2>/dev/null || true
+        done
+      fi
+      # Never let failure evidence be an empty/ENOENT file: seed PRESS_REL_DUMP from the latest
+      # relevant dump before bridgePress/pressOut run.
+      if [ ! -s "$PRESS_REL_DUMP" ]; then
+        if [ -s "$DUMP" ]; then cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
+        elif [ -s "$WORK_DIR/press-after-release.xml" ]; then cp -f "$WORK_DIR/press-after-release.xml" "$PRESS_REL_DUMP" 2>/dev/null || true
+        elif [ -s "$WORK_DIR/press-after-select.xml" ]; then cp -f "$WORK_DIR/press-after-select.xml" "$PRESS_REL_DUMP" 2>/dev/null || true
+        elif [ -s "$WORK_DIR/press-arm.xml" ]; then cp -f "$WORK_DIR/press-arm.xml" "$PRESS_REL_DUMP" 2>/dev/null || true
+        fi
+      fi
       PRESS_OUT="$(validator bridgePress "$PRESS_REL_DUMP" 2>&1)" || true
       PRESS_OUT_REL="$(validator pressOut "$PRESS_REL_DUMP" release 2>&1)" || true
       if [ "$RELEASE_OK" -eq 1 ] && [ "$ACTION_OK" -eq 1 ] && printf '%s' "$PRESS_OUT" | grep -q '^ok '; then
@@ -3338,6 +3511,7 @@ else
         cp -f "${WORK_DIR}/press-arm.xml" "$EVIDENCE_DIR/emulator-ui-press-arm${SUFFIX}.xml" 2>/dev/null || true
         cp -f "${WORK_DIR}/press-after-select.xml" "$EVIDENCE_DIR/emulator-ui-press-after-select${SUFFIX}.xml" 2>/dev/null || true
         cp -f "${WORK_DIR}/press-after-release.xml" "$EVIDENCE_DIR/emulator-ui-press-after-release${SUFFIX}.xml" 2>/dev/null || true
+        cp -f "$PRESS_REL_DUMP" "$EVIDENCE_DIR/emulator-ui-press-release${SUFFIX}.xml" 2>/dev/null || true
         record FAIL bridgeUiPress "arm=${ARM_OK} release=${RELEASE_OK} action=${ACTION_OK} validator=${PRESS_OUT:-none} pressOut=${PRESS_OUT_REL:-none}"
       fi
     else
@@ -3562,13 +3736,12 @@ else
     fi
   fi
   if [ "$CDP_OK" -ne 1 ]; then
-    record FAIL directionMockMatrix "WebView CDP unavailable (pid=${DIR_APP_PID:-none} socket=${DEVTOOLS_SOCK:-none})"
-    record FAIL directionBudgetRefusal "WebView CDP unavailable"
-    record FAIL directionMediaVerify "WebView CDP unavailable"
-    record FAIL directionMediaParity "WebView CDP unavailable"
-    record FAIL directionExportSave "WebView CDP unavailable"
-    record FAIL directionExportHostVerify "WebView CDP unavailable"
+    record FAIL webviewCdp "WebView CDP unavailable (pid=${DIR_APP_PID:-none} socket=${DEVTOOLS_SOCK:-none})"
+    for _dir_cdp_id in directionMockMatrix directionBudgetRefusal directionMediaVerify directionMediaParity directionExportSave directionExportHostVerify; do
+      record SKIP "$_dir_cdp_id" "WebView CDP unavailable (pid=${DIR_APP_PID:-none} socket=${DEVTOOLS_SOCK:-none})"
+    done
   else
+    record PASS webviewCdp "WebView CDP attached (pid=${DIR_APP_PID:-none} socket=${DEVTOOLS_SOCK:-none} port=${HOST_CDP_PORT})"
     cat > "$WORK_DIR/direction-matrix.js" <<'JS'
 (async () => {
   const raw = window.RosebuttonNative;
@@ -3755,6 +3928,17 @@ JS
   fi
 fi
 
+# ---------------------------------------------------------------- round-4 interface checks (sourced)
+if [ -f "$SCRIPT_DIR/verify-emulator-round4.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/verify-emulator-round4.sh"
+else
+  record FAIL round4Harness "tools/verify/verify-emulator-round4.sh missing"
+  for _r4_missing_id in rosebuttonBridgeConnect directionImageEditDryRun directionSelfImproveHistory directionDualsenseReplay studioShareTap studioCatalogRefreshDefaultModel; do
+    record SKIP "$_r4_missing_id" "round-4 checks helper missing"
+  done
+fi
+
 PID="$(rom_timeout 20 shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
 if printf '%s' "$PID" | grep -Eq '^[0-9]+$'; then
   record PASS appProcess "pidof $PACKAGE = $PID"
@@ -3808,7 +3992,10 @@ fi
 if [ "$ROUND2_MODE" = "round2" ]; then
   SECRET_FILES=()
   while IFS= read -r f; do [ -n "$f" ] && SECRET_FILES+=("$f"); done < <(find "$WORK_DIR" -maxdepth 1 -type f \( -name '*.json' -o -name '*.logcat' -o -name '*.xml' -o -name '*.txt' \) 2>/dev/null | sort)
-  for f in "$LOGCAT_FILE" "$UI_FILE" "$STUDIO_UI_FILE"; do
+  if [ -d "$WORK_DIR/r4" ]; then
+    while IFS= read -r f; do [ -n "$f" ] && SECRET_FILES+=("$f"); done < <(find "$WORK_DIR/r4" -maxdepth 1 -type f \( -name '*.json' -o -name '*.xml' -o -name '*.txt' \) 2>/dev/null | sort)
+  fi
+  for f in "$LOGCAT_FILE" "$UI_FILE" "$STUDIO_UI_FILE" "$BRIDGE_UI_FILE" "$XXT_UI_FILE" "$DIRECTION_UI_FILE" "$DIRECTION_PLAN_UI_FILE" "$DIRECTION_SPATIAL_UI_FILE" "$STUDIO_ACTIONS_UI_FILE"; do
     [ -f "$f" ] && SECRET_FILES+=("$f")
   done
   if [ "${#SECRET_FILES[@]}" -gt 0 ] && SECRET_OUT="$(validator secretScan "${SECRET_FILES[@]}")"; then
@@ -3820,37 +4007,94 @@ else
   record SKIP noSecretLeak "base APK: round-2 settings surface absent"
 fi
 
-# ---------------------------------------------------------------- optional live DualSense relay (read-only)
+# ---------------------------------------------------------------- live/spatial DualSense replay (read-only)
 LIVE_SCRIPT="$SCRIPT_DIR/verify-live-dualsense.mjs"
+LIVE_REPLAY_DEFAULT="$REPO_ROOT/fixtures/rest.hex"
+LIVE_REPLAY_FALLBACK="$REPO_ROOT/fixtures/spatial/live-50.hex"
 if [ "$NO_LIVE" -eq 1 ]; then
   record SKIP liveDualsense "disabled (--no-live)"
-elif [ "${RBAPK_LIVE_DUAL:-0}" != "1" ]; then
-  record SKIP liveDualsense "disabled (set RBAPK_LIVE_DUAL=1 to enable read-only live capture relay)"
+  record SKIP spatialReplay "disabled (--no-live)"
+elif [ "${RBAPK_LIVE_DUAL:-}" = "0" ]; then
+  record SKIP liveDualsense "disabled (RBAPK_LIVE_DUAL=0)"
+  record SKIP spatialReplay "disabled (RBAPK_LIVE_DUAL=0)"
 elif [ ! -f "$LIVE_SCRIPT" ]; then
   record SKIP liveDualsense "tools/verify/verify-live-dualsense.mjs not present"
-elif [ "$HEALTH_OK" -ne 1 ] || [ "$FORWARD_ADDED" -ne 1 ]; then
-  record FAIL liveDualsense "bridge HTTP unreachable; cannot relay live frames"
+  record SKIP spatialReplay "tools/verify/verify-live-dualsense.mjs not present"
+elif [ "${RBAPK_LIVE_DUAL:-}" = "1" ]; then
+  if [ "$HEALTH_OK" -ne 1 ] || [ "$FORWARD_ADDED" -ne 1 ]; then
+    record FAIL liveDualsense "bridge HTTP unreachable; cannot relay live frames"
+  else
+    # Re-assert the host forward if the private adb server restarted during the UI checks.
+    if [ "$(port_check "$HOST_BRIDGE_PORT")" != "busy" ]; then
+      for _live_fwd_try in 1 2 3 4 5; do
+        rom_timeout 20 adb wait-for-device >/dev/null 2>&1 || true
+        rom_timeout 20 adb forward "tcp:${HOST_BRIDGE_PORT}" "tcp:5190" >/dev/null 2>&1 || true
+        [ "$(port_check "$HOST_BRIDGE_PORT")" = "busy" ] && break
+        sleep 1
+      done
+    fi
+    LIVE_OUT="$("$NODE_BIN" "$LIVE_SCRIPT" --root "$REPO_ROOT" --bridge-port "$HOST_BRIDGE_PORT" --evidence "$LIVE_EVIDENCE_FILE" 2>&1)"
+    LIVE_RC=$?
+    LIVE_DETAIL="$(printf '%s' "$LIVE_OUT" | tail -n 2 | tr '\n' ' ' | cut -c1-400)"
+    if [ "$LIVE_RC" -eq 0 ]; then
+      if [ -f "$LIVE_EVIDENCE_FILE" ] && grep -Eq '"status"[[:space:]]*:[[:space:]]*"SKIP"' "$LIVE_EVIDENCE_FILE"; then
+        record SKIP liveDualsense "$LIVE_DETAIL"
+      else
+        record PASS liveDualsense "$LIVE_DETAIL"
+      fi
+    else
+      record FAIL liveDualsense "exit $LIVE_RC: $LIVE_DETAIL"
+    fi
+  fi
+  record SKIP spatialReplay "not run in hidraw mode (RBAPK_LIVE_DUAL=1)"
 else
-  # Re-assert the host forward if the private adb server restarted during the UI checks.
-  if [ "$(port_check "$HOST_BRIDGE_PORT")" != "busy" ]; then
-    for _live_fwd_try in 1 2 3 4 5; do
-      rom_timeout 20 adb wait-for-device >/dev/null 2>&1 || true
-      rom_timeout 20 adb forward "tcp:${HOST_BRIDGE_PORT}" "tcp:5190" >/dev/null 2>&1 || true
-      [ "$(port_check "$HOST_BRIDGE_PORT")" = "busy" ] && break
-      sleep 1
+  # Default / RBAPK_LIVE_DUAL=replay: relay fixture reports into the APK loopback bridge and
+  # verify /state + /spatial against the independent reference. No hardware is claimed.
+  LIVE_BRIDGE_OK=0
+  if [ "$HEALTH_OK" -eq 1 ] && [ "$FORWARD_ADDED" -eq 1 ]; then
+    # Re-assert the host forward/health if the private adb server restarted during the UI checks.
+    if [ "$(port_check "$HOST_BRIDGE_PORT")" != "busy" ]; then
+      for _live_fwd_try in 1 2 3 4 5; do
+        rom_timeout 20 adb wait-for-device >/dev/null 2>&1 || true
+        rom_timeout 20 adb forward "tcp:${HOST_BRIDGE_PORT}" "tcp:5190" >/dev/null 2>&1 || true
+        [ "$(port_check "$HOST_BRIDGE_PORT")" = "busy" ] && break
+        sleep 1
+      done
+    fi
+    for _live_health_try in 1 2 3 4 5; do
+      http_get /health "$WORK_DIR/live-health.json"
+      if [ "$HTTP_CODE" = "200" ] && grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$WORK_DIR/live-health.json" 2>/dev/null; then
+        LIVE_BRIDGE_OK=1
+        break
+      fi
+      sleep 0.5
     done
   fi
-  LIVE_OUT="$("$NODE_BIN" "$LIVE_SCRIPT" --root "$REPO_ROOT" --bridge-port "$HOST_BRIDGE_PORT" --evidence "$LIVE_EVIDENCE_FILE" 2>&1)"
-  LIVE_RC=$?
-  LIVE_DETAIL="$(printf '%s' "$LIVE_OUT" | tail -n 2 | tr '\n' ' ' | cut -c1-400)"
-  if [ "$LIVE_RC" -eq 0 ]; then
-    if [ -f "$LIVE_EVIDENCE_FILE" ] && grep -Eq '"status"[[:space:]]*:[[:space:]]*"SKIP"' "$LIVE_EVIDENCE_FILE"; then
-      record SKIP liveDualsense "$LIVE_DETAIL"
-    else
-      record PASS liveDualsense "$LIVE_DETAIL"
-    fi
+  if [ "$LIVE_BRIDGE_OK" -ne 1 ]; then
+    record SKIP spatialReplay "bridge HTTP unreachable; cannot replay fixture"
+    record SKIP liveDualsense "hidraw mode not requested (set RBAPK_LIVE_DUAL=1); replay skipped (bridge HTTP unreachable)"
   else
-    record FAIL liveDualsense "exit $LIVE_RC: $LIVE_DETAIL"
+    REPLAY_FIXTURE="$LIVE_REPLAY_DEFAULT"
+    REPLAY_REL="fixtures/rest.hex"
+    if [ ! -s "$REPLAY_FIXTURE" ]; then
+      REPLAY_FIXTURE="$LIVE_REPLAY_FALLBACK"
+      REPLAY_REL="fixtures/spatial/live-50.hex"
+    fi
+    if [ ! -s "$REPLAY_FIXTURE" ]; then
+      record SKIP spatialReplay "replay fixture missing: fixtures/rest.hex and fixtures/spatial/live-50.hex"
+      record SKIP liveDualsense "hidraw mode not requested (set RBAPK_LIVE_DUAL=1); replay skipped (replay fixture missing)"
+    else
+      LIVE_OUT="$("$NODE_BIN" "$LIVE_SCRIPT" --root "$REPO_ROOT" --bridge-port "$HOST_BRIDGE_PORT" --replay-hex "$REPLAY_FIXTURE" --evidence "$LIVE_EVIDENCE_FILE" 2>&1)"
+      LIVE_RC=$?
+      LIVE_DETAIL="$(printf '%s' "$LIVE_OUT" | tail -n 2 | tr '\n' ' ' | cut -c1-400)"
+      if [ "$LIVE_RC" -eq 0 ] && [ -s "$LIVE_EVIDENCE_FILE" ] && grep -Eq '"status"[[:space:]]*:[[:space:]]*"PASS"' "$LIVE_EVIDENCE_FILE"; then
+        record PASS spatialReplay "replay $REPLAY_REL: $LIVE_DETAIL"
+      else
+        if [ -s "$LIVE_EVIDENCE_FILE" ]; then _replay_ev="written"; else _replay_ev="missing"; fi
+        record FAIL spatialReplay "replay $REPLAY_REL: exit $LIVE_RC evidence=${_replay_ev}: $LIVE_DETAIL"
+      fi
+      record SKIP liveDualsense "hidraw mode not requested (set RBAPK_LIVE_DUAL=1); replay covered by spatialReplay"
+    fi
   fi
 fi
 

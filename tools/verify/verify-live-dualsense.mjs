@@ -15,7 +15,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 const DEFAULT_BRIDGE_PORT = 5190;
 const DEFAULT_CAPTURE_MS = 1000;
-const DEFAULT_EVIDENCE = '/fast/scratch/rosebuttonapk/evidence/emulator-relay.json';
+const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r4/evidence/emulator-live-dualsense.json';
 const EVIDENCE_SCHEMA = 'rosebutton.verify.live-dualsense.v1';
 const FLOAT_TOL = 1e-9;
 const POSE_TOL_DEG = 2.0;
@@ -759,7 +759,7 @@ async function verify(options) {
   try {
     const result = await bridgeRequest(options.bridgePort, 'POST', '/calibration', {
       body: calibration.hex,
-      contentType: 'text/plain',
+      contentType: 'application/json',
     });
     if (result.status !== 200) {
       const detail = `POST /calibration returned HTTP ${result.status}`;
@@ -780,7 +780,7 @@ async function verify(options) {
     try {
       const result = await bridgeRequest(options.bridgePort, 'POST', '/frame', {
         body: toForward[i].toString('hex'),
-        contentType: 'text/plain',
+        contentType: 'application/json',
       });
       if (result.status !== 200) {
         const detail = `POST /frame returned HTTP ${result.status} at report ${i + 1}/${toForward.length}`;
