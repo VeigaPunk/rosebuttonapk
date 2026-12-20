@@ -14,6 +14,7 @@ import {
   EXIT_USAGE,
   DriverError,
   median,
+  resolveIsolation,
   validateDuration,
   validateHistoryEntries,
   validateMetric,
@@ -269,12 +270,23 @@ test("CLI --selftest runs all host and engine adversarial checks", () => {
   assert.equal(run.status, EXIT_OK, `${run.stderr}\n${run.stdout}`);
   const selftest = JSON.parse(run.stdout);
   assert.equal(selftest.ok, true);
+  assert.equal(selftest.exitCode, EXIT_OK);
+  assert.ok(selftest.isolation === "bwrap" || selftest.isolation === "child-process");
   assert.ok(selftest.checks.length >= 12);
   for (const check of selftest.checks) assert.equal(check.ok, true, `${check.id}: ${check.detail}`);
   const cleanCheck = selftest.checks.find((check) => check.id === "clean_good_candidate_keeps");
   assert.ok(cleanCheck);
   assert.match(cleanCheck.detail, /slice/);
   assert.match(cleanCheck.detail, /sextet/);
+  const resolved = resolveIsolation({});
+  assert.equal(selftest.isolation, resolved.mode);
+  assert.equal(selftest.isolation_required, false);
+  if (resolved.mode === "bwrap") assert.equal(typeof selftest.bwrap_version, "string");
+  else assert.equal(selftest.bwrap_version, null);
+  const isolationCheck = selftest.checks.find((check) => check.id === "isolation_mode_reported");
+  assert.ok(isolationCheck);
+  assert.equal(isolationCheck.ok, true, isolationCheck.detail);
+  assert.match(isolationCheck.detail, new RegExp(`isolation=${resolved.mode}`));
   assert.ok(fs.existsSync(path.join(out, "selftest.json")));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "selftest.json"), "utf8")), selftest);
 });

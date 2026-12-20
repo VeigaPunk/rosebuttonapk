@@ -15,6 +15,8 @@ export const STICK_DEADZONE = 0.2;
 export const TOUCH_PANEL_WIDTH = 1920;
 export const TOUCH_PANEL_HEIGHT = 1080;
 export const MAX_TEXT_CHARS = 600;
+export const STALE_AFTER_MS = 1000;
+const MAX_YAW_INTEGRATION_TICKS = 150000;
 
 /** Increasing atan2 angle from +X (right), i.e. counterclockwise, matching x right / y up. */
 const SECTOR_DIRECTIONS = [
@@ -152,13 +154,22 @@ export function isUsableInput(input) {
 export function filterSamplesByWindow(samples, windowMs = DEFAULT_WINDOW_MS) {
 	if (!Array.isArray(samples) || samples.length <= 1) return Array.isArray(samples) ? samples.slice() : [];
 	const clamped = clampWindow(windowMs);
-	const newest = samples[samples.length - 1].sensorTicks;
 	const maxTicks = clamped * 3000;
+	const ordered = [];
+	for (const sample of samples) {
+		if (ordered.length > 0) {
+			const previous = ordered[ordered.length - 1].sensorTicks;
+			const delta = (sample.sensorTicks - previous) >>> 0;
+			if (delta > 0x80000000) continue;
+		}
+		ordered.push(sample);
+	}
+	const newest = ordered[ordered.length - 1].sensorTicks;
 	const out = [];
-	for (let i = samples.length - 1; i >= 0; i--) {
-		const elapsed = (newest - samples[i].sensorTicks) >>> 0;
+	for (let i = ordered.length - 1; i >= 0; i--) {
+		const elapsed = (newest - ordered[i].sensorTicks) >>> 0;
 		if (elapsed > maxTicks) break;
-		out.push(samples[i]);
+		out.push(ordered[i]);
 	}
 	return out.reverse();
 }
@@ -169,6 +180,7 @@ export function yawDeltaDeg(samples) {
 	let yaw = 0;
 	for (let i = 1; i < samples.length; i++) {
 		const dtTicks = (samples[i].sensorTicks - samples[i - 1].sensorTicks) >>> 0;
+		if (dtTicks === 0 || dtTicks > MAX_YAW_INTEGRATION_TICKS) continue;
 		const dt = dtTicks / SENSOR_TICKS_PER_SECOND;
 		yaw += 0.5 * (samples[i - 1].gyroDps[1] + samples[i].gyroDps[1]) * dt;
 	}
@@ -195,9 +207,28 @@ export function orientationQuaternion(pitchDeg, rollDeg) {
 	return [cleanZero(w / norm), cleanZero(x / norm), cleanZero(y / norm), cleanZero(z / norm)];
 }
 
+/** Age of the newest sample in milliseconds; null when empty or non-finite. */
+export function sampleAgeMs(samples, nowMs) {
+	if (!Array.isArray(samples) || samples.length === 0 || !Number.isFinite(nowMs)) return null;
+	let newest = -Infinity;
+	for (const sample of samples) {
+		const timeMs = sample?.timeMs;
+		if (Number.isFinite(timeMs) && timeMs > newest) newest = timeMs;
+	}
+	if (!Number.isFinite(newest)) return null;
+	return cleanZero(nowMs - newest);
+}
+
+export function isStale(samples, nowMs, maxAgeMs = STALE_AFTER_MS) {
+	const age = sampleAgeMs(samples, nowMs);
+	return age != null && age > maxAgeMs;
+}
+
 /** Build the rb_spatial-compatible snapshot (additive extensions live under `extensions`). */
-export function buildSnapshot(input, samples, windowMs = DEFAULT_WINDOW_MS) {
+export function buildSnapshot(input, samples, windowMs = DEFAULT_WINDOW_MS, options = {}) {
 	if (!Array.isArray(samples) || samples.length === 0 || !isUsableInput(input)) return null;
+	const nowMs = options?.nowMs;
+	if (nowMs != null && isStale(samples, nowMs, options.maxAgeMs ?? STALE_AFTER_MS)) return null;
 	const clamped = clampWindow(windowMs);
 	const stats = windowStats(samples);
 	const rawPose = pitchRollDeg(stats.accelMeanG);

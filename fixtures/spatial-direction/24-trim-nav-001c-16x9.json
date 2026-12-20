@@ -1,0 +1,66 @@
+{
+  "name": "24-trim-nav-001c-16x9",
+  "description": "ECMAScript trim keeps U+001C so 001C+next is not a nav alias",
+  "input": {
+    "snapshot": {
+      "nav": "\u001cnext"
+    },
+    "target": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "default",
+    "focal": {
+      "x": 0.5,
+      "y": 0.5
+    },
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "w": 1920,
+      "h": 1080
+    },
+    "zoom": 1,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": null,
+    "target": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"default\",\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"target\":{\"width\":1920,\"height\":1080}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 1080
+      },
+      "zoom": 1,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": null,
+      "source": "default"
+    },
+    "snapshot": {
+      "nav": "\u001cnext"
+    }
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"source\":\"default\"},\"snapshot\":{\"nav\":\"\\u001cnext\"}}"
+}

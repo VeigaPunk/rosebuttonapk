@@ -72,6 +72,46 @@ class FixturesTest {
     }
 
     @Test
+    fun calibrationFeatureCrcValidation() {
+        val raw = Hex.parse(Fixtures.read("calibration.hex").trim())!!
+        assertEquals(41, raw.size)
+        // Committed fixture has an all-zero tail (USB padding) and stays accepted with/without id.
+        assertEquals(0, raw.copyOfRange(37, 41).sumOf { it.toInt() })
+        val expected = InputDecoder.parseCalibration(raw)!!
+        assertNotNull(InputDecoder.parseCalibration(raw.copyOfRange(1, 41)))
+
+        // 37-byte [0x05 + 36 bytes] + valid CRC at 37..40 is accepted.
+        val body = raw.copyOfRange(0, 37)
+        val withCrc = ByteArray(41)
+        body.copyInto(withCrc, 0)
+        Crc32.putU32le(withCrc, 37, Crc32.crc32Seeded(Crc32.SEED_FEATURE, body))
+        assertEquals(expected, InputDecoder.parseCalibration(withCrc))
+        // Corrupt payload byte or CRC byte -> null.
+        val badPayload = withCrc.copyOf()
+        badPayload[5] = (badPayload[5].toInt() xor 0x01).toByte()
+        assertNull(InputDecoder.parseCalibration(badPayload))
+        val badCrc = withCrc.copyOf()
+        badCrc[40] = (badCrc[40].toInt() xor 0x01).toByte()
+        assertNull(InputDecoder.parseCalibration(badCrc))
+
+        // 40-byte payload without id: 36 bytes + CRC over [seed 0x05 + 36 bytes].
+        val noIdPayload = ByteArray(40)
+        raw.copyOfRange(1, 37).copyInto(noIdPayload, 0)
+        Crc32.putU32le(
+            noIdPayload,
+            36,
+            Crc32.crc32Seeded(Crc32.SEED_FEATURE, byteArrayOf(0x05), raw.copyOfRange(1, 37)),
+        )
+        assertEquals(expected, InputDecoder.parseCalibration(noIdPayload))
+        val badNoIdPayload = noIdPayload.copyOf()
+        badNoIdPayload[0] = (badNoIdPayload[0].toInt() xor 0x01).toByte()
+        assertNull(InputDecoder.parseCalibration(badNoIdPayload))
+        val badNoIdCrc = noIdPayload.copyOf()
+        badNoIdCrc[39] = (badNoIdCrc[39].toInt() xor 0x80).toByte()
+        assertNull(InputDecoder.parseCalibration(badNoIdCrc))
+    }
+
+    @Test
     fun calibrationDoesNotOverflowIntMultiplication() {
         val cal = ImuCalibration(
             gyroPitchBias = -32768, gyroYawBias = 0, gyroRollBias = 0,
@@ -147,9 +187,14 @@ class FixturesTest {
             Physics.pitchRollDeg(first.calibrated(cal).accelG).rollDeg,
             first.calibrated(cal).accelG[1],
         ))
+        assertEquals(true, first.fields["calibration_applied"])
+        val uncalibrated = InputDecoder.decodeWire(wires[0], InputDecoder.PID_DUALSENSE, null)!!
+        assertEquals(false, uncalibrated.fields["calibration_applied"])
         val json = first.toJson()
         assertEquals("dualsense-usb-0x01", json["decoder"])
         assertTrue(json.containsKey("controls"))
+        assertFalse(json.containsKey("simple"))
+        assertFalse(json.containsKey("audio_variant"))
         @Suppress("UNCHECKED_CAST")
         val controls = json["controls"] as Map<String, Any>
         assertEquals(0, (controls["face.bottom"] as Number).toInt())
@@ -189,6 +234,57 @@ class FixturesTest {
         val view = window.view()!!
         assertEquals(200, view["window_ms"])
         assertEquals(50, view["count"])
+    }
+
+    @Test
+    fun usbFeaturePaddingIsNotMistakenForBtCrc() {
+        // A BT-style 41-byte feature report with nonzero CRC tail is validated by
+        // InputDecoder.parseCalibration; USB padding is zeroed by DualSenseUsb before parsing.
+        val raw = Hex.parse(Fixtures.read("calibration.hex").trim())!!
+        val padded = raw.copyOf()
+        for (i in 37..40) padded[i] = 0x5A.toByte()
+        assertNull(InputDecoder.parseCalibration(padded))
+        for (i in 37..40) padded[i] = 0
+        assertNotNull(InputDecoder.parseCalibration(padded))
+        val body = ByteArray(37)
+        body[0] = 0x05
+        val bt = body.copyOf(41)
+        Crc32.putU32le(bt, 37, Crc32.crc32Seeded(Crc32.SEED_FEATURE, body))
+        assertNotNull(InputDecoder.parseCalibration(bt))
+        bt[37] = (bt[37].toInt() xor 0x01).toByte()
+        assertNull(InputDecoder.parseCalibration(bt))
+    }
+
+    @Test
+    fun physicsWindowIgnoresOutOfOrderSamples() {
+        val window = PhysicsWindow(200)
+        for (i in 0 until 600) {
+            val ticks = 12_000L * (i + 1)
+            window.add(
+                MotionSample(
+                    sensorTicks = ticks,
+                    gyroDps = doubleArrayOf(0.0, 0.0, 0.0),
+                    accelG = doubleArrayOf(0.0, 1.0, 0.0),
+                    timeMs = i * 4.0,
+                ),
+            )
+        }
+        val beforeCount = window.count()
+        val newest = window.snapshot().last().sensorTicks
+        assertEquals(7_200_000L, newest)
+        assertTrue(beforeCount > 1)
+
+        window.add(
+            MotionSample(
+                sensorTicks = 1000L,
+                gyroDps = doubleArrayOf(0.0, 90.0, 0.0),
+                accelG = doubleArrayOf(0.0, 1.0, 0.0),
+                timeMs = 9999.0,
+            ),
+        )
+        assertEquals(beforeCount, window.count())
+        assertEquals(newest, window.snapshot().last().sensorTicks)
+        assertFalse(window.snapshot().any { it.sensorTicks == 1000L })
     }
 
     @Test
@@ -330,16 +426,24 @@ class FixturesTest {
         assertEquals(0.0, decoded.r2, 1e-12)
         assertTrue(decoded.touch.isEmpty())
         assertEquals("dualsense", decoded.model)
-        assertEquals(0, (decoded.controls["mute"] as Number).toInt())
+        assertFalse(decoded.controls.containsKey("mute"))
+        assertEquals(false, decoded.fields["buttons2.edge_bits_reported_by_kernel"])
+        assertFalse(decoded.fields.containsKey("calibration_applied"))
+        val simpleJson = decoded.toJson()
+        assertEquals(true, simpleJson["simple"])
+        assertFalse(simpleJson.containsKey("audio_variant"))
         val edge = InputDecoder.decodeWire(wire, InputDecoder.PID_DUALSENSE_EDGE, null)!!
         assertEquals("dualsense-edge", edge.model)
+        assertEquals(true, edge.fields["buttons2.edge_bits_reported_by_kernel"])
+        assertFalse(edge.controls.containsKey("mute"))
         assertNull(InputDecoder.decodeWire(Hex.parse("02" + "00".repeat(47))!!, InputDecoder.PID_DUALSENSE, null))
         // simple report high buttons2 bits are unknown: never surface phantom Edge buttons or mute
         val highBits = wire.copyOf()
         highBits[7] = 0xF1.toByte()
         val highDecoded = InputDecoder.decodeWire(highBits, InputDecoder.PID_DUALSENSE_EDGE, null)!!
         assertFalse(highDecoded.buttons.any { it in listOf("fn1", "fn2", "paddle-left", "paddle-right", "mute") })
-        assertEquals(0, (highDecoded.controls["mute"] as Number).toInt())
+        assertFalse(highDecoded.controls.containsKey("mute"))
+        assertEquals(true, highDecoded.fields["buttons2.edge_bits_reported_by_kernel"])
     }
 
     @Test
@@ -358,6 +462,9 @@ class FixturesTest {
         assertTrue(decoded.controls.isEmpty())
         assertNotNull(decoded.fields["audio_frame"])
         assertEquals(true, decoded.crcOk)
+        val audioJson = decoded.toJson()
+        assertEquals(true, audioJson["audio_variant"])
+        assertFalse(audioJson.containsKey("simple"))
     }
 
     @Test

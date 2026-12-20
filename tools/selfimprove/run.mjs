@@ -51,7 +51,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..");
 const DEFAULT_COLOR = path.join(REPO_ROOT, "app", "src", "main", "assets", "rosebuttonxxt", "src", "color", "index.js");
 const DEFAULT_PNG = path.join(REPO_ROOT, "app", "src", "main", "assets", "rosebuttonxxt", "sample.png");
-const DEFAULT_OUT = path.join(REPO_ROOT, "selfimprove-out");
 const CORPUS_PATH = path.join(HERE, "fixtures", "color-guard-corpus.json");
 const COLOR_GOLDEN_PATH = path.join(HERE, "fixtures", "color-golden.json");
 const SAMPLE_GOLDEN_PATH = path.join(HERE, "fixtures", "sample-golden.json");
@@ -146,7 +145,7 @@ export function parseArgs(argv) {
     pngPath: DEFAULT_PNG,
     candidate: null,
     selftest: false,
-    outDir: DEFAULT_OUT,
+    outDir: null,
     rounds: null,
     iterations: DEFAULT_ITERATIONS,
     timeoutMs: 5000,
@@ -181,6 +180,9 @@ export function parseArgs(argv) {
   const maxRounds = options.extended ? 6 : 4;
   if (options.rounds !== null && options.rounds > maxRounds) {
     throw new DriverError("E_ARGUMENT", `--rounds must be an integer 1..${maxRounds}${options.extended ? "" : " (use --extended for up to 6)"}`, EXIT_USAGE);
+  }
+  if (!options.help && options.outDir === null) {
+    throw new DriverError("E_ARGUMENT", "--out is required; refusing to write into the repository", EXIT_USAGE);
   }
   return options;
 }
@@ -1102,6 +1104,29 @@ async function runColorStrategy(client, baseColor, golden, corpus, iterations, r
 
 // ---------------------------------------------------------------- history + output
 
+function validateHistoryCoherence(entry, index) {
+  const where = `history[${index}]`;
+  const candidateMs = entry.candidate_ms ?? null;
+  const bad = (message) => { throw new DriverError("E_HISTORY", `${where} ${message}`, EXIT_GUARD); };
+  if (entry.reason !== "kept" && entry.reason !== "no_improvement" && entry.reason !== "guard_failed") {
+    bad("reason must be kept, no_improvement or guard_failed");
+  }
+  if (entry.guard_pass !== (entry.reason !== "guard_failed")) bad(`guard_pass must match reason ${entry.reason}`);
+  if (entry.kept !== (entry.reason === "kept")) bad(`kept must match reason ${entry.reason}`);
+  const threshold = entry.baseline_ms * (1 - NOISE_MARGIN);
+  if (entry.reason === "kept") {
+    if (candidateMs === null) bad("candidate_ms is required when kept");
+    if (entry.best_ms !== candidateMs) bad("best_ms must equal candidate_ms when kept");
+    if (!(candidateMs < threshold)) bad("kept violates the 5% keep rule");
+  } else if (entry.reason === "no_improvement") {
+    if (candidateMs === null) bad("candidate_ms is required for no_improvement");
+    if (entry.best_ms !== entry.baseline_ms) bad("best_ms must equal baseline_ms for no_improvement");
+    if (!(candidateMs >= threshold)) bad("no_improvement violates the 5% keep rule");
+  } else if (entry.best_ms !== entry.baseline_ms) {
+    bad("best_ms must equal baseline_ms when guard_failed");
+  }
+}
+
 export function validateHistoryEntries(entries) {
   if (!Array.isArray(entries)) throw new DriverError("E_HISTORY", "history must be an array", EXIT_GUARD);
   const out = [];
@@ -1129,6 +1154,7 @@ export function validateHistoryEntries(entries) {
     if (typeof entry.timestamp !== "number" || !Number.isFinite(entry.timestamp) || entry.timestamp < 0 || Object.is(entry.timestamp, -0)) {
       throw new DriverError("E_HISTORY", `history[${index}].timestamp invalid`, EXIT_GUARD);
     }
+    validateHistoryCoherence(entry, index);
     out.push({
       round: entry.round,
       target: entry.target,
@@ -1167,7 +1193,7 @@ function normalizeRunOptions(options) {
     colorPath: options.colorPath ?? DEFAULT_COLOR,
     pngPath: options.pngPath ?? DEFAULT_PNG,
     candidate: options.candidate ?? null,
-    outDir: options.outDir ?? DEFAULT_OUT,
+    outDir: options.outDir ?? null,
     rounds: options.rounds ?? null,
     iterations: options.iterations ?? DEFAULT_ITERATIONS,
     timeoutMs: options.timeoutMs ?? 5000,
@@ -1195,6 +1221,9 @@ export async function executeRun(rawOptions = {}) {
     }
     if (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 50) {
       throw new DriverError("E_ARGUMENT", "timeout must be an integer >= 50", EXIT_USAGE);
+    }
+    if (typeof outDir !== "string" || outDir.length === 0) {
+      throw new DriverError("E_ARGUMENT", "--out is required; refusing to write into the repository", EXIT_USAGE);
     }
     try { fs.mkdirSync(outDir, { recursive: true }); } catch (error) {
       throw new DriverError("E_IO", `output directory unavailable: ${bound(error?.message ?? error)}`, EXIT_USAGE);
@@ -1421,11 +1450,13 @@ export async function executeRun(rawOptions = {}) {
       history: priorHistory,
       summary: { kept: 0, rejected: 0, guardFailures: 0, baseline_ms: null, best_ms: null, speedup: null },
     };
-    try {
-      fs.mkdirSync(outDir, { recursive: true });
-      writeJsonAtomic(path.join(outDir, "summary.json"), failure);
-      if (historyOk) writeJsonAtomic(path.join(outDir, "history.json"), priorHistory);
-    } catch {}
+    if (typeof outDir === "string" && outDir.length > 0) {
+      try {
+        fs.mkdirSync(outDir, { recursive: true });
+        writeJsonAtomic(path.join(outDir, "summary.json"), failure);
+        if (historyOk) writeJsonAtomic(path.join(outDir, "history.json"), priorHistory);
+      } catch {}
+    }
     return { exitCode: driven.exitCode, summary: failure, outDir };
   } finally {
     if (client) {
@@ -1449,10 +1480,15 @@ function syntheticClock() {
 }
 
 export async function executeSelftest(options = {}) {
-  const outDir = options.outDir ?? DEFAULT_OUT;
+  const outDir = options.outDir ?? null;
+  if (typeof outDir !== "string" || outDir.length === 0) {
+    throw new DriverError("E_ARGUMENT", "--out is required; refusing to write into the repository", EXIT_USAGE);
+  }
   const colorPath = options.colorPath ?? DEFAULT_COLOR;
   const pngPath = options.pngPath ?? DEFAULT_PNG;
   const baseTimeout = options.timeoutMs ?? 5000;
+  const requireIsolation = Boolean(options.requireIsolation);
+  const noBwrap = Boolean(options.noBwrap);
   fs.mkdirSync(outDir, { recursive: true });
   const workRoot = fs.mkdtempSync(path.join(outDir, ".selftest-"));
   const checks = [];
@@ -1466,7 +1502,24 @@ export async function executeSelftest(options = {}) {
       checks.push({ id, ok: false, detail: bound(`threw: ${error?.message ?? error}`, 220) });
     }
   };
+  let isolation = null;
+  let isolationError = null;
+  let exitCodeOverride = null;
   try {
+    isolation = resolveIsolation({ noBwrap, requireIsolation });
+  } catch (error) {
+    isolationError = error instanceof DriverError ? error : new DriverError("E_ISOLATION", bound(error?.message ?? error), EXIT_ISOLATION);
+    exitCodeOverride = isolationError.exitCode ?? EXIT_ISOLATION;
+  }
+  if (isolationError) {
+    checks.push({
+      id: "isolation_mode_reported",
+      ok: false,
+      detail: bound(`isolation resolution failed: ${isolationError.code}: ${isolationError.message}`, 220),
+    });
+    try { fs.rmSync(workRoot, { recursive: true, force: true }); } catch {}
+  } else {
+    try {
     const fixtures = loadCommittedFixtures();
     const color = await loadColorCore(colorPath);
     const pixelMeta = buildPixelFixture(pngPath, fixtures.sampleGolden);
@@ -1475,7 +1528,16 @@ export async function executeSelftest(options = {}) {
       height: pixelMeta.fixture.height,
       encodedRgba: pixelMeta.fixture.encodedRgba,
     };
-    const baseOpts = { colorPath, pngPath, outDir: path.join(workRoot, "case"), timeoutMs: baseTimeout, iterations: 12 };
+    const baseOpts = {
+      colorPath,
+      pngPath,
+      outDir: path.join(workRoot, "case"),
+      timeoutMs: baseTimeout,
+      iterations: 12,
+      requireIsolation,
+      noBwrap,
+    };
+    let cleanRunIsolation = null;
 
     await check("engine_adversarial_selftest", async () => {
       const st = await adversarialSelfTest({
@@ -1522,6 +1584,7 @@ export async function executeSelftest(options = {}) {
     await check("clean_good_candidate_keeps", async () => {
       const res = await executeRun({ ...baseOpts, outDir: path.join(workRoot, "clean"), iterations: 32 });
       const s = res.summary;
+      cleanRunIsolation = s.isolation;
       const colorRound = s.rounds.find((r) => r.target === "color");
       const pixelRound = s.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-cache-v1");
       const sliceRound = s.rounds.find((r) => r.target === "pixel" && r.candidate === "pixel-slice-v1");
@@ -1549,6 +1612,18 @@ export async function executeSelftest(options = {}) {
         detail: ok
           ? `color ${colorRound.baseline_ms.toFixed(3)}->${colorRound.candidate_ms.toFixed(3)} ms (${s.summary.speedup.toFixed(2)}x), pixel ${pixelRound.baseline_ms.toFixed(3)}->${pixelRound.candidate_ms.toFixed(3)} ms, slice ${sliceRound.baseline_ms.toFixed(3)}->${sliceRound.candidate_ms.toFixed(3)} ms, sextet ${sextetRound.candidate_ms.toFixed(3)} ms`
           : `exit=${res.exitCode}; ${bound(JSON.stringify(s).slice(0, 180))}`,
+      };
+    });
+
+    await check("isolation_mode_reported", async () => {
+      const expected = isolation.mode;
+      const cleaned = cleanRunIsolation;
+      const ok = cleaned === expected && (!requireIsolation || cleaned === "bwrap");
+      return {
+        ok,
+        detail: ok
+          ? `clean run reported isolation=${cleaned}; resolved isolation=${expected}${requireIsolation ? " (required)" : ""}`
+          : `clean run reported isolation=${String(cleaned)}; resolved isolation=${expected}; required=${requireIsolation}`,
       };
     });
 
@@ -1891,15 +1966,21 @@ export function wrap(base) {
         historyStillCorrupt && fs.existsSync(path.join(dir, "summary.json"));
       return { ok, detail: ok ? "corrupt history fails closed without overwriting history" : `exit=${res.exitCode} ${bound(JSON.stringify(res.summary.error))}` };
     });
-  } catch (error) {
-    checks.push({ id: "selftest_internal", ok: false, detail: bound(error?.message ?? error, 220) });
-  } finally {
-    try { fs.rmSync(workRoot, { recursive: true, force: true }); } catch {}
+    } catch (error) {
+      checks.push({ id: "selftest_internal", ok: false, detail: bound(error?.message ?? error, 220) });
+    } finally {
+      try { fs.rmSync(workRoot, { recursive: true, force: true }); } catch {}
+    }
   }
+  const ok = checks.length > 0 && checks.every((c) => c.ok);
   const result = {
-    ok: checks.length > 0 && checks.every((c) => c.ok),
+    ok,
     schema: ENGINE_VERSION,
     engine: ENGINE_VERSION,
+    isolation: isolation ? isolation.mode : null,
+    isolation_required: requireIsolation,
+    bwrap_version: isolation && isolation.mode === "bwrap" ? bwrapVersion(isolation.bwrapPath) : null,
+    exitCode: exitCodeOverride ?? (ok ? EXIT_OK : EXIT_GUARD),
     checks,
   };
   try { writeJsonAtomic(path.join(outDir, "selftest.json"), result); } catch {}
@@ -1914,7 +1995,7 @@ Runs the guarded self-improvement benchmarks against the synced rosebuttonxxt co
 committed sample.png pixel fixture, writing summary.json and history.json under --out.
 
 Options:
-  --out <dir>             Output directory (default: repo/selfimprove-out)
+  --out <dir>             Output directory (required; no default under the repository)
   --candidate <file>      Optional candidate module exporting wrap(base) or color functions
   --iterations <n>        Timed operations per block, 1..256 (default: 24)
   --rounds <n>            Target rounds, 1..4 by default (1..6 with --extended). Default runs color + pixel-cache/slice/sextet (4 rounds); --extended adds cover-grid-v1 and palette-extract-v1
@@ -1949,7 +2030,7 @@ async function main(argv = process.argv.slice(2)) {
     if (options.selftest) {
       const result = await executeSelftest(options);
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      process.exitCode = result.ok ? EXIT_OK : EXIT_GUARD;
+      process.exitCode = typeof result.exitCode === "number" ? result.exitCode : (result.ok ? EXIT_OK : EXIT_GUARD);
       return;
     }
     const result = await executeRun(options);

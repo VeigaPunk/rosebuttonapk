@@ -138,6 +138,26 @@ class RuntimeSpatialTest {
         assertEquals(beforeReports, state.getJSONObject("spatial").getInt("reports"))
         assertEquals("usb", state.getJSONObject("spatial").getString("transport"))
         assertTrue(state.getJSONObject("spatial").getJSONObject("pose").getString("tilt").startsWith("flat face up"))
+        val inputJson = state.getJSONObject("input")
+        assertEquals(true, inputJson.getBoolean("simple"))
+        assertFalse(inputJson.getJSONObject("controls").has("mute"))
+    }
+
+    @Test
+    fun outOfOrderFrameDoesNotCollapseSpatialWindow() {
+        feedRest(50)
+        val before = JSONObject(BridgeRuntime.spatialJson())
+        assertEquals(true, before.getBoolean("ok"))
+        assertEquals(50, before.getJSONObject("spatial").getInt("reports"))
+
+        // First rest line carries an older sensor_timestamp than the 50 already fed.
+        val older = Fixtures.lines("rest.hex").first()
+        val result = JSONObject(BridgeRuntime.feedFrameJson(Hex.encode(older)))
+        assertEquals(true, result.getBoolean("ok"))
+
+        val after = JSONObject(BridgeRuntime.spatialJson())
+        assertEquals(true, after.getBoolean("ok"))
+        assertEquals(50, after.getJSONObject("spatial").getInt("reports"))
     }
 
     @Test

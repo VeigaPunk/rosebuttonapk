@@ -333,9 +333,16 @@ test("parseOutputReport accepts USB 48..63 and BT 78, rejects bad CRC/length", (
 	assert.equal(parsedDw.crc_ok, true);
 	assert.throws(() => parseOutputReport(new Uint8Array(47)), /expected 48..63/);
 	assert.throws(() => parseOutputReport(new Uint8Array(64)), /expected 48..63/);
+	assert.throws(() => parseOutputReport(new Uint8Array(79)), /expected 48..63/);
 	const wrongId = new Uint8Array(48);
 	wrongId[0] = 0x03;
 	assert.throws(() => parseOutputReport(wrongId), /not 0x02/);
+	const wrongBtId = new Uint8Array(BT_OUTPUT_BYTES);
+	wrongBtId[0] = 0x32;
+	assert.throws(() => parseOutputReport(wrongBtId), /not 0x31/);
+	const shortBt = new Uint8Array(BT_OUTPUT_BYTES - 1);
+	shortBt[0] = 0x31;
+	assert.throws(() => parseOutputReport(shortBt), /expected 48..63/);
 });
 
 test("interpretCommon reports trigger/audio/player-leds/haptic records", () => {

@@ -19,7 +19,7 @@ import {
 	responseMap,
 	tiltNorm,
 } from "../src/spatial-direction.mjs";
-import { FIXTURES_DIR, runCli, scratchDir } from "./helpers.mjs";
+import { FIXTURES_DIR, REPO_ROOT, runCli, scratchDir } from "./helpers.mjs";
 
 const FIXTURE_DIR = path.join(FIXTURES_DIR, "spatial-direction");
 
@@ -334,6 +334,189 @@ test("mode canonicalization, touch mode, cell snapshot, dpad object and strict J
 	);
 	assert.ok(canonical.includes('"pitch_deg":0'));
 	assert.ok(canonical.includes('"reports":50'));
+});
+
+test("upside-down pole is corroborated by extension and pose geometry", () => {
+	const spelling = direction({ pose: { pitch_deg: -180, roll_deg: 180, tilt: "Upside Down" } }, 100, 100);
+	assert.deepEqual(spelling.focal, { x: 0.5, y: 0.5 });
+	const geom = direction(
+		{ pose: { pitch_deg: -146.98, roll_deg: 20.56 }, extensions: { tilt_from_flat_deg: 143.13 } },
+		100,
+		100,
+	);
+	assert.deepEqual(geom.focal, { x: 0.5, y: 0.5 });
+	const upright = direction({ pose: { pitch_deg: 120, roll_deg: 0 } }, 100, 100);
+	assert.ok(upright.focal.y < 0.5, "120/0 has |pitch| > 90 but cosTilt < 0.7 so pan stays active");
+	const extBelow = direction({ pose: { pitch_deg: 60, roll_deg: 0 }, extensions: { tilt_from_flat_deg: 134.4 } }, 100, 100);
+	assert.ok(Math.abs(extBelow.focal.y - 0.35) < 1e-12);
+	const extAt = direction({ pose: { pitch_deg: 60, roll_deg: 0 }, extensions: { tilt_from_flat_deg: 134.43 } }, 100, 100);
+	assert.deepEqual(extAt.focal, { x: 0.5, y: 0.5 });
+});
+
+test("ECMAScript trim parity for U+001C..U+001F, FEFF and Unicode spaces", () => {
+	for (const ch of ["\u001c", "\u001d", "\u001e", "\u001f"]) {
+		const out = direction({ nav: `${ch}next` }, 100, 100);
+		assert.equal(out.nav, "none");
+		assert.equal(out.source, "default");
+		assert.throws(
+			() => direction({}, 100, 100, { norm_x: 0.2, norm_y: 0.8 }, `${ch}cell`),
+			(error) => error instanceof SpatialDirectionError && error.code === "E_ARGUMENT",
+		);
+	}
+	const feffNav = direction({ nav: "\ufeffnext" }, 100, 100);
+	assert.equal(feffNav.nav, "next");
+	assert.equal(feffNav.source, "dualsense");
+	const feffCell = direction({}, 100, 100, { norm_x: 0.2, norm_y: 0.8 }, "\ufeffcell");
+	assert.equal(feffCell.source, "touch");
+	assert.deepEqual(feffCell.focal, { x: 1 / 6, y: 5 / 6 });
+	for (const ws of ["\u00a0", "\u2028", "\u2029", "\u3000"]) {
+		const out = direction({ nav: `${ws}NEXT${ws}` }, 100, 100);
+		assert.equal(out.nav, "next");
+		const modeOut = direction({}, 100, 100, { norm_x: 0.2, norm_y: 0.8 }, `${ws}CELL${ws}`);
+		assert.equal(modeOut.source, "touch");
+		assert.deepEqual(modeOut.focal, { x: 1 / 6, y: 5 / 6 });
+	}
+});
+
+test("subnormal numbers stringify as ECMAScript shortest decimals", () => {
+	const ks = [1, 2, 10, 12, 14, 16, 18, 20];
+	const expected = ["5e-324", "1e-323", "5e-323", "6e-323", "7e-323", "8e-323", "9e-323", "1e-322"];
+	for (let i = 0; i < ks.length; i++) {
+		assert.equal(JSON.stringify(Number.MIN_VALUE * ks[i]), expected[i], `MIN_VALUE*${ks[i]}`);
+	}
+	const out = direction({}, 100, 100, { norm_x: 5e-324, norm_y: 1e-323 });
+	assert.equal(JSON.stringify(out.focal), '{"x":5e-324,"y":1e-323}');
+	assert.equal(JSON.stringify(out).includes('"x":5e-324'), true);
+	assert.equal(JSON.stringify(out).includes('"y":1e-323'), true);
+});
+
+test("randomized parity corpus matches JS output exactly", () => {
+	const corpus = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, "random", "cases.json"), "utf8"));
+	assert.equal(corpus.schema, "rosebutton.spatial-direction.random.v1");
+	assert.equal(corpus.count, 1500);
+	assert.equal(corpus.cases.length, 1500, `expected 1500 cases, got ${corpus.cases.length}`);
+	for (let i = 0; i < corpus.cases.length; i++) {
+		const { input, expected_json, expected_response_json } = corpus.cases[i];
+		const inputJson = JSON.stringify(input);
+		assert.equal(JSON.stringify(fromJson(inputJson)), expected_json, `case ${i} expected_json`);
+		assert.equal(JSON.stringify(responseMap(inputJson)), expected_response_json, `case ${i} expected_response_json`);
+	}
+});
+
+test("DirectionPlan.kt provider tables stay in sync with tools/sync-direction.mjs", () => {
+	const syncSource = fs.readFileSync(path.join(REPO_ROOT, "tools", "sync-direction.mjs"), "utf8");
+	const planSource = fs.readFileSync(
+		path.join(REPO_ROOT, "app", "src", "main", "java", "dev", "rosebutton", "apk", "bridge", "DirectionPlan.kt"),
+		"utf8",
+	);
+	const slice = (source, startMarker, endMarker, label) => {
+		const start = source.indexOf(startMarker);
+		assert.ok(start >= 0, `${label}: missing ${startMarker}`);
+		const end = source.indexOf(endMarker, start + startMarker.length);
+		assert.ok(end >= 0, `${label}: missing ${endMarker}`);
+		return source.slice(start, end);
+	};
+	const idsFrom = (block, pattern) => [...block.matchAll(pattern)].map((m) => m[1]);
+	const tiersFrom = (block, pattern) => {
+		const out = {};
+		for (const m of block.matchAll(pattern)) out[m[1]] = Number(m[2]);
+		return out;
+	};
+
+	const jsImage = slice(syncSource, "const IMAGE_MODELS = [", "const IMAGE_TIER", "sync IMAGE_MODELS");
+	const jsVideo = slice(syncSource, "const VIDEO_MODELS = [", "const VIDEO_TIER", "sync VIDEO_MODELS");
+	const jsImageTier = slice(syncSource, "const IMAGE_TIER =", "// Video:", "sync IMAGE_TIER");
+	const jsVideoTier = slice(syncSource, "const VIDEO_TIER =", "class DirectionError", "sync VIDEO_TIER");
+	const ktImage = slice(
+		planSource,
+		"private val IMAGE_MODELS = listOf(",
+		"private val IMAGE_TIER",
+		"DirectionPlan IMAGE_MODELS",
+	);
+	const ktVideo = slice(
+		planSource,
+		"private val VIDEO_MODELS = listOf(",
+		"private val VIDEO_TIER",
+		"DirectionPlan VIDEO_MODELS",
+	);
+	const ktImageTier = slice(
+		planSource,
+		"private val IMAGE_TIER =",
+		"private val VIDEO_MODELS",
+		"DirectionPlan IMAGE_TIER",
+	);
+	const ktVideoTier = slice(planSource, "private val VIDEO_TIER =", "fun parse(", "DirectionPlan VIDEO_TIER");
+
+	const stringsFrom = (text) => [...text.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+	const jsImages = [...jsImage.matchAll(/\{\s*id:\s*"([^"]+)",\s*pairs:\s*(\{[^}]*\})\s*\}/g)].map((m) => {
+		const pairs = {};
+		for (const pm of m[2].matchAll(/"([^"]+)"\s*:\s*\[([^\]]*)\]/g)) pairs[pm[1]] = stringsFrom(pm[2]);
+		return { id: m[1], pairs };
+	});
+	const jsVideos = [
+		...jsVideo.matchAll(
+			/\{\s*id:\s*"([^"]+)",\s*ratios:\s*\[([^\]]*)\],\s*resolutions:\s*\[([^\]]*)\]\s*\}/g,
+		),
+	].map((m) => ({ id: m[1], ratios: stringsFrom(m[2]), resolutions: stringsFrom(m[3]) }));
+	const extractCalls = (block, name) => {
+		const out = [];
+		let index = 0;
+		while ((index = block.indexOf(`${name}(`, index)) >= 0) {
+			let depth = 0;
+			let inString = false;
+			let i = index + name.length;
+			for (; i < block.length; i++) {
+				const ch = block[i];
+				if (inString) {
+					if (ch === "\\") i++;
+					else if (ch === '"') inString = false;
+					continue;
+				}
+				if (ch === '"') inString = true;
+				else if (ch === "(") depth++;
+				else if (ch === ")") {
+					depth--;
+					if (depth === 0) {
+						i++;
+						break;
+					}
+				}
+			}
+			out.push(block.slice(index + name.length + 1, i - 1));
+			index = i;
+		}
+		return out;
+	};
+	const ktImages = extractCalls(ktImage, "ImageModel").map((args) => {
+		const id = stringsFrom(args)[0];
+		const pairs = {};
+		for (const pm of args.matchAll(/"([^"]+)"\s+to\s+listOf\(([^)]*)\)/g)) pairs[pm[1]] = stringsFrom(pm[2]);
+		return { id, pairs };
+	});
+	const ktVideos = extractCalls(ktVideo, "VideoModel").map((args) => {
+		const id = stringsFrom(args)[0];
+		const lists = [...args.matchAll(/listOf\(([^)]*)\)/g)].map((m) => stringsFrom(m[1]));
+		return { id, ratios: lists[0] ?? [], resolutions: lists[1] ?? [] };
+	});
+	assert.equal(jsImages.length, 10);
+	assert.equal(jsVideos.length, 10);
+	assert.deepEqual(ktImages, jsImages);
+	assert.deepEqual(ktVideos, jsVideos);
+	assert.equal(idsFrom(jsImage, /id:\s*"([^"]+)"/g).join(","), "gpt-image-2,seedream-5.0-flash,seedream-5.0,seedream-5.5,gpt-image-2.6-flare,gpt-image-2.6-sunburst,seedream-5.0-pro,nano-banana-3,nano-banana-2,nano-banana-2-lite");
+	assert.equal(idsFrom(jsVideo, /id:\s*"([^"]+)"/g).join(","), "magi-2,happywan,happywan-prime,doubao-seedance-2-5-flash-261115,doubao-seedance-2-5-260628,doubao-seedance-2-6-261215,wan-2.7,wan3.0-video,wan3.0-video-prime,kling-4.5-preview");
+	assert.match(planSource, /const val AUDIO_MODEL = "elevenlabs-music-v2"/);
+	assert.match(syncSource, /const AUDIO_MODEL = "elevenlabs-music-v2"/);
+
+	const jsImageTiers = tiersFrom(jsImageTier, /"([^"]+)"\s*:\s*(\d+)/g);
+	const jsVideoTiers = tiersFrom(jsVideoTier, /"([^"]+)"\s*:\s*(\d+)/g);
+	const ktImageTiers = tiersFrom(ktImageTier, /"([^"]+)"\s+to\s+(\d+)/g);
+	const ktVideoTiers = tiersFrom(ktVideoTier, /"([^"]+)"\s+to\s+(\d+)/g);
+	assert.deepEqual(ktImageTiers, jsImageTiers);
+	assert.deepEqual(ktVideoTiers, jsVideoTiers);
+	assert.deepEqual(Object.keys(ktImageTiers), Object.keys(jsImageTiers));
+	assert.deepEqual(Object.keys(ktVideoTiers), Object.keys(jsVideoTiers));
+	assert.deepEqual(jsImageTiers, { "1K": 1024, "1.5K": 1536, "2K": 2048, "3K": 3072, "4K": 4096, "8K": 8192 });
+	assert.deepEqual(jsVideoTiers, { "480p": 480, "720p": 720, "1080p": 1080, "4K": 2160 });
 });
 
 test("CLI spatial-direction reads stdin and files with --json", () => {

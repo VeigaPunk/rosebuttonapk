@@ -6,6 +6,7 @@ import * as path from "node:path";
 import {
 	asBytes,
 	fromHex,
+	parseCalibration,
 	parseFixtureText,
 	parseWireInput,
 	PID_DUALSENSE,
@@ -159,7 +160,7 @@ export function verifySonyDevicePath(devicePath, options = {}) {
 
 /** Read feature report 0x05 via python3 fcntl ioctl; only Sony devices are opened. */
 export function readFeature05(devicePath, { pythonBin = "python3", sysfsDir } = {}) {
-	verifySonyDevicePath(devicePath, sysfsDir ? { sysfsDir } : {});
+	const identity = verifySonyDevicePath(devicePath, sysfsDir ? { sysfsDir } : {});
 	const res = spawnSync(pythonBin, ["-c", FEATURE_SCRIPT, devicePath], { encoding: "utf8" });
 	if (res.error) {
 		if (res.error.code === "ENOENT") throw new Error("python3 not found; cannot read feature 0x05");
@@ -170,6 +171,13 @@ export function readFeature05(devicePath, { pythonBin = "python3", sysfsDir } = 
 	}
 	const bytes = fromHex((res.stdout ?? "").trim(), "feature 0x05");
 	if (bytes.length !== 41) throw new Error(`feature 0x05 read returned ${bytes.length} bytes, expected 41`);
+	// USB feature report 0x05 has no CRC (bytes 37..40 are unknown padding; the kernel validates
+	// CRC only over Bluetooth). Normalize known-USB padding so parseCalibration validates the
+	// Bluetooth CRC tail without misreading USB padding.
+	if (identity.transport === "usb") {
+		for (let index = 37; index < 41; index++) bytes[index] = 0;
+	}
+	parseCalibration(bytes);
 	return bytes;
 }
 

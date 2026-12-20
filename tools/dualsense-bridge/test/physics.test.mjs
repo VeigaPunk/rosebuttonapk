@@ -192,3 +192,25 @@ test("RollingWindow trims by 3 MHz sensor ticks", () => {
 	assert.equal(computePhysics([sample], { windowMs: 5000 }).window_ms, 2000);
 	assert.equal(computePhysics([sample], { windowMs: Number.NaN }).window_ms, 200);
 });
+
+test("RollingWindow ignores out-of-order timestamps without collapsing", () => {
+	const win = new RollingWindow({ windowMs: 200 });
+	const frame = (i) => ({ sensorTicks: i * 1000, gyroDps: [0, 0, 0], accelG: [0, 1, 0] });
+	for (let i = 0; i < 600; i++) win.add(frame(i));
+	assert.equal(win.count, 600);
+	const newest = win.samples[win.samples.length - 1];
+	win.add({ sensorTicks: 500, gyroDps: [0, 0, 0], accelG: [0, 1, 0] });
+	assert.equal(win.count, 600);
+	assert.equal(win.samples[win.samples.length - 1], newest);
+	assert.equal(win.samples[0].sensorTicks, 0);
+	// duplicate timestamp (delta 0) is still accepted
+	win.add({ sensorTicks: 599000, gyroDps: [0, 0, 0], accelG: [0, 1, 0] });
+	assert.equal(win.count, 601);
+
+	// forward wrap across 2^32 is accepted
+	const wrapped = new RollingWindow({ windowMs: 200 });
+	wrapped.add({ sensorTicks: 0xfffff000, gyroDps: [0, 0, 0], accelG: [0, 1, 0] });
+	wrapped.add({ sensorTicks: 0x00001000, gyroDps: [0, 0, 0], accelG: [0, 1, 0] });
+	assert.equal(wrapped.count, 2);
+	assert.equal(wrapped.samples[1].sensorTicks, 0x00001000);
+});

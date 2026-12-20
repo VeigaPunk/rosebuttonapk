@@ -1,0 +1,73 @@
+{
+  "name": "23-trim-feff-mode-cell-16x9",
+  "description": "ECMAScript trim strips U+FEFF from mode so FEFF+cell resolves to cell mode",
+  "input": {
+    "snapshot": {},
+    "target": {
+      "width": 1920,
+      "height": 1080
+    },
+    "touch": {
+      "norm_x": 0.2,
+      "norm_y": 0.8
+    },
+    "mode": "﻿cell"
+  },
+  "expected": {
+    "ok": true,
+    "source": "touch",
+    "focal": {
+      "x": 0.16666666666666666,
+      "y": 0.8333333333333334
+    },
+    "crop": {
+      "x": 0,
+      "y": 0,
+      "w": 1920,
+      "h": 1080
+    },
+    "zoom": 1,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": {
+      "col": 0,
+      "row": 2
+    },
+    "target": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"touch\",\"focal\":{\"x\":0.16666666666666666,\"y\":0.8333333333333334},\"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":0,\"row\":2},\"target\":{\"width\":1920,\"height\":1080}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.16666666666666666,
+        "y": 0.8333333333333334
+      },
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 1920,
+        "h": 1080
+      },
+      "zoom": 1,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": {
+        "col": 0,
+        "row": 2
+      },
+      "source": "touch"
+    },
+    "snapshot": {}
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.16666666666666666,\"y\":0.8333333333333334},\"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080},\"zoom\":1,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":{\"col\":0,\"row\":2},\"source\":\"touch\"},\"snapshot\":{}}"
+}

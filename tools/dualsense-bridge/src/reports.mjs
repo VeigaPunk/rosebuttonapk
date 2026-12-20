@@ -219,6 +219,16 @@ export function parseCalibration(input) {
 			`calibration: expected ${FEATURE_CALIBRATION_BYTES} bytes (with id 0x05) or ${FEATURE_CALIBRATION_PAYLOAD_BYTES} bytes (without id), got ${bytes.length}`,
 		);
 	}
+	const tailStart = base + 36;
+	if (bytes[tailStart] !== 0 || bytes[tailStart + 1] !== 0 || bytes[tailStart + 2] !== 0 || bytes[tailStart + 3] !== 0) {
+		const stored = u32le(bytes, tailStart);
+		const computed = crc32Seeded(
+			PS_FEATURE_CRC_SEED,
+			Uint8Array.of(0x05),
+			bytes.subarray(base, tailStart),
+		);
+		if (stored !== computed) throw new Error("calibration: feature report CRC mismatch");
+	}
 	const out = {};
 	CALIBRATION_KEYS.forEach((key, i) => {
 		out[key] = s16le(bytes, base + i * 2);

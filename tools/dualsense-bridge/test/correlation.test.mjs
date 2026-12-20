@@ -19,6 +19,7 @@ import {
 	stereoBalance,
 } from "../src/correlate.mjs";
 import { AftError, aftExtract, aftStatus, decodeAudioFile, parseWavRiff, WavError } from "../src/aft.mjs";
+import { buildBtFullWireFromUsb, fromHex, parseFixtureText, toHex } from "../src/reports.mjs";
 import { buildWav, fixture, hasAft, hasFfmpeg, scratchDir, writePulseWav, writeWavFile } from "./helpers.mjs";
 
 test("pearson and lag scan", () => {
@@ -302,6 +303,24 @@ test("measureCorrelate reports fixture produces motion components and notes", ()
 	}
 });
 
+test("measureCorrelate reports fixture skips Bluetooth simple and audio-variant reports", () => {
+	const wires = parseFixtureText(fs.readFileSync(fixture("rest.hex"), "utf8"), "rest.hex");
+	const simpleWire = fromHex("01808080800800000000", "simple");
+	const audioWire = buildBtFullWireFromUsb(wires[0], { btHeader: 0x02 });
+	const dir = scratchDir("corr-mixed-");
+	const mixedPath = path.join(dir, "mixed.hex");
+	fs.writeFileSync(mixedPath, [simpleWire, audioWire, ...wires].map((wire) => toHex(wire)).join("\n") + "\n");
+	const options = { left: 200, right: 120, cycles: 1, on_ms: 100, off_ms: 100 };
+	const base = measureCorrelate({ ...options, reports: fixture("rest.hex") });
+	const mixed = measureCorrelate({ ...options, reports: mixedPath });
+	assert.equal(mixed.source, "fixture");
+	assert.equal(mixed.motion.samples, 50);
+	assert.deepEqual(mixed.motion.components, base.motion.components);
+	assert.ok(mixed.notes.some((n) => n.includes("motion from fixture") && n.includes("52 reports, 50 IMU samples")));
+	assert.ok(mixed.notes.some((n) => n.includes("1 Bluetooth simple report(s) skipped (no IMU)")));
+	assert.ok(mixed.notes.some((n) => n.includes("1 Bluetooth audio-variant report(s) skipped (no IMU)")));
+});
+
 test("off-ending schedule final window does not wrap into the next cycle", () => {
 	const rumble = { left: 200, right: 120, cycles: 1, on_ms: 300, off_ms: 300 };
 	const report = simulateCorrelation(rumble);
@@ -339,6 +358,25 @@ test("audio envelope helpers and stereo balance", () => {
 	const menv = motionEnvelopes(samples, times, { windowMs: 50, hopMs: 20 });
 	assert.ok(Math.abs(menv.accel_magnitude_g[0] - 1) < 1e-9);
 	assert.ok(Math.abs(menv.pitch_deg[0]) < 1e-9);
+});
+
+test("aftExtract guards explicit output overwrite, missing media and missing aft binary", () => {
+	const dir = scratchDir("aft-guards-");
+	const existing = path.join(dir, "existing.wav");
+	fs.writeFileSync(existing, "keep");
+	assert.throws(
+		() => aftExtract(path.join(dir, "input.wav"), { out: existing, aftBin: "/nonexistent/aft" }),
+		(err) => err instanceof AftError && err.code === "E_AFT_OVERWRITE",
+	);
+	assert.equal(fs.readFileSync(existing, "utf8"), "keep");
+	assert.throws(
+		() => aftExtract("", { out: path.join(dir, "out.wav"), aftBin: "/nonexistent/aft" }),
+		(err) => err instanceof AftError && err.code === "E_ARGUMENT",
+	);
+	assert.throws(
+		() => aftExtract(path.join(dir, "input.wav"), { tmpRoot: dir, aftBin: "/nonexistent/aft" }),
+		(err) => err instanceof AftError && err.code === "E_AFT_MISSING_DEPENDENCY",
+	);
 });
 
 test("AFT status, extract, unique scratch paths and typed error mapping", { skip: !hasAft() }, () => {

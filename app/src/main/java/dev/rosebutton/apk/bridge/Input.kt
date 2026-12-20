@@ -147,24 +147,27 @@ data class DecodedInput(
             "accel" to accelRaw.toList(),
             "sensor_timestamp" to sensorTimestamp,
         )
-        return Json.obj(
+        val out = Json.obj(
             "decoder" to decoder,
             "model" to model,
             "transport" to transport,
-            "seq" to seq,
-            "timestamp_ticks" to timestampTicks,
-            "timestamp_us" to timestampUs,
-            "sticks" to sticks,
-            "triggers" to triggers,
-            "dpad" to dpadMap,
-            "buttons" to buttons,
-            "touch" to touchList,
-            "touchpad_click" to touchpadClick,
-            "status" to statusMap,
-            "raw" to rawMap,
-            "fields" to fields,
-            "controls" to controls,
         )
+        if (audioVariant) out["audio_variant"] = true
+        out["seq"] = seq
+        out["timestamp_ticks"] = timestampTicks
+        out["timestamp_us"] = timestampUs
+        out["sticks"] = sticks
+        out["triggers"] = triggers
+        out["dpad"] = dpadMap
+        out["buttons"] = buttons
+        out["touch"] = touchList
+        out["touchpad_click"] = touchpadClick
+        out["status"] = statusMap
+        out["raw"] = rawMap
+        out["fields"] = fields
+        out["controls"] = controls
+        if (decoder == "dualsense-bt-simple-0x01") out["simple"] = true
+        return out
     }
 }
 
@@ -248,6 +251,24 @@ object InputDecoder {
             base = 0
         } else {
             return null
+        }
+        // Bluetooth feature reports carry a 4-byte CRC at base+36..base+39 (seed 0xA3 over
+        // [0x05, 36 payload bytes]); USB reports leave those bytes zero and have no CRC.
+        var tailNonZero = false
+        for (i in 36 until 40) {
+            if (feature[base + i].toInt() != 0) {
+                tailNonZero = true
+                break
+            }
+        }
+        if (tailNonZero) {
+            val stored = Crc32.u32le(feature, base + 36)
+            val computed = Crc32.crc32Seeded(
+                Crc32.SEED_FEATURE,
+                byteArrayOf(0x05),
+                feature.copyOfRange(base, base + 36),
+            )
+            if (stored != computed) return null
         }
         fun s(i: Int): Int = Crc32.s16le(feature, base + i * 2)
         return ImuCalibration(
@@ -421,6 +442,7 @@ object InputDecoder {
         val dpad = hatToDpad(hat)
         addButtons(b0, b1, b2, fields, controls, dpad, simple = true)
         fields["buttons2.high_bits_unknown"] = b2 ushr 2
+        fields["buttons2.edge_bits_reported_by_kernel"] = productId == PID_DUALSENSE_EDGE
         addSticks(lx, ly, rx, ry, l2, r2, controls)
         val buttons = collectButtons(b0, b1, b2, dpad, simple = true)
         val touchpadClick = ((b2 ushr 1) and 1) == 1
@@ -529,6 +551,7 @@ object InputDecoder {
         fields["status1"] = status1
         fields["status2"] = status2
         fields["reserved4"] = reserved4
+        fields["calibration_applied"] = calibration != null
         fields.putAll(extraFields)
 
         val controls = LinkedHashMap<String, Any>()
@@ -682,7 +705,6 @@ object InputDecoder {
         controls["meta.ps"] = if ((b2 and 1) == 1) 1 else 0
         controls["touchpad.click"] = if (((b2 ushr 1) and 1) == 1) 1 else 0
         if (simple) {
-            controls["mute"] = 0
             fields["buttons2.high_bits_unknown"] = b2 ushr 2
         }
     }

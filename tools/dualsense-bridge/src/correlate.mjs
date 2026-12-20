@@ -461,19 +461,21 @@ function decodeReportsToSamples(reportsPath, calibration) {
 	const wires = readFixtureWires(reportsPath);
 	const samples = [];
 	let simple = 0;
+	let audioVariant = 0;
 	let firstTicks = null;
 	for (const wire of wires) {
 		const input = decodeInputWire(wire, { calibration });
 		const sample = sampleFromInput(input);
 		if (!sample) {
-			simple++;
+			if (input.audio_variant) audioVariant++;
+			else simple++;
 			continue;
 		}
 		if (firstTicks === null) firstTicks = sample.sensorTicks;
 		const t_ms = ((sample.sensorTicks - firstTicks) >>> 0) / 3000;
 		samples.push({ ...sample, t_ms });
 	}
-	return { samples, reports: wires.length, simple };
+	return { samples, reports: wires.length, simple, audioVariant };
 }
 
 function loadDefaultCalibration() {
@@ -541,6 +543,9 @@ export function measureCorrelate(options = {}) {
 		motionSamples = decoded.samples;
 		notes.push(`motion from fixture ${options.reports}: ${decoded.reports} reports, ${motionSamples.length} IMU samples`);
 		if (decoded.simple > 0) notes.push(`${decoded.simple} Bluetooth simple report(s) skipped (no IMU)`);
+		if (decoded.audioVariant > 0) {
+			notes.push(`${decoded.audioVariant} Bluetooth audio-variant report(s) skipped (no IMU)`);
+		}
 	} else {
 		const deviceOption = options.device === undefined || options.device === null ? "auto" : options.device;
 		const liveDisabled = deviceOption === false || deviceOption === "off" || deviceOption === "none";

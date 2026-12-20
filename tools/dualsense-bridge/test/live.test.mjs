@@ -13,7 +13,7 @@ import {
 } from "../src/live.mjs";
 import { measureCorrelate } from "../src/correlate.mjs";
 import { ForceState } from "../src/force.mjs";
-import { appendCrc32, fromHex, parseCalibration, PS_OUTPUT_CRC_SEED, toHex } from "../src/reports.mjs";
+import { appendCrc32, buildBtFullWireFromUsb, fromHex, parseCalibration, PS_OUTPUT_CRC_SEED, toHex } from "../src/reports.mjs";
 import { fixture, hasAft, hasFfmpeg, runCli, scratchDir, writePulseWav } from "./helpers.mjs";
 
 function writeS16(bytes, offset, value) {
@@ -438,6 +438,106 @@ test("runLiveCapture clamps poll timestamps to the capture timeline on wait over
 function capturedLast(values) {
 	return values[values.length - 1];
 }
+
+test("runLiveCapture skips Bluetooth simple and audio-variant reports", () => {
+	const rumble = { left: 100, right: 50, cycles: 1, on_ms: 8, off_ms: 8 };
+	const usbWire = makeUsbInputReport({ sensorTicks: 3000, gyro: [120, 0, 0], accel: [0, 8192, 0] });
+	const simpleWire = Uint8Array.from([0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0x00, 0x00, 0x00, 0x00]);
+	const audioWire = buildBtFullWireFromUsb(usbWire, { btHeader: 0x02 });
+	const queue = [usbWire, simpleWire, audioWire];
+	let now = 0;
+	const capture = runLiveCapture({
+		rumble,
+		preMs: 0,
+		postMs: 0,
+		pollMs: 4,
+		calibration: null,
+		read: () => (queue.length > 0 ? queue.shift() : null),
+		write: () => {},
+		wait: (ms) => {
+			now += ms;
+		},
+		clock: () => now,
+	});
+	assert.equal(capture.timeline_ms, 16);
+	assert.equal(capture.reports, 3);
+	assert.equal(capture.samples.length, 1);
+	assert.equal(capture.simple_reports, 1);
+	assert.equal(capture.audio_variant_reports, 1);
+	assert.equal(capture.decode_errors.length, 0);
+	assert.equal(capture.samples[0].sensorTicks, 3000);
+});
+
+test("measureCorrelate live capture notes skipped simple and audio-variant reports", () => {
+	const rumble = { left: 100, right: 50, cycles: 1, on_ms: 8, off_ms: 8 };
+	const usbWire = makeUsbInputReport({ sensorTicks: 3000, gyro: [120, 0, 0], accel: [0, 8192, 0] });
+	const simpleWire = Uint8Array.from([0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0x00, 0x00, 0x00, 0x00]);
+	const audioWire = buildBtFullWireFromUsb(usbWire, { btHeader: 0x02 });
+	const queue = [usbWire, simpleWire, audioWire];
+	let now = 0;
+	const report = measureCorrelate({
+		left: 100,
+		right: 50,
+		cycles: 1,
+		on_ms: 8,
+		off_ms: 8,
+		pre_ms: 0,
+		post_ms: 0,
+		device: "auto",
+		liveDeps: {
+			discoverDevices: () => [{ path: "/dev/hidraw-fake", transport: "usb", model: "dualsense", productId: 0x0ce6 }],
+			verifyDevice: () => ({ vendorId: 0x054c, productId: 0x0ce6, transport: "usb", model: "dualsense" }),
+			readFeature: () => makeScaledCalibration(),
+			read: () => (queue.length > 0 ? queue.shift() : null),
+			write: () => {},
+			wait: (ms) => {
+				now += ms;
+			},
+			clock: () => now,
+			pollMs: 4,
+		},
+	});
+	assert.equal(report.source, "live");
+	assert.equal(report.motion.samples, 1);
+	assert.ok(report.notes.some((n) => n.includes("3 reports, 1 IMU samples")));
+	assert.ok(report.notes.some((n) => n.includes("1 Bluetooth simple report(s) skipped (no IMU)")));
+	assert.ok(report.notes.some((n) => n.includes("1 Bluetooth audio-variant report(s) skipped (no IMU)")));
+});
+
+test("measureCorrelate feature 0x05 CRC failure falls back and notes the error", () => {
+	const dir = scratchDir("live-bad-feature-");
+	const fakeNode = path.join(dir, "hidraw97");
+	fs.writeFileSync(fakeNode, "");
+	const rumble = { left: 200, right: 120, cycles: 2, on_ms: 200, off_ms: 200 };
+	const fake = makeFakeDevice(rumble, { preMs: 100, postMs: 100 });
+	const badFeature = makeScaledCalibration();
+	badFeature[40] = 0x01;
+	const report = measureCorrelate({
+		left: 200,
+		right: 120,
+		cycles: 2,
+		on_ms: 200,
+		off_ms: 200,
+		pre_ms: 100,
+		post_ms: 100,
+		device: fakeNode,
+		calibration: parseCalibration(makeScaledCalibration()),
+		liveDeps: {
+			verifyDevice: () => ({ vendorId: 0x054c, productId: 0x0ce6, transport: "usb", model: "dualsense" }),
+			readFeature: () => badFeature,
+			openIo: () => fake.io,
+			wait: fake.wait,
+			clock: fake.clock,
+		},
+	});
+	assert.ok(fake.isClosed());
+	assert.ok(
+		report.notes.some(
+			(n) => n.includes("feature 0x05 read failed") && n.includes("CRC mismatch") && n.includes("fallback to --calibration"),
+		),
+	);
+	assert.ok(report.motion.components.gyro_magnitude_dps.pulse_mean > 1000);
+});
 
 test("measureCorrelate live capture with --audio through real aft CLI", { skip: !hasAft() || !hasFfmpeg() }, () => {
 	const dir = scratchDir("live-audio-");

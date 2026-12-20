@@ -69,8 +69,12 @@ object SpatialDirection {
 
     private fun roundInt(v: Double): Int = Math.floor(v + 0.5).toInt()
 
+    /** ECMAScript `String.prototype.trim`: strips WhiteSpace + LineTerminator, not U+001C..U+001F. */
+    private fun jsTrim(s: String): String =
+        s.trim { ch -> (ch.isWhitespace() && ch.code !in 0x1C..0x1F) || ch == '\uFEFF' }
+
     private fun mapNav(raw: Any?): String? {
-        val s = (raw as? String)?.trim()?.lowercase(Locale.ROOT) ?: return null
+        val s = (raw as? String)?.let { jsTrim(it).lowercase(Locale.ROOT) } ?: return null
         if (s in NAV_SET) return s
         return when (s) {
             "right", "up-right", "down-right" -> "next"
@@ -181,6 +185,26 @@ object SpatialDirection {
         return asMap(sticks[side])
     }
 
+    private fun poseUpsideDown(pitchDeg: Double, rollDeg: Double): Boolean {
+        val yNeg = Math.abs(pitchDeg) > 90.0 || Math.abs(rollDeg) > 90.0
+        if (!yNeg) return false
+        val pitchRad = pitchDeg * (Math.PI / 180.0)
+        val rollRad = rollDeg * (Math.PI / 180.0)
+        val tanP = Math.tan(pitchRad)
+        val tanR = Math.tan(rollRad)
+        val cosTilt = 1.0 / Math.sqrt(1.0 + tanP * tanP + tanR * tanR)
+        return cosTilt >= 0.7
+    }
+
+    private fun isUpsideDown(pose: Map<*, *>?, extensions: Map<*, *>?): Boolean {
+        if (pose?.get("tilt") == "upside down") return true
+        val extTilt = finite(extensions?.get("tilt_from_flat_deg"))
+        if (extTilt != null && extTilt >= 134.42700400080568) return true
+        val pitch = finite(pose?.get("pitch_deg")) ?: 0.0
+        val roll = finite(pose?.get("roll_deg")) ?: 0.0
+        return poseUpsideDown(pitch, roll)
+    }
+
     private fun rightStickZoom(stick: Map<*, *>?): Double {
         if (stick == null) return 0.0
         val x = finite(stick["x"])
@@ -197,7 +221,7 @@ object SpatialDirection {
 
     private fun normalizeMode(mode: String?): String {
         if (mode == null) return "auto"
-        val m = mode.trim().lowercase(Locale.ROOT)
+        val m = jsTrim(mode).lowercase(Locale.ROOT)
         if (m.isEmpty()) return "auto"
         if (m !in MODE_SET) throw invalid("unknown mode \"$mode\"")
         return m
@@ -221,8 +245,21 @@ object SpatialDirection {
         if (!value.isFinite()) return "null"
         if (value == 0.0) return "0"
         val negative = value < 0.0
-        val raw = java.lang.Double.toString(Math.abs(value))
-        val decimal = java.math.BigDecimal(raw).stripTrailingZeros()
+        val abs = Math.abs(value)
+        val decimal = if (abs < java.lang.Double.MIN_NORMAL) {
+            val exact = java.math.BigDecimal(abs)
+            var shortest: java.math.BigDecimal? = null
+            for (p in 1..17) {
+                val rounded = exact.round(java.math.MathContext(p, java.math.RoundingMode.HALF_EVEN))
+                if (rounded.toDouble() == abs) {
+                    shortest = rounded
+                    break
+                }
+            }
+            (shortest ?: java.math.BigDecimal(java.lang.Double.toString(abs))).stripTrailingZeros()
+        } else {
+            java.math.BigDecimal(java.lang.Double.toString(abs)).stripTrailingZeros()
+        }
         val digits = decimal.unscaledValue().abs().toString()
         val n = digits.length - decimal.scale()
         val body = when {
@@ -386,7 +423,7 @@ object SpatialDirection {
         val pose = asMap(snap["pose"])
         val pitch = finite(pose?.get("pitch_deg")) ?: 0.0
         val roll = finite(pose?.get("roll_deg")) ?: 0.0
-        val upsideDown = pose?.get("tilt") == "upside down"
+        val upsideDown = isUpsideDown(pose, asMap(snap["extensions"]))
         val tiltPan = panOffset(pitch, roll, upsideDown)
         val focalX = clamp01(baseX + tiltPan.first)
         val focalY = clamp01(baseY + tiltPan.second)

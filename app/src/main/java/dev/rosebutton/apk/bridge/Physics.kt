@@ -178,6 +178,10 @@ class PhysicsWindow(windowMs: Int = Physics.DEFAULT_WINDOW_MS) {
 
     @Synchronized
     fun add(sample: MotionSample) {
+        if (samples.isNotEmpty()) {
+            val delta = (sample.sensorTicks - samples.last().sensorTicks) and 0xFFFFFFFFL
+            if (delta > 0x80000000L) return
+        }
         samples.addLast(sample)
         val newest = sample.sensorTicks
         val maxTicks = windowMs.toLong() * 3000L

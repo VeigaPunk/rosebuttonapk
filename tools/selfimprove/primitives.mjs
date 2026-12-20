@@ -3,6 +3,9 @@
 // replacement, added property, removed property or accessor/attribute change on the snapshotted
 // builtins/prototypes (or listed globals) is reported as a tamper reason. Zero dependencies.
 
+import crypto, { Hash as CryptoHash } from "node:crypto";
+import { types as utilTypes } from "node:util";
+
 const reflectOwnKeys = Reflect.ownKeys;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const getPrototypeOf = Object.getPrototypeOf;
@@ -111,6 +114,12 @@ const SNAPSHOT_TARGETS = [
   ["Buffer", Buffer],
   ["Buffer.prototype", Buffer.prototype],
   ["performance", globalThis.performance],
+  ["crypto", crypto],
+  ["createHash", crypto.createHash],
+  ["Hash", CryptoHash],
+  ["Hash.prototype", CryptoHash.prototype],
+  ["util.types", utilTypes],
+  ["util.types.isProxy", utilTypes.isProxy],
 ];
 
 if (typedArrayPrototype !== null && typeof typedArrayPrototype === "object") {

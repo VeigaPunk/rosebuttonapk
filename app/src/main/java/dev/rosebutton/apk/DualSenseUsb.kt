@@ -158,7 +158,15 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
             val buf = ByteArray(41)
             val n = conn.controlTransfer(0xA1, 0x01, (0x03 shl 8) or 0x05, chosen.id, buf, 41, 500)
             if (n >= 40) {
-                val ok = runtime.applyCalibrationBytes(if (n >= 41) buf else buf.copyOf(n))
+                val bytes = if (n >= 41) buf.copyOf(41) else buf.copyOf(n)
+                // USB feature report 0x05 has no CRC: bytes 37..40 (with report id) or 36..39
+                // (40-byte payload) are unknown/padding. Zero them so InputDecoder does not
+                // misread USB padding as a Bluetooth feature CRC (kernel validates BT only).
+                val tailStart = if (bytes.size == 41) 37 else 36
+                if (bytes.size == 41 || bytes.size == 40) {
+                    for (i in tailStart until tailStart + 4) bytes[i] = 0
+                }
+                val ok = runtime.applyCalibrationBytes(bytes)
                 if (!ok) runtime.noteCalibrationFailure("feature report 0x05 invalid")
             } else {
                 runtime.noteCalibrationFailure("feature report 0x05 unavailable")

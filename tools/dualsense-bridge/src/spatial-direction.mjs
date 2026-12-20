@@ -60,6 +60,28 @@ const round2 = (v) => cleanZero(Math.floor(v * 100 + 0.5) / 100);
 const roundInt = (v) => Math.floor(v + 0.5);
 const sqrtMag = (x, y) => Math.sqrt(x * x + y * y);
 
+const EXT_UPSIDE_DOWN_DEG = 134.42700400080568;
+
+function poseUpsideDown(pitchDeg, rollDeg) {
+	const yNeg = Math.abs(pitchDeg) > 90 || Math.abs(rollDeg) > 90;
+	if (!yNeg) return false;
+	const pitchRad = pitchDeg * (Math.PI / 180.0);
+	const rollRad = rollDeg * (Math.PI / 180.0);
+	const tanP = Math.tan(pitchRad);
+	const tanR = Math.tan(rollRad);
+	const cosTilt = 1 / Math.sqrt(1 + tanP * tanP + tanR * tanR);
+	return cosTilt >= 0.7;
+}
+
+function isUpsideDown(pose, extensions) {
+	if (pose?.tilt === "upside down") return true;
+	const extTilt = finiteNumber(extensions?.tilt_from_flat_deg);
+	if (extTilt !== null && extTilt >= EXT_UPSIDE_DOWN_DEG) return true;
+	const pitch = finiteNumber(pose?.pitch_deg) ?? 0;
+	const roll = finiteNumber(pose?.roll_deg) ?? 0;
+	return poseUpsideDown(pitch, roll);
+}
+
 function mapNav(raw) {
 	if (typeof raw !== "string") return null;
 	const s = raw.trim().toLowerCase();
@@ -294,7 +316,7 @@ export function direction(snapshot, targetWidth, targetHeight, touch = null, mod
 	const pose = asMap(snap.pose);
 	const pitch = finiteNumber(pose?.pitch_deg) ?? 0;
 	const roll = finiteNumber(pose?.roll_deg) ?? 0;
-	const upsideDown = pose?.tilt === "upside down";
+	const upsideDown = isUpsideDown(pose, asMap(snap.extensions));
 	const tiltPan = panOffset(pitch, roll, upsideDown);
 	const focalX = clamp01(baseX + tiltPan.x);
 	const focalY = clamp01(baseY + tiltPan.y);

@@ -1,0 +1,80 @@
+{
+  "name": "20-upside-down-extension-geometry-square",
+  "description": "Missing tilt string with extension tilt_from_flat_deg >= degrees(acos(-0.7)) zeroes pan",
+  "input": {
+    "snapshot": {
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -146.98,
+        "roll_deg": 20.56
+      },
+      "extensions": {
+        "tilt_from_flat_deg": 143.13
+      }
+    },
+    "target": {
+      "width": 1080,
+      "height": 1080
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "dualsense",
+    "focal": {
+      "x": 0.5,
+      "y": 0.5
+    },
+    "crop": {
+      "x": 270,
+      "y": 270,
+      "w": 540,
+      "h": 540
+    },
+    "zoom": 2,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": null,
+    "target": {
+      "width": 1080,
+      "height": 1080
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"dualsense\",\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":270,\"y\":270,\"w\":540,\"h\":540},\"zoom\":2,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"target\":{\"width\":1080,\"height\":1080}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "crop": {
+        "x": 270,
+        "y": 270,
+        "w": 540,
+        "h": 540
+      },
+      "zoom": 2,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": null,
+      "source": "dualsense"
+    },
+    "snapshot": {
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -146.98,
+        "roll_deg": 20.56
+      },
+      "extensions": {
+        "tilt_from_flat_deg": 143.13
+      }
+    }
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":270,\"y\":270,\"w\":540,\"h\":540},\"zoom\":2,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"source\":\"dualsense\"},\"snapshot\":{\"reports\":50,\"pose\":{\"pitch_deg\":-146.98,\"roll_deg\":20.56},\"extensions\":{\"tilt_from_flat_deg\":143.13}}}"
+}
