@@ -16,8 +16,8 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
-const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r3/evidence/direction-media-verify.json';
-const DEFAULT_SCRATCH = process.env.RBAPK_TMP || '/fast/scratch/rbx-r3/tmp';
+const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r4/evidence/direction-media-verify.json';
+const DEFAULT_SCRATCH = process.env.RBAPK_TMP || '/fast/scratch/rbx-r4/tmp';
 const DEFAULT_YTCHAN_DIR = process.env.YTCHAN_DIR || '/home/vgpnk/Projects/ytchan';
 const DEFAULT_ANDROID_HOME = process.env.ANDROID_HOME || '/home/vgpnk/Android/Sdk';
 const SCHEMA = 'rosebutton.verify.direction-media.v1';
@@ -630,17 +630,91 @@ function startAmrMockServer(ledgerPath) {
   });
 }
 
+function prepareReferencePng(dir, name) {
+  const rel = ['fixtures/image/small-rgba.png', 'app/src/main/assets/rosebuttonxxt/sample.png']
+    .find((candidate) => fs.existsSync(path.join(root, candidate)));
+  if (!rel) return null;
+  const dest = path.join(dir, name);
+  fs.copyFileSync(path.join(root, rel), dest);
+  return dest;
+}
+
+function startUploadMockServer() {
+  const state = {
+    requests: [],
+    assetId: 'asset-upload-1',
+  };
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks);
+      const bodyText = raw.toString('utf8');
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const entry = {
+        method: req.method || 'GET',
+        path: url.pathname,
+        query: url.search,
+        has_authorization: Object.prototype.hasOwnProperty.call(req.headers, 'authorization'),
+        auth: typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer '),
+        idempotency_key: typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : null,
+        content_type: typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : null,
+        body_bytes: raw.length,
+        body_sha256: sha256(raw),
+      };
+      if (req.method === 'POST') {
+        try {
+          entry.body_json = JSON.parse(bodyText);
+        } catch {
+          entry.body_json = null;
+        }
+      }
+      state.requests.push(entry);
+      const send = (status, payload) => {
+        const buf = Buffer.from(JSON.stringify(payload));
+        res.writeHead(status, {
+          'Content-Type': 'application/json',
+          'Content-Length': String(buf.length),
+          'Connection': 'close',
+        });
+        res.end(buf);
+      };
+      const port = server.address().port;
+      if (req.method === 'POST' && url.pathname === '/api/v1/media/uploads') {
+        send(201, {
+          asset_id: state.assetId,
+          upload_url: `http://127.0.0.1:${port}/upload/${state.assetId}?sig=test`,
+        });
+      } else if (req.method === 'PUT' && url.pathname === `/upload/${state.assetId}`) {
+        send(200, { ok: true });
+      } else if (req.method === 'POST' && url.pathname === `/api/v1/media/uploads/${state.assetId}/commit`) {
+        send(200, { status: 'ready', asset_id: state.assetId });
+      } else if (req.method === 'POST' && url.pathname === '/api/v1/media/images/edits') {
+        send(202, { task_id: 'img-edit-task', status: 'queued' });
+      } else {
+        send(404, { error: { code: 'not_found' } });
+      }
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, port: server.address().port, state });
+    });
+  });
+}
+
 async function checkMediaMockMatrix(scratchDir) {
   const catalogRel = ['app/src/main/assets/studio/models.json', 'web/studio/models.json']
     .find((rel) => fs.existsSync(path.join(root, rel)));
   if (!catalogRel) {
-    return record('mediaMockMatrix', 'FAIL', 'bundled catalog app/src/main/assets/studio/models.json / web/studio/models.json missing');
+    return { entry: record('mediaMockMatrix', 'FAIL', 'bundled catalog app/src/main/assets/studio/models.json / web/studio/models.json missing') };
   }
   let catalog;
   try {
     catalog = readJson(path.join(root, catalogRel));
   } catch (error) {
-    return record('mediaMockMatrix', 'FAIL', `cannot parse ${catalogRel}: ${error.message}`);
+    return { entry: record('mediaMockMatrix', 'FAIL', `cannot parse ${catalogRel}: ${error.message}`) };
   }
   const models = Array.isArray(catalog.models) ? catalog.models : [];
   const counts = {};
@@ -651,41 +725,47 @@ async function checkMediaMockMatrix(scratchDir) {
   for (const [kind, expected] of Object.entries(EXPECTED_KIND_COUNTS)) {
     if (counts[kind] !== expected) preFailures.push(`bundled catalog ${kind}=${counts[kind]} (expected ${expected})`);
   }
-  if (preFailures.length) return record('mediaMockMatrix', 'FAIL', preFailures.join('; '), { catalog: catalogRel, kind_counts: counts });
+  if (preFailures.length) return { entry: record('mediaMockMatrix', 'FAIL', preFailures.join('; '), { catalog: catalogRel, kind_counts: counts }) };
 
   let jarInfo;
   try {
     jarInfo = ensureHarnessJar(scratchDir);
   } catch (error) {
-    return record('mediaMockMatrix', 'FAIL', error.message);
+    return { entry: record('mediaMockMatrix', 'FAIL', error.message) };
   }
 
   const runDir = path.join(scratchDir, 'amr-mock-matrix');
   fs.rmSync(runDir, { recursive: true, force: true });
   fs.mkdirSync(runDir, { recursive: true });
+  const referencePath = prepareReferencePng(runDir, 'reference-small-rgba.png');
+  const maskPath = prepareReferencePng(runDir, 'mask-small-rgba.png');
+  const markupPath = prepareReferencePng(runDir, 'markup-small-rgba.png');
+  if (!referencePath || !maskPath || !markupPath) {
+    return { entry: record('mediaMockMatrix', 'FAIL', 'reference PNG fixture missing (fixtures/image/small-rgba.png or app/src/main/assets/rosebuttonxxt/sample.png)') };
+  }
   const resultPath = path.join(runDir, 'result.json');
   const ledgerPath = path.join(runDir, 'tasks', 'budget-ledger.json');
   const mock = await startAmrMockServer(ledgerPath);
   let harnessResult = null;
   try {
     const baseUrl = `http://127.0.0.1:${mock.port}/api/v1/media`;
-    harnessResult = await runHarnessAsync(jarInfo, ['amr', path.join(root, catalogRel), runDir, baseUrl, resultPath]);
+    harnessResult = await runHarnessAsync(jarInfo, ['amr', path.join(root, catalogRel), runDir, baseUrl, resultPath, referencePath, maskPath, markupPath]);
   } finally {
     await new Promise((resolve) => mock.server.close(resolve));
   }
 
   const failures = [];
   if (harnessResult.timedOut || harnessResult.code !== 0) {
-    return record('mediaMockMatrix', 'FAIL', `host media harness failed (exit ${harnessResult.code ?? harnessResult.error ?? harnessResult.signal}): ${clip(harnessResult.stderr || harnessResult.stdout, 1500)}`, {
+    return { entry: record('mediaMockMatrix', 'FAIL', `host media harness failed (exit ${harnessResult.code ?? harnessResult.error ?? harnessResult.signal}): ${clip(harnessResult.stderr || harnessResult.stdout, 1500)}`, {
       command: harnessResult.command,
       harness_compiled: jarInfo.compiled,
-    });
+    }) };
   }
   let result;
   try {
     result = readJson(resultPath);
   } catch (error) {
-    return record('mediaMockMatrix', 'FAIL', `harness produced no parseable result: ${error.message}`, { stderr: clip(harnessResult.stderr, 1000) });
+    return { entry: record('mediaMockMatrix', 'FAIL', `harness produced no parseable result: ${error.message}`, { stderr: clip(harnessResult.stderr, 1000) }) };
   }
   const dryRuns = Array.isArray(result.dryRuns) ? result.dryRuns : [];
   const dryKinds = new Set(dryRuns.map((entry) => entry.kind));
@@ -729,6 +809,10 @@ async function checkMediaMockMatrix(scratchDir) {
   if (posts.some((p) => p.auth !== true)) failures.push('POST missing Bearer auth');
   if (posts.some((p) => !p.idempotency_key)) failures.push('POST missing Idempotency-Key');
   if (posts.length === 2 && posts[0].idempotency_key === posts[1].idempotency_key) failures.push('POST Idempotency-Key reused');
+  if (posts.length === 2 && ledger.length === 2) {
+    if (ledger[0].idempotency_key !== posts[0].idempotency_key) failures.push('ledger[0] idempotency_key != POST #1 header');
+    if (ledger[1].idempotency_key !== posts[1].idempotency_key) failures.push('ledger[1] idempotency_key != POST #2 header');
+  }
   const pre = mock.state.preSubmitLedger;
   const preEntries = Array.isArray(pre?.ledger) ? pre.ledger : [];
   if (preEntries.length !== 1 || preEntries[0].status !== 'submitting') {
@@ -740,8 +824,9 @@ async function checkMediaMockMatrix(scratchDir) {
   if (mock.state.requests.some((r) => r.method !== 'POST')) failures.push('unexpected non-POST loopback request during dry-run/budget matrix');
   if (JSON.stringify(result).includes('sk-test-host-verify')) failures.push('fake API key echoed into harness result');
 
+  let entry;
   if (failures.length) {
-    return record('mediaMockMatrix', 'FAIL', failures.slice(0, 8).join(' | '), {
+    entry = record('mediaMockMatrix', 'FAIL', failures.slice(0, 8).join(' | '), {
       failures: failures.slice(0, 30),
       dry_runs: dryRuns.length,
       kinds: [...dryKinds].sort(),
@@ -751,20 +836,232 @@ async function checkMediaMockMatrix(scratchDir) {
       harness_compiled: jarInfo.compiled,
       harness_command: harnessResult.command,
     });
+  } else {
+    entry = record(
+      'mediaMockMatrix',
+      'PASS',
+      `${dryRuns.length}/${models.length} dry-runs across 8 kinds; loopback POSTs=${mock.state.posts} (budget_required + budget_exceeded + null-estimate fail-closed refused pre-POST); pre-submit ledger status=submitting -> submitted -> outcome_unknown stop gate`,
+      {
+        catalog: catalogRel,
+        kind_counts: counts,
+        dry_runs: dryRuns.length,
+        routes: Object.fromEntries([...new Set(dryRuns.map((d) => `${d.kind}:${d.route}`))].sort().map((v) => v.split(':', 2))),
+        loopback_posts: mock.state.posts,
+        pre_submit_ledger: pre,
+        ledger_after: result.ledger_after,
+        null_estimate_refusal: result.null_estimate_refusal,
+        harness_compiled: jarInfo.compiled,
+        harness_cache_key: jarInfo.key,
+      },
+    );
+  }
+  return { entry, result, jarInfo, harnessResult, referencePath, maskPath, markupPath, catalogRel, models, counts, mock };
+}
+
+function checkImageEditsDryRun(matrix) {
+  if (!matrix || !matrix.result) {
+    return record('imageEditsDryRun', 'FAIL', `cannot validate edits dry-run: mediaMockMatrix produced no harness result (${matrix?.entry?.detail ?? 'unknown'})`);
+  }
+  const { result, referencePath, maskPath, markupPath, jarInfo } = matrix;
+  const edit = result.image_edit_dry_run;
+  const maskOnly = result.mask_without_reference;
+  const failures = [];
+  if (!isPlainObject(edit)) {
+    failures.push('image_edit_dry_run missing from harness result');
+  } else {
+    if (edit.ok !== true || edit.dryRun !== true) failures.push(`ok=${edit.ok} dryRun=${edit.dryRun}`);
+    if (edit.kind !== 'image') failures.push(`kind=${edit.kind}`);
+    if (edit.route !== 'POST /api/v1/media/images/edits') failures.push(`route=${edit.route}`);
+    const uploads = Array.isArray(edit.uploads) ? edit.uploads : null;
+    if (!uploads) {
+      failures.push('uploads not an array');
+    } else {
+      if (!sameArray(uploads, [referencePath, maskPath, markupPath])) {
+        failures.push(`uploads=${JSON.stringify(uploads)} (expected [reference, mask, markup])`);
+      }
+    }
+    const body = edit.body;
+    if (!isPlainObject(body)) {
+      failures.push('body not an object');
+    } else {
+      if (!sameArray(body.images, [referencePath])) failures.push(`body.images=${JSON.stringify(body.images)} (expected [reference path])`);
+      if (body.mask_asset_id !== maskPath) failures.push(`body.mask_asset_id=${JSON.stringify(body.mask_asset_id)} (expected mask path)`);
+      if (body.markup_asset_id !== markupPath) failures.push(`body.markup_asset_id=${JSON.stringify(body.markup_asset_id)} (expected markup path)`);
+      if (typeof result.image_edit_dry_run_model === 'string' && body.model !== result.image_edit_dry_run_model) {
+        failures.push(`body.model=${body.model} (expected ${result.image_edit_dry_run_model})`);
+      }
+    }
+  }
+  if (!isPlainObject(maskOnly)) {
+    failures.push('mask_without_reference missing from harness result');
+  } else {
+    if (maskOnly.ok !== false) failures.push(`mask_without_reference ok=${maskOnly.ok} (expected false)`);
+    if (maskOnly.code !== 'E_ARGUMENT') failures.push(`mask_without_reference code=${maskOnly.code} (expected E_ARGUMENT)`);
+  }
+  if (failures.length) {
+    return record('imageEditsDryRun', 'FAIL', failures.slice(0, 8).join(' | '), {
+      failures,
+      edit_dry_run: edit ?? null,
+      mask_without_reference: maskOnly ?? null,
+      harness_compiled: jarInfo?.compiled ?? null,
+    });
   }
   return record(
-    'mediaMockMatrix',
+    'imageEditsDryRun',
     'PASS',
-    `${dryRuns.length}/${models.length} dry-runs across 8 kinds; loopback POSTs=${mock.state.posts} (budget_required + budget_exceeded + null-estimate fail-closed refused pre-POST); pre-submit ledger status=submitting -> submitted -> outcome_unknown stop gate`,
+    `explicit edits dry-run ${edit.route} (model ${result.image_edit_dry_run_model}); body.images/mask_asset_id/markup_asset_id carry local reference paths with 3 upload slots; mask-without-reference rejected E_ARGUMENT`,
     {
-      catalog: catalogRel,
-      kind_counts: counts,
-      dry_runs: dryRuns.length,
-      routes: Object.fromEntries([...new Set(dryRuns.map((d) => `${d.kind}:${d.route}`))].sort().map((v) => v.split(':', 2))),
-      loopback_posts: mock.state.posts,
-      pre_submit_ledger: pre,
+      edit_dry_run: {
+        model: result.image_edit_dry_run_model ?? null,
+        route: edit.route,
+        uploads: edit.uploads.length,
+        body: edit.body,
+      },
+      mask_without_reference: maskOnly,
+      harness_compiled: jarInfo?.compiled ?? null,
+    },
+  );
+}
+
+async function checkSignedUploadLoopback(scratchDir) {
+  const catalogRel = ['app/src/main/assets/studio/models.json', 'web/studio/models.json']
+    .find((rel) => fs.existsSync(path.join(root, rel)));
+  if (!catalogRel) {
+    return record('signedUploadLoopback', 'FAIL', 'bundled catalog app/src/main/assets/studio/models.json / web/studio/models.json missing');
+  }
+  let jarInfo;
+  try {
+    jarInfo = ensureHarnessJar(scratchDir);
+  } catch (error) {
+    return record('signedUploadLoopback', 'FAIL', error.message);
+  }
+  const runDir = path.join(scratchDir, 'amr-upload-loopback');
+  fs.rmSync(runDir, { recursive: true, force: true });
+  fs.mkdirSync(runDir, { recursive: true });
+  const referencePath = prepareReferencePng(runDir, 'reference-small-rgba.png');
+  if (!referencePath) {
+    return record('signedUploadLoopback', 'FAIL', 'reference PNG fixture missing (fixtures/image/small-rgba.png or app/src/main/assets/rosebuttonxxt/sample.png)');
+  }
+  const referenceBytes = fs.readFileSync(referencePath);
+  const referenceSha = sha256(referenceBytes);
+  const resultPath = path.join(runDir, 'result.json');
+  const mock = await startUploadMockServer();
+  let harnessResult = null;
+  try {
+    const baseUrl = `http://127.0.0.1:${mock.port}/api/v1/media`;
+    harnessResult = await runHarnessAsync(jarInfo, ['upload', path.join(root, catalogRel), runDir, baseUrl, resultPath, referencePath]);
+  } finally {
+    await new Promise((resolve) => mock.server.close(resolve));
+  }
+  if (harnessResult.timedOut || harnessResult.code !== 0) {
+    return record('signedUploadLoopback', 'FAIL', `host media upload harness failed (exit ${harnessResult.code ?? harnessResult.error ?? harnessResult.signal}): ${clip(harnessResult.stderr || harnessResult.stdout, 1500)}`, {
+      command: harnessResult.command,
+      harness_compiled: jarInfo.compiled,
+    });
+  }
+  let result;
+  try {
+    result = readJson(resultPath);
+  } catch (error) {
+    return record('signedUploadLoopback', 'FAIL', `harness produced no parseable result: ${error.message}`, { stderr: clip(harnessResult.stderr, 1000) });
+  }
+  const failures = [];
+  if (result.settings?.ok !== true || result.settings?.openDesign?.hasApiKey !== true) failures.push('settings did not accept loopback baseUrl + fake key');
+  if (result.upload_submit?.ok !== true) failures.push(`upload_submit=${JSON.stringify(result.upload_submit)}`);
+  else {
+    if (result.upload_submit.task_id !== 'img-edit-task') failures.push(`upload_submit.task_id=${result.upload_submit.task_id}`);
+    if (result.upload_submit.kind !== 'image') failures.push(`upload_submit.kind=${result.upload_submit.kind}`);
+  }
+  const requests = mock.state.requests;
+  const expectedOrder = [
+    ['POST', '/api/v1/media/uploads'],
+    ['PUT', '/upload/asset-upload-1'],
+    ['POST', '/api/v1/media/uploads/asset-upload-1/commit'],
+    ['POST', '/api/v1/media/images/edits'],
+  ];
+  if (requests.length !== expectedOrder.length) {
+    failures.push(`upload loopback requests=${requests.length} (expected ${expectedOrder.length}: create, PUT, commit, edit submit)`);
+  }
+  expectedOrder.forEach(([method, requestPath], index) => {
+    const entry = requests[index];
+    if (!entry) {
+      failures.push(`missing request #${index + 1}: ${method} ${requestPath}`);
+      return;
+    }
+    if (entry.method !== method || entry.path !== requestPath) {
+      failures.push(`request #${index + 1}=${entry.method} ${entry.path} (expected ${method} ${requestPath})`);
+    }
+  });
+  const create = requests[0];
+  const put = requests[1];
+  const commit = requests[2];
+  const submit = requests[3];
+  if (create) {
+    if (create.auth !== true) failures.push('upload create missing Bearer auth');
+    if (!isPlainObject(create.body_json)) failures.push('upload create body missing/invalid JSON');
+    else {
+      if (create.body_json.mime_type !== 'image/png') failures.push(`upload create mime_type=${create.body_json.mime_type}`);
+      if (create.body_json.size_bytes !== referenceBytes.length) failures.push(`upload create size_bytes=${create.body_json.size_bytes} (expected ${referenceBytes.length})`);
+    }
+  }
+  if (put) {
+    if (put.has_authorization !== false) failures.push('signed PUT carried an Authorization header');
+    if (put.auth !== false) failures.push('signed PUT carried Bearer Authorization');
+    if (put.idempotency_key !== null) failures.push(`signed PUT carried Idempotency-Key=${put.idempotency_key}`);
+    if (put.query !== '?sig=test') failures.push(`signed PUT query=${put.query} (expected ?sig=test)`);
+    if (put.content_type !== 'image/png') failures.push(`signed PUT Content-Type=${put.content_type}`);
+    if (put.body_bytes !== referenceBytes.length) failures.push(`signed PUT bytes=${put.body_bytes} (expected ${referenceBytes.length})`);
+    if (put.body_sha256 !== referenceSha) failures.push(`signed PUT sha256=${put.body_sha256} (expected ${referenceSha})`);
+  }
+  if (commit) {
+    if (commit.auth !== true) failures.push('upload commit missing Bearer auth');
+  }
+  if (submit) {
+    if (submit.auth !== true) failures.push('edit submit missing Bearer auth');
+    if (!submit.idempotency_key) failures.push('edit submit missing Idempotency-Key');
+    const body = submit.body_json;
+    if (!isPlainObject(body)) {
+      failures.push('edit submit body missing/invalid JSON');
+    } else {
+      const images = Array.isArray(body.images) ? body.images : null;
+      if (!images || !sameArray(images, ['asset-upload-1'])) failures.push(`edit submit body.images=${JSON.stringify(body.images)} (expected ["asset-upload-1"])`);
+      if (JSON.stringify(body).includes('$upload:')) failures.push('edit submit body still contains $upload placeholder');
+    }
+  }
+  const postKeys = [create, commit, submit].map((entry) => entry?.idempotency_key).filter(Boolean);
+  if (new Set(postKeys).size !== postKeys.length) failures.push('upload POST Idempotency-Key reused');
+  const ledger = Array.isArray(result.ledger_after?.ledger) ? result.ledger_after.ledger : [];
+  if (ledger.length !== 1 || ledger[0].status !== 'submitted' || ledger[0].task_id !== 'img-edit-task') {
+    failures.push(`upload ledger=${JSON.stringify(result.ledger_after)}`);
+  } else if (submit && ledger[0].idempotency_key !== submit.idempotency_key) {
+    failures.push('upload ledger idempotency_key != edit submit header');
+  }
+  if (JSON.stringify(result).includes('sk-test-host-verify')) failures.push('fake API key echoed into harness result');
+  if (JSON.stringify(requests).includes('sk-test-host-verify')) failures.push('fake API key echoed into upload requests');
+
+  if (failures.length) {
+    return record('signedUploadLoopback', 'FAIL', failures.slice(0, 8).join(' | '), {
+      failures,
+      requests,
+      upload_submit: result.upload_submit ?? null,
+      ledger_after: result.ledger_after ?? null,
+      harness_compiled: jarInfo.compiled,
+      harness_command: harnessResult.command,
+    });
+  }
+  return record(
+    'signedUploadLoopback',
+    'PASS',
+    'upload create/commit/edit-submit authenticated (submit carries Idempotency-Key); signed PUT has no Authorization/Idempotency-Key and bytes/sha256 match; submit body.images=[asset-upload-1] (no $upload placeholder); task=img-edit-task',
+    {
+      upload_flow: {
+        create: { path: create.path, auth: create.auth, idempotency_key_present: Boolean(create.idempotency_key) },
+        put: { path: put.path, query: put.query, auth: put.auth, idempotency_key: put.idempotency_key, bytes: put.body_bytes, sha256: put.body_sha256 },
+        commit: { path: commit.path, auth: commit.auth, idempotency_key_present: Boolean(commit.idempotency_key) },
+        submit: { path: submit.path, auth: submit.auth, idempotency_key_present: Boolean(submit.idempotency_key), body: submit.body_json },
+      },
+      upload_submit: result.upload_submit,
       ledger_after: result.ledger_after,
-      null_estimate_refusal: result.null_estimate_refusal,
       harness_compiled: jarInfo.compiled,
       harness_cache_key: jarInfo.key,
     },
@@ -1039,7 +1336,9 @@ async function main() {
   console.log(`rosebuttonapk direction/media verification (root: ${root})`);
   try {
     checkDirectionCatalog();
-    await checkMediaMockMatrix(scratchDir);
+    const matrix = await checkMediaMockMatrix(scratchDir);
+    checkImageEditsDryRun(matrix);
+    await checkSignedUploadLoopback(scratchDir);
     checkMediaParity(scratchDir);
   } catch (error) {
     record('directionMediaUnexpectedError', 'FAIL', `${error.stack || error.message}`);

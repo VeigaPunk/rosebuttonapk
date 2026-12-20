@@ -1,10 +1,17 @@
 # Measurement: rumble vs. motion / stereo correlation on rosebuttonapk
 
+> **Citation note:** stale `CONTRACT.md:<line>` anchors below refer to the historical
+> `profiles-docs` worktree; use the corresponding CONTRACT section names. Dead
+> `/fast/scratch/rosebuttonapk/recon*` paths were removed; surviving evidence is under
+> `/fast/scratch/rbx-r3/evidence/` and `/fast/scratch/rbx-r4/`. See the measured live results
+> subsection in §6.
+
 This document specifies the exact procedure for measuring how DualSense classic rumble drives the
 controller's native measurement components (motion axes + stereo audio channels) on rosebuttonapk.
 Normative source: `CONTRACT.md` §1 (wire format, commands, physics), §2 (host bridge tool, AFT
 integration, correlation report, Android APK), §4 (transport topology). Design reference:
-`/fast/scratch/rosebuttonapk/recon/CorrelationMath.md`. Recon evidence:
+old `/fast/scratch/rosebuttonapk/recon/CorrelationMath.md` (removed scratch path; surviving
+evidence under `/fast/scratch/rbx-r3/evidence/`). Recon evidence:
 `ProbeAftAudio.md`, `DualSenseProtocol.md`, `AndypipBridge.md`, `ProbeHostDualSense.md`,
 `AndypipVanilla.md`.
 
@@ -52,7 +59,10 @@ Two observation paths exist:
 2. **Fixture / simulate fallback**: `--reports <hexfile>` replay of stored input reports, or
    `--simulate` deterministic synthetic reports; the APK exposes `measureDemo()` which returns a
    deterministic simulated correlation report [SOURCE: `CONTRACT.md:312, 401`]. These paths prove
-   parsing/analysis math only, never physical motor-to-sensor coupling (§7).
+   parsing/analysis math only. Physical motor-to-sensor coupling was measured live on
+   2026-12-16 (`hidraw12`: r=0.8675 @ 100 ms accel variance, gyro r=0.422 @ 90 ms) and via the
+   2026-12-19 read-only relay (`/fast/scratch/rbx-r3/evidence/live-dualsense.json`), not in the
+   synthetic path; no DualSense is attached now.
 
 ---
 
@@ -561,7 +571,14 @@ denominator `0` → `0` (the design-reference convention) [MEASURED: `stereoBala
 
 ---
 
-## 6. Live hardware procedure (implemented; hardware run pending — no DualSense attached currently)
+## 6. Live hardware procedure (implemented; measured 2026-12-16 and 2026-12-19, not re-verified now — no DualSense attached currently)
+
+> **Measured live results (2026-12-16 USB hidraw12; 2026-12-19 relay):** [MEASURED] 2026-12-16
+> USB `hidraw12`: 501 reports, rumble↔motion correlation r=0.8675 @ 100 ms
+> (`accel_variance_g2`), gyro r=0.422 @ 90 ms. [MEASURED] 2026-12-19 read-only relay
+> `/fast/scratch/rbx-r3/evidence/live-dualsense.json`: PASS, 250 reports captured at
+> 250.43 Hz, `/spatial` matches reference. `lsusb` currently shows no Sony device, so live paths
+> are recorded history and are not re-verified in this round.
 
 ### 6.1 Discovery and permissions
 
@@ -985,14 +1002,16 @@ Cleanup checklist:
 
 ## Sources cited
 
-- `CONTRACT.md` (worktree `profiles-docs`): §1 lines 58-280, §2 lines 282-413, §4 lines 490-501.
+- `CONTRACT.md` sections (historical line anchors from the `profiles-docs` worktree are stale;
+  cite by section name): §1 Product/state, §2 HTTP/JS, §4 profile grammar.
 - `/home/vgpnk/Projects/rosebutton-agent/src/pad/measure.ts:4-6, 61-96, 110-135`.
 - `/fast/scratch/rosebuttonapk/recon/CorrelationMath.md` (§3-§9 design/math reference; note
   window/lag/schema differences from normative `CONTRACT.md`).
 - `/fast/scratch/rosebuttonapk/recon/ProbeAftAudio.md` (AFT measured facts, exit codes, extract
   behavior, capture offset/attenuation, `aft_mic` description anomaly, `parec` truncation).
-- `/fast/scratch/rosebuttonapk/recon/DualSenseProtocol.md` (input/output/feature 0x05 framing,
-  CRC seeds, valid flags, BT header conflict, calibration math).
+- Old `/fast/scratch/rosebuttonapk/recon/DualSenseProtocol.md` (removed scratch path; surviving
+  recon/evidence lives under `/fast/scratch/rbx-r3/evidence/`): input/output/feature 0x05
+  framing, CRC seeds, valid flags, BT header conflict, calibration math.
 - `/fast/scratch/rosebuttonapk/recon/ProbeHostDualSense.md` (no attached DualSense, BT connect
   failure, udev rules, Node FFI/`node-hid`/`koffi` availability, fixtures).
 - `/fast/scratch/rosebuttonapk/recon/AndypipBridge.md` and `AndypipVanilla.md` (vanilla ROM gaps,

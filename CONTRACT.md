@@ -8,9 +8,14 @@ and `/home/vgpnk/Projects/rosebutton/src/capture/hid/dualsense.ts`.
 > file is the round-1 v1 baseline. Round-2 additions and later deltas live in
 > [`docs/CONTRACT-ROUND2.md`](docs/CONTRACT-ROUND2.md) (§0–§10). The Android APK section below is
 > updated to the current merged tree: **4 tabs** (direction is a same-origin sub-page linked from
-> Studio), **42 native JSON methods**, **21 legacy loopback routes** (17 pre-round-3 + 4 read-only
-> `/direction/*` / `/media/*` GET routes) plus **3 protocol routes**. Where documents differ,
-> the round-2 contract and later deltas take precedence.
+> Studio), **42 `@JavascriptInterface` annotations / 40 unique JS names** at base (round 4 adds
+> `openDesignStageReference` -> 43 annotations / 41 unique JS names after L2 merge; supersedes
+> older 28/30/42 counts below), **24 loopback method+path pairs / 23 distinct paths** = 15
+> legacy (10 GET + 5 POST) + 4 read-only `/direction/*` / `/media/*` GET routes + 2 IR
+> (`GET /ir/status`, `POST /ir/transmit`) + **3 protocol GET routes** (`/clock`, `/events`,
+> `/tmux/dictionary`); supersedes the "21 legacy" wording below and in
+> `docs/CONTRACT-ROUND2.md`. Where documents differ, the round-2 contract and later deltas take
+> precedence.
 
 ## Product
 
@@ -356,7 +361,7 @@ lines (one wire report per line: 64/78/10 B). Live output write sends `frame_usb
 Use the installed `aft` CLI (`/home/vgpnk/.local/bin/aft`, 0.1.0):
 - `aft status --json` for health/state.
 - `aft extract <media> <out>` (never overwriting; use unique path under
-  `${RBAPK_TMP:-/fast/scratch/rosebuttonapk/tmp}/...`; exit codes: 0 ok, 1 failure, 2 usage,
+  `${RBAPK_TMP:-/fast/scratch/rbx-r4/tmp}/...`; exit codes: 0 ok, 1 failure, 2 usage,
   5 missing dependency, 6 media not found, 75 busy). Map errors to typed errors.
 - Then decode the extracted audio to stereo PCM: strict WAV/RIFF parser for `.wav`
   (PCM16/24/32/F32, 1 or 2 channels, interleaved, validate block align/data size) and ffmpeg
@@ -401,8 +406,9 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
 
 ### Android APK (`dev.rosebutton.apk`, namespace `dev.rosebutton.apk`)
 
-> **Round-2/3 supersession:** the APK now has **4 tabs** and **28 `RosebuttonNative` methods**,
-> with **15 loopback HTTP routes** (`10 GET + 5 POST`). The detailed round-2/3 contract and
+> **Round-2/3 supersession (historical baseline):** the APK then had **4 tabs** and **28
+> `RosebuttonNative` methods**, with **15 loopback HTTP routes** (`10 GET + 5 POST`); current
+> merged-tree counts are in the header (42 annotations / 40 unique JS names, 24 route pairs). The detailed round-2/3 contract and
 > deltas are in `docs/CONTRACT-ROUND2.md`; the summary below is re-verified against the merged
 > tree at base `6011b86` (`MainActivity.kt`, `RosebuttonNative.kt`, `BridgeHttpServer.kt`,
 > `BridgeRuntime.kt`, `ProfileEngine.kt`, `AndroidBridgeBackends.kt`).
@@ -535,7 +541,11 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     direction.js,direction.css,platforms.json}` plus generated `platforms-data.js`;
     `self-improve`: only `web/self-improve/engine.mjs`; `profiles`: `profiles/android.toml`.
   - Synced tree (0.3.0): **52 files / 1,106,173 bytes** (`node tools/sync-assets.mjs --check`
-    clean). Corrected 0.2.2 baseline: **47 files / 958,021 bytes** (earlier docs repeated stale
+    clean). Round-4 `tools/sync-assets.mjs` additionally strips trailing `sourceMappingURL`
+    comments and behavior-safe CSS/HTML comments (expected 52 files / 1,101,650 B before L3
+    web additions); `app/src/main/assets/**` is intentionally not committed by L5 and must be
+    resynced after L3 web changes land (parent/L3 handles resync, then update counts/hashes).
+    Corrected 0.2.2 baseline: **47 files / 958,021 bytes** (earlier docs repeated stale
     884,411 bytes; round-4 recorded 48 files / 1,295,942 bytes and post-tag sync 1,299,484
     bytes; round-3 base was 58 files / 2,469,308 bytes; icon font subset to 54 PUA glyphs, xxt
     text fonts/OFL deduped against the rosebutton build, inert PWA manifest/icons stripped,
@@ -638,7 +648,15 @@ no su); `bridge_command` is the bridge command string for bridge/rumble actions;
   `/openDesign/catalog`/`/self-improve`/`/direction/platforms`/`/direction/plan`/`/media/list`/
   `/media/meta` respond, profile resolution works, screenshots saved under
   `/fast/scratch/rbx-r3/evidence/`.
-- Round 3 (0.3.0) release gate [MEASURED 2026-12-18]: signed APK **652,390 bytes** (sha256
+- Round 4 (0.3.1, versionCode 6) release identity: `dist/rosebuttonapk-0.3.1-release.apk`
+  (+ `.sha256` / `.json`), budget ≤ 700,000 B; final bytes/sha256 **pending L6 release build**
+  (do not invent). Build/command update: `node tools/package-release.mjs` now targets 0.3.1.
+  Round-4 host gate (`verify-host.mjs`) runs **30 checks** (baseline 26 plus `assetsVerify`,
+  `xxtBrowserVerify`, `imageEditsDryRun`, `signedUploadLoopback`; selftest runs
+  `--require-isolation`); `verify-image.mjs` runs **13 checks**, `verify-direction-media.mjs`
+  **5 checks** (adds explicit `/images/edits` dry-run + signed-PUT upload loopback),
+  `verify-assets.mjs` 17, `verify-xxt-browser.mjs` 21.
+- Round 3 (0.3.0) previous release gate [MEASURED 2026-12-18]: signed APK **652,390 bytes** (sha256
   `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`, versionCode 5, 63 ZIP
   entries, 0 `lib/`, permissions INTERNET+TRANSMIT_IR, v3, zipalign -P 16, debuggable=false,
   ≤700,000 B budget, delta +129,121 B / +24.676% vs corrected 0.2.2 baseline 523,269 B / 47
@@ -650,8 +668,9 @@ no su); `bridge_command` is the bridge command string for bridge/rumble actions;
   overlapping checks), device video rescale/FLAC/loudnorm hand off to host, no paid AMR calls
   or uploads in default gates, isolated emulator only. Emulator gate r10 [MEASURED]:
   **78 PASS / 1 FAIL / 1 SKIP** (`/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`);
-  the FAIL is the legacy `bridgeUiPress` WebView UI harness (arm/release/scroll; HTTP
-  `pressDown`/`postPress` and unit/host press resolution pass), SKIP is `liveDualsense`.
+  the FAIL is the legacy `bridgeUiPress` WebView UI harness (measured detail: `arm=0`,
+  `press-release.xml` ENOENT; HTTP `pressDown`/`postPress` and unit/host press resolution
+  pass), SKIP is `liveDualsense`.
 
 ## 4. Transport topology (andypip vanilla ROM)
 

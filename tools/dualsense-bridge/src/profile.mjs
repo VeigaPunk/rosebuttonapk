@@ -75,6 +75,17 @@ const MACRO_KEYCODES = Object.freeze({
 	win: 117,
 });
 
+function macroKeycode(name) {
+	const lower = name.toLowerCase();
+	if (Object.hasOwn(MACRO_KEYCODES, lower)) return MACRO_KEYCODES[lower];
+	if (lower.length === 1) {
+		const code = lower.charCodeAt(0);
+		if (code >= 97 && code <= 122) return 29 + (code - 97);
+		if (code >= 48 && code <= 57) return 7 + (code - 48);
+	}
+	return null;
+}
+
 const DEFAULT_LIGHTBAR = Object.freeze({ red: 255, green: 140, blue: 0 });
 const DEFAULT_TOUCHPAD = Object.freeze({ enabled: true, sensitivity: 1.0, acceleration: true });
 const DEFAULT_STICK_MOUSE = Object.freeze({ enabled: true, sensitivity: 7.0, dead_zone: 6 });
@@ -440,8 +451,8 @@ function validateRawProfile(data, errors) {
 			else touchpad.enabled = tables.touchpad.enabled;
 		}
 		if (tables.touchpad.sensitivity !== undefined) {
-			if (!isNumber(tables.touchpad.sensitivity) || tables.touchpad.sensitivity <= 0) {
-				errors.push(profileError("[touchpad] sensitivity must be a positive number", lineNo));
+			if (!isNumber(tables.touchpad.sensitivity) || tables.touchpad.sensitivity < 0.05 || tables.touchpad.sensitivity > 20) {
+				errors.push(profileError("[touchpad] sensitivity must be a number 0.05..20", lineNo));
 			} else touchpad.sensitivity = tables.touchpad.sensitivity;
 		}
 		if (tables.touchpad.acceleration !== undefined) {
@@ -460,8 +471,8 @@ function validateRawProfile(data, errors) {
 			else stick_mouse.enabled = tables.stick_mouse.enabled;
 		}
 		if (tables.stick_mouse.sensitivity !== undefined) {
-			if (!isNumber(tables.stick_mouse.sensitivity) || tables.stick_mouse.sensitivity <= 0) {
-				errors.push(profileError("[stick_mouse] sensitivity must be a positive number", lineNo));
+			if (!isNumber(tables.stick_mouse.sensitivity) || tables.stick_mouse.sensitivity < 0.1 || tables.stick_mouse.sensitivity > 50) {
+				errors.push(profileError("[stick_mouse] sensitivity must be a number 0.1..50", lineNo));
 			} else stick_mouse.sensitivity = tables.stick_mouse.sensitivity;
 		}
 		if (tables.stick_mouse.dead_zone !== undefined) {
@@ -480,8 +491,8 @@ function validateRawProfile(data, errors) {
 			else scroll.dead_zone = tables.scroll.dead_zone;
 		}
 		if (tables.scroll.sensitivity !== undefined) {
-			if (!isNumber(tables.scroll.sensitivity) || tables.scroll.sensitivity < 0) {
-				errors.push(profileError("[scroll] sensitivity must be a non-negative number", lineNo));
+			if (!isNumber(tables.scroll.sensitivity) || tables.scroll.sensitivity < 0.1 || tables.scroll.sensitivity > 20) {
+				errors.push(profileError("[scroll] sensitivity must be a number 0.1..20", lineNo));
 			} else scroll.sensitivity = tables.scroll.sensitivity;
 		}
 		if (tables.scroll.horizontal !== undefined) {
@@ -505,13 +516,13 @@ function validateRawProfile(data, errors) {
 			else gyro.enabled = tables.gyro.enabled;
 		}
 		if (tables.gyro.sensitivity !== undefined) {
-			if (!isNumber(tables.gyro.sensitivity) || tables.gyro.sensitivity <= 0) {
-				errors.push(profileError("[gyro] sensitivity must be a positive number", lineNo));
+			if (!isNumber(tables.gyro.sensitivity) || tables.gyro.sensitivity < 0.1 || tables.gyro.sensitivity > 100) {
+				errors.push(profileError("[gyro] sensitivity must be a number 0.1..100", lineNo));
 			} else gyro.sensitivity = tables.gyro.sensitivity;
 		}
 		if (tables.gyro.dead_zone !== undefined) {
-			if (!isNumber(tables.gyro.dead_zone) || tables.gyro.dead_zone < 0) {
-				errors.push(profileError("[gyro] dead_zone must be a non-negative number", lineNo));
+			if (!isNumber(tables.gyro.dead_zone) || tables.gyro.dead_zone < 0 || tables.gyro.dead_zone > 100) {
+				errors.push(profileError("[gyro] dead_zone must be a number 0..100", lineNo));
 			} else gyro.dead_zone = tables.gyro.dead_zone;
 		}
 		if (tables.gyro.activate !== undefined) {
@@ -539,6 +550,7 @@ function validateRawProfile(data, errors) {
 		checkKeys(table, ["text", "enter"], `[${tableName}]`, lineNo, errors);
 		const text = table.text ?? "";
 		if (typeof text !== "string") errors.push(profileError(`[${tableName}] text must be a string`, lineNo));
+		else if (/[\r\n\0]/.test(text)) errors.push(profileError(`[${tableName}] text must be single-line`, lineNo));
 		let enter = false;
 		if (table.enter !== undefined) {
 			if (typeof table.enter !== "boolean") errors.push(profileError(`[${tableName}] enter must be a boolean`, lineNo));
@@ -635,7 +647,7 @@ function parseMacroSteps(rest) {
 			while (end < rest.length && !/\s/.test(rest[end])) end++;
 			const key = rest.slice(start, end);
 			if (key === "") return { error: "macro key step is missing a key" };
-			if (!Object.hasOwn(MACRO_KEYCODES, key.toLowerCase())) return { error: `unknown macro key "${key}"` };
+			if (macroKeycode(key) === null) return { error: `unknown macro key "${key}"` };
 			steps.push({ type: c === "+" ? "down" : "up", key });
 			i = end;
 		} else if (c === "~") {
@@ -686,9 +698,8 @@ function macroAndroidCommand(steps) {
 	const parts = [];
 	for (const step of steps) {
 		if (step.type === "down" || step.type === "up") {
-			const lower = step.key.toLowerCase();
-			if (!Object.hasOwn(MACRO_KEYCODES, lower)) return null;
-			const code = MACRO_KEYCODES[lower];
+			const code = macroKeycode(step.key);
+			if (code === null) return null;
 			parts.push(`input keyevent ${code}`);
 		} else if (step.type === "wait") {
 			if (step.ms > 0) parts.push(`sleep ${(step.ms / 1000).toFixed(3)}`);
@@ -739,7 +750,7 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 	}
 	if (raw.startsWith("android:keycode:")) {
 		const token = raw.slice("android:keycode:".length);
-		if (!/^\d+$/.test(token)) return fail("android:keycode requires a decimal integer");
+		if (!/^(?:0|[1-9][0-9]*)$/.test(token)) return fail("android:keycode requires a decimal integer");
 		const keycode = Number(token);
 		if (!Number.isSafeInteger(keycode) || keycode < 0 || keycode > 360) return fail("android:keycode must be 0..360");
 		return make({ type: "android", kind: "key", keycode, name: null }, { android_command: `input keyevent ${keycode}` });
@@ -770,28 +781,29 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 	}
 	if (raw.startsWith("android:am:")) {
 		const rest = raw.slice("android:am:".length);
-		if (rest.startsWith("start -n ")) {
-			const tokens = rest.split(/\s+/);
-			if (tokens.length !== 3) return fail("android:am:start expects: start -n <pkg>/<activity>");
-			const target = tokens[2];
-			const parts = target.split("/");
-			if (parts.length !== 2 || !TOKEN_RE.test(parts[0]) || !TOKEN_RE.test(parts[1])) {
+		const startMatch = /^start[ \t]+-n[ \t]+([A-Za-z0-9_.$-]+)\/([A-Za-z0-9_.$-]+)$/.exec(rest);
+		if (startMatch) {
+			const pkg = startMatch[1];
+			const activity = startMatch[2];
+			if (!TOKEN_RE.test(pkg) || !TOKEN_RE.test(activity)) {
 				return fail("android:am:start target must be <pkg>/<activity> with safe tokens");
 			}
 			return make(
-				{ type: "android", kind: "am-start", package: parts[0], activity: parts[1] },
-				{ android_command: `am start -n ${shellQuoteArg(target)}` },
+				{ type: "android", kind: "am-start", package: pkg, activity },
+				{ android_command: `am start -n ${shellQuoteArg(pkg)}/${shellQuoteArg(activity)}` },
 			);
 		}
-		if (rest.startsWith("broadcast ")) {
-			const tokens = rest.split(/\s+/);
-			if (tokens.length !== 2) return fail("android:am:broadcast expects: broadcast <action>");
-			if (!TOKEN_RE.test(tokens[1])) return fail("android:am:broadcast action contains unsafe characters");
+		const broadcastMatch = /^broadcast[ \t]+([A-Za-z0-9_.$-]+)$/.exec(rest);
+		if (broadcastMatch) {
+			const action = broadcastMatch[1];
+			if (!TOKEN_RE.test(action)) return fail("android:am:broadcast action contains unsafe characters");
 			return make(
-				{ type: "android", kind: "am-broadcast", action: tokens[1] },
-				{ android_command: `am broadcast -a ${shellQuoteArg(tokens[1])}` },
+				{ type: "android", kind: "am-broadcast", action },
+				{ android_command: `am broadcast -a ${shellQuoteArg(action)}` },
 			);
 		}
+		if (rest.startsWith("start")) return fail("android:am:start target must be <pkg>/<activity> with safe tokens");
+		if (rest.startsWith("broadcast")) return fail("android:am:broadcast action must be one safe token");
 		return fail("android:am supports: start -n <pkg>/<activity> or broadcast <action>");
 	}
 	if (raw.startsWith("bridge:")) {
@@ -896,6 +908,7 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 		if (tokens.length < 2) return fail("seq: requires 2 or more actions");
 		const actions = [];
 		for (const token of tokens) {
+			if (token.startsWith("seq:")) return fail("seq: cannot nest seq:");
 			const resolved = resolveAction(profile, token, { profileIndex, depth: depth + 1 });
 			if (!resolved.ok) return fail(`seq: ${resolved.error}`);
 			if (!resolved.action) return fail("seq: empty action is not allowed");
@@ -913,7 +926,7 @@ export function resolveAction(profile, raw, { profileIndex = 0, depth = 0 } = {}
 			{ type: "sequence", kind: "seq", actions: actions.map((a) => a.action), steps },
 			{
 				android_command: allAndroid ? actions.map((a) => a.android_command).join("; ") : null,
-				bridge_command: allBridge && actions.length === 1 ? actions[0].bridge_command : null,
+				bridge_command: allBridge ? actions.map((a) => a.bridge_command).join("; ") : null,
 			},
 		);
 	}

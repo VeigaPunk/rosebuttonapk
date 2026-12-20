@@ -20,7 +20,7 @@ Evidence legend used in this document:
 set as omegaG (`[buttons]` = P1, `[profile_1]` = P2, `[profile_2]` = P3, and optionally
 `[profile_3]` = P4, `[profile_4]` = P5). Values are Android input commands, Android intents,
 bridge force commands, or profile/pointer actions instead of PC key/macro/tmux actions.
-[SOURCE: CONTRACT.md:414-458; profiles/android.toml:1-20]
+[SOURCE: CONTRACT.md §4; profiles/android.toml:1-20]
 
 `profiles/android.toml` is the single source of truth: `tools/sync-assets.mjs` copies it to
 `app/src/main/assets/profiles/android.toml` (and `--check` verifies the bundled copy), and
@@ -472,14 +472,14 @@ stop-all
 | Form | Semantics | Source |
 |---|---|---|
 | `profile:next`, `profile:prev`, `profile:1..5` | Switch active profile (one-based `N`; wrapping next/prev among `profiles`). | CONTRACT.md:438,449 |
-| `launcher:<name>` | Look up `[launchers.<name>]`; requires non-empty, single-line `text`; emits text and, when `enter = true`, Enter after 16 ms. omegaG ships a built-in `godspeed` (`"| godspeed"` + Enter), and `profiles/android.toml` declares `[launchers.godspeed]` explicitly; the Android checker requires the explicit table (no implicit builtin fallback). | CONTRACT.md:439; `src/config.rs:157-163,543-550`; `packaging/linux/config.toml:110-112`; checker MEASURED |
+| `launcher:<name>` | Look up `[launchers.<name>]`; requires non-empty, single-line `text`; emits text and, when `enter = true`, Enter after 16 ms. omegaG ships a built-in `godspeed` (`"\| godspeed"` + Enter), and `profiles/android.toml` declares `[launchers.godspeed]` explicitly; the Android checker requires the explicit table (no implicit builtin fallback). | CONTRACT.md:439; `src/config.rs:157-163,543-550`; `packaging/linux/config.toml:110-112`; checker MEASURED |
 | `text:<literal>` | Literal text, no Enter (omegaG-compatible). | CONTRACT.md:440; `docs/MAPPING.md:346-354` |
 | `line:<literal>` | Literal text followed by Enter (16 ms then Enter; omegaG `line:`). | CONTRACT.md:440; `docs/MAPPING.md:356-364` |
 | `mouse:left\|right\|middle` | Mouse button click (down+up immediately). | CONTRACT.md:441; `docs/MAPPING.md:466-473` |
 | `hold:mouse:left\|right\|middle` | Hold mouse button on press, release on release. | CONTRACT.md:441; `docs/MAPPING.md:366-376` |
-| `repeat:<android action>` | Repeating Android action: two-frame confirmation, first repeat at 300 ms from press, then every 100 ms while held; `_long` is ignored. Checker requires the inner action to be `android:*` (e.g. `repeat:android:key:up`) and forbids `repeat:` as a `_long` action. | CONTRACT.md:442,446-448; `src/mapper.rs:173-174,172-221` |
+| `repeat:<android action>` | Repeating Android action: two-frame confirmation, first repeat at 300 ms from press, then every 100 ms while held; `_long` is ignored (checker `--resolve` returns `long: null` when base is `repeat:`/`hold:`). Checker requires the inner action to resolve to an Android action (`android:*`, bare key, `text:`, `line:`, or `launcher:`) and forbids `repeat:` as a `_long` action. | CONTRACT.md:442,446-448; `src/mapper.rs:173-174,172-221` |
 | `seq:<action> <action> ...` | Sequence of 2+ whitespace-separated actions; each element is one whitespace-free action token (e.g. `seq:android:key:up android:key:down`); nested `seq:` is rejected. Actions whose syntax contains spaces (e.g. `android:am:start -n ...`, `bridge:` with arguments) cannot appear as `seq:` elements under the strict whitespace-token grammar. | CONTRACT.md:443; checker behavior MEASURED |
-| `macro:<steps>` | Steps: `+<key>` (down), `-<key>` (up), `~<ms 0..5000>` (wait), `"<text>"` (text, only `\"` and `\\` escapes). Checker `<key>` is one of the Android key names in the table above (`enter`, `tab`, `del`, `back`, …). | CONTRACT.md:444; `docs/MAPPING.md:310-331`; `OmegaMapper.md` §5 |
+| `macro:<steps>` | Steps: `+<key>` (down), `-<key>` (up), `~<ms 0..5000>` (wait), `"<text>"` (text, only `\"` and `\\` escapes). Checker `<key>` resolves like the runtimes: canonical Android key name, macro alias (`return`, `esc`, `delete`, `backspace`, `contextmenu`, `apps`, `ctrl`, `control`, `shift`, `alt`, `super`, `meta`, `win`), or single ASCII letter/digit (case-insensitive). | CONTRACT.md:444; `docs/MAPPING.md:310-331`; `OmegaMapper.md` §5 |
 | `mic:toggle` | Toggle bridge audio input mute; resolves to `bridge_command: "mic toggle"` (strict bridge grammar) in JS and Kotlin. | CONTRACT.md:445; checker/JS/Kotlin MEASURED |
 
 ### 6.4 Forbidden / unsupported omegaG actions
@@ -705,7 +705,7 @@ argument), and all `android:am:` tokens: CONTRACT's `am` allowlist `^[A-Za-z0-9_
 | Area | omegaG (ds4cc) | Android profile in `profiles/android.toml` |
 |---|---|---|
 | Action grammar | PC key injection (`uinput`/`SendInput`), tmux/Claude detection, Hyprland workspace, `exec:`/`sh:`/`hypr:`/`tmux:`, bare PC combos | Android-specific `android:*`, `bridge:*`, `rumble:`, `profile:`, `launcher:`, `text:`, `line:`, `mouse:`, `hold:mouse:`, `repeat:`, `seq:`, `macro:`, `mic:toggle`; PC/tmux/Claude/Hyprland/workspace/exec/sh and bare combos are unsupported [SOURCE: CONTRACT.md:427-445; profiles/android.toml:11-12] |
-| Profile fallback | Present `[profile_N]` inherits missing keys from omegaG `classic()`; absent tables resolve `classic()`; `[buttons]` inherits P1 default (`omp` on Linux / `classic` elsewhere) | Present profile tables are self-contained for Android (no classic fallback); checker enforces all 21 base controls per **active** profile table and requires `[profile_1]`..`[profile_{N-1}]`; inactive `[profile_N]` tables beyond `profiles` get only `W_PROFILE_INACTIVE` [SOURCE: profiles/android.toml:5; CONTRACT.md:414-425; `docs/MAPPING.md:614-626`; `src/config.rs:348-366`; checker MEASURED] |
+| Profile fallback | Present `[profile_N]` inherits missing keys from omegaG `classic()`; absent tables resolve `classic()`; `[buttons]` inherits P1 default (`omp` on Linux / `classic` elsewhere) | Present profile tables are self-contained for Android (no classic fallback); checker requires `[buttons]` and `[profile_1]`..`[profile_{N-1}]` tables, accepts sparse tables with defaults (`ps=profile:next`, others unmapped) and `W_SPARSE_TABLE`; unknown button keys are rejected (`E_BUTTON`); inactive `[profile_N]` tables beyond `profiles` get `W_PROFILE_INACTIVE` [SOURCE: profiles/android.toml:5; CONTRACT.md:414-425; `docs/MAPPING.md:614-626`; `src/config.rs:348-366`; checker MEASURED] |
 | LEDs / lightbar / switch rumble | Player LED masks, per-profile `profile_lightbar` with `[lightbar]` fallback, switch rumble `0/96/60` when `on_profile_switch = true` (Linux) | Same behavior/masks/colors/rumble, emitted through bridge force commands (`player-leds`, `lightbar`, `rumble 0 96 60`) [SOURCE: CONTRACT.md:449-451; `OmegaConfig.md` §6.2-6.4] |
 | Gyro source | Linux evdev motion node; gyro ignored/unsupported on Windows | Same integration math, but requires the bridge motion source; andypip vanilla ROM has `hw.gyroscope=no`, `hw.accelerometer=no` [SOURCE: CONTRACT.md:30-31,452-458,498-499; `OmegaTouchpadMath.md` §4] |
 | Touchpad click vs cursor | Physical `touchpad` control mapping is separate from pointer motion; click suppresses motion for press frame + 2 frames; empty mapping falls back to left click while cursor enabled | `touchpad` control key maps the physical click (here `mouse:left` + `touchpad_long = android:key:back`); `[touchpad]` controls cursor motion; click suppression applies to cursor motion [SOURCE: CONTRACT.md:452-458; `docs/MAPPING.md:64,680-697`; `OmegaTouchpadMath.md` §1.3] |
@@ -730,29 +730,49 @@ node tools/profile-check.mjs profiles/android.toml --resolve cross --profile 1 -
   (`action`, `android_command`, `bridge_command`, `pointer`) and `--profile N` selects P1..PN.
 - Typed error codes: `E_SYNTAX`, `E_DUPLICATE`, `E_ORDER`, `E_TABLE`, `E_KEY`, `E_TYPE`,
   `E_RANGE`, `E_BUTTON`, `E_ACTION`, `E_LONGPRESS`, `E_LAUNCHER`, `E_PROFILE`, `E_FILE`;
-  warnings use `W_PROFILE_INACTIVE`, `W_EMPTY_BUTTON`, `W_LONG_IGNORED`.
-- Strict checks enforced by the checker: top-level `profiles` 1..5, `long_press_ms` 100..5000,
-  `profile_lightbar` arrays of three 0..255 ints with length <= `profiles`; required `[buttons]`
-  and `[profile_1]`..`[profile_{N-1}]`; 21 required base controls + 21 optional `_long` keys per
-  active table (42 allowed keys; missing base or unknown key -> `E_BUTTON`); action
-  grammar/ranges above (including
-  canonical decimal integers without leading zeros, `profile:1..5` single digit, `android:am:`
-  space/tab separators, bridge space/tab separators without newlines/NBSP); `_long` cannot be
-  or contain `profile:`/`repeat:`/`hold:` recursively through `seq:` (`E_LONGPRESS`); `_long` on
-  base `repeat:`/`hold:` warns `W_LONG_IGNORED`; `macro:` steps must be whitespace-separated
-  and use Android key names; `[lightbar]` present requires `r,g,b` 0..255; `[touchpad]`
-  sensitivity 0.05..20, `[stick_mouse]` sensitivity 0.1..50 / dead_zone 0..127, `[scroll]`
-  sensitivity 0.1..20 / dead_zone 0..127, `[gyro]` sensitivity 0.1..100 / dead_zone 0..100 /
-  `activate` empty or one of the 21 controls (normalized lowercase); `[launchers.<name>]`
-  name `[A-Za-z0-9_-]+`, non-empty single-line text, boolean enter; unknown tables/keys
-  rejected (`E_TABLE`/`E_KEY`); top-level keys after the first table rejected (`E_ORDER`);
-  malformed/unknown table headers suppress their following keys to avoid cascading errors.
+  warnings use `W_PROFILE_INACTIVE`, `W_EMPTY_BUTTON`, `W_LONG_IGNORED`, `W_SPARSE_TABLE`.
+- Strict checks enforced by the checker (round-4 parity update, aligned with host
+  `profile.mjs` and Kotlin `ProfileParser`/`ActionResolver`):
+  top-level `profiles` 1..5 (checker/host/Kotlin all reject out-of-range), `long_press_ms`
+  **0..600000**, `profile_lightbar` arrays of three 0..255 ints with length <= `profiles`;
+  required `[buttons]` and `[profile_1]`..`[profile_{N-1}]` tables; 21 base controls + 21
+  optional `_long` keys per active table (42 allowed keys; unknown key -> `E_BUTTON`).
+  Sparse tables are accepted in all three implementations: missing base controls default to
+  unmapped, `ps` defaults to `profile:next`, and the checker emits `W_SPARSE_TABLE`; action
+  grammar/ranges above including bare canonical key actions accepted, macro aliases / single
+  letters / digits accepted (case-insensitive; canonical keys plus
+  `contextmenu/apps/return/esc/delete/backspace/ctrl/control/shift/alt/super/meta/win`),
+  leading-zero keycodes rejected, nested `seq:` rejected, and `android:am:` leading
+  whitespace rejected; `profile:1..5` single digit, `android:am:` space/tab separators, bridge
+  space/tab separators without newlines/NBSP; `_long` cannot be or contain
+  `profile:`/`repeat:`/`hold:` recursively through `seq:` (`E_LONGPRESS`); `_long` on base
+  `repeat:`/`hold:` warns `W_LONG_IGNORED`; `[lightbar]` missing fields default
+  `r=255, g=140, b=0` (present fields must be 0..255); sensitivity bounds enforced identically
+  in checker/host/Kotlin: `[touchpad]` sensitivity 0.05..20, `[stick_mouse]` sensitivity
+  0.1..50 / dead_zone 0..127, `[scroll]` sensitivity 0.1..20 / dead_zone 0..127, `[gyro]`
+  sensitivity 0.1..100 / dead_zone 0..100, `activate` empty or one of the 21 controls
+  (normalized lowercase); `[launchers.<name>]` name `[A-Za-z0-9_-]+`, non-empty single-line
+  text, boolean enter; unknown tables/keys rejected (`E_TABLE`/`E_KEY`); top-level keys after
+  the first table rejected (`E_ORDER`); malformed/unknown table headers suppress their
+  following keys to avoid cascading errors.
+- Kotlin `ActionResolver` rejects CR/LF/NUL in `text:`/`launcher:`/etc. literal text, matching
+  the checker's single-line rule.
+- `--resolve` dry-run emits: `line:` / launcher Enter as `sleep 0.016; input keyevent 66`;
+  `repeat:` emits the repeated inner command; `macro:` emits the joined commands; `all-android`
+  / `all-bridge` emit `seq:`-joined commands. Shell quoting of text/am arguments is preserved
+  (see §8.3); `seq:` joins all-android or all-bridge steps with `; `, while mixed seq has both
+  top-level commands null and exposes per-step `steps`.
+- Runtime differences kept intentionally and documented in §3: the Kotlin/host runtime ignores
+  forbidden `_long` (`profile:`/`repeat:`/`hold:`) and unmaps controls with invalid `_long`,
+  while the strict checker reports `E_LONGPRESS`/`E_ACTION`; missing `[profile_N]` tables are
+  rejected by the checker (`E_PROFILE`) but filled as empty/default tables by the runtime.
 - [MEASURED] `node tools/profile-check.mjs profiles/android.toml --json` exits `0` with
   `profiles: 3`, `buttons_per_profile: [21, 21, 21]`, `warnings: []`, and the 10 tables listed
-  above. [MEASURED] `node --test profiles/test/profile-check.test.mjs` passes 20/20 tests
-  (valid profile, CLI exit codes, range/type/unknown-button/malformed-action/bad-`_long`
-  including `seq:` wrappers, launcher newline, am-metacharacter/quoting, bridge grammar and
-  whitespace, all 42 button keys, TOML-subset, resolver, CLI `--resolve`/`--profile` cases).
+  above. [MEASURED] `node --test profiles/test/profile-check.test.mjs` passes 20/20 tests;
+  `node --test tools/dualsense-bridge/test/profile.test.mjs` passes 11/11 tests (including
+  cross-implementation checker/host acceptance and `--resolve` command parity);
+  `./gradlew :app:testDebugUnitTest --offline --tests '*Profile*' --tests '*ForceCommand*'`
+  passes (ProfileTest 17/17, ForceCommandTest 9/9).
 
 ---
 
@@ -762,7 +782,7 @@ node tools/profile-check.mjs profiles/android.toml --resolve cross --profile 1 -
 
 | Topic | Reference |
 |---|---|
-| TOML subset, top-level keys, button keys, grammar, long press, profiles/LED/rumble, guidance | `CONTRACT.md:414-458` |
+| TOML subset, top-level keys, button keys, grammar, long press, profiles/LED/rumble, guidance | `CONTRACT.md` §4 (profile grammar; historical line anchors in this doc are stale) |
 | Resolved action JSON | `CONTRACT.md:460-473` |
 | Bridge command grammar and ranges | `CONTRACT.md:219-264` |
 | Host bridge `POST /command` | `CONTRACT.md:315-324` |

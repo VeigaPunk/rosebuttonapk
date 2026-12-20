@@ -11,7 +11,7 @@ import { deflateSync, inflateSync } from 'node:zlib';
 const MAX_PIXELS = 33554432;
 const FAST_DECODE_LIMIT_MS = 5000;
 const PAID_PRICE_LOW_USD = 0.008704;
-const DEFAULT_EVIDENCE = '/fast/scratch/rosebuttonapk/evidence/image-verify.json';
+const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r4/evidence/image-verify.json';
 const MOCK_SENTINEL = 'test-sentinel-token-verify-image';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_SOI = Buffer.from([0xff, 0xd8]);
@@ -1016,7 +1016,7 @@ function usageText() {
     'Options:',
     '  --root <dir>         Repository root (default: scriptDir/../..)',
     '  --evidence <path>    Evidence JSON output path',
-    '                       (default: /fast/scratch/rosebuttonapk/evidence/image-verify.json)',
+    '                       (default: /fast/scratch/rbx-r4/evidence/image-verify.json)',
     '  --fixtures <dir>     Image fixtures directory (default: <root>/fixtures/image)',
     '  --live-free          Also run the opt-in live free catalog GET (requires',
     '                       RBAPK_IMAGE_API_BASE + RBAPK_IMAGE_API_KEY; otherwise SKIP)',
@@ -1079,6 +1079,7 @@ function createEvidence({ root, mode }) {
     jpeg_webp: {},
     generated_asset_contract: {},
     studio_inspector: {},
+    image_edits: {},
     mock_amr: { requests: 0, gets: 0, posts: 0 },
     secret_scan: { ok: false },
     paid: { enabled: false, submit_count: 0, post_count: 0, pricing_usd_low: PAID_PRICE_LOW_USD },
@@ -1817,6 +1818,453 @@ async function checkMockAmr({ fixturesDir, evidence }) {
   evidence.mock_amr = { requests: state.requests, gets: state.gets, posts: state.posts };
   if (problems.length > 0) throw new Error(problems.join('; '));
   return { detail: `catalog gpt-image-2.6-flare validated (15 aspect/resolution pairs, quality low default, png default, pricing low $0.008704, size enum, route ${route}); ${dryRunResults.length} dry-run validator cases passed; loopback GET status=200 GETs=${state.gets} POSTs=${state.posts} token_echoed=false` };
+}
+
+const IMAGE_ASSET_ID_RE = /^ma_[A-Za-z0-9_-]+$/;
+const IMAGE_STRUCTURAL_PROPS = new Set(['model', 'prompt', 'output', 'size', 'images', 'mask_asset_id', 'markup_asset_id']);
+const IMAGE_CANONICAL_FIELDS = new Set([
+  'model', 'prompt', 'references', 'imageReferences', 'mask', 'markup', 'output', 'size',
+  'aspectRatio', 'aspect_ratio', 'resolution', 'quality', 'output_format', 'outputFormat',
+  'background', 'n', 'extra', 'confirm', 'kind',
+]);
+
+function imageEndpointSchemas(catalog) {
+  const endpoints = Array.isArray(catalog?.endpoints) ? catalog.endpoints : [];
+  const find = (suffix) => endpoints.find((entry) => entry?.method === 'POST'
+    && typeof entry?.path === 'string' && entry.path.endsWith(suffix));
+  return {
+    generations: find('/images/generations'),
+    edits: find('/images/edits'),
+  };
+}
+
+function bundledOptionSchema(spec) {
+  if (!isPlainObject(spec)) return { type: 'string' };
+  const out = { ...spec };
+  if (!out.type) {
+    if (Array.isArray(out.enum)) out.type = 'string';
+    else if (typeof out.default === 'boolean') out.type = 'boolean';
+    else if (typeof out.default === 'number') out.type = 'number';
+    else out.type = 'string';
+  }
+  return out;
+}
+
+// Synthesize the endpoint schemas the Kotlin compact-catalog parser derives from a bundled
+// image row (options + editExtraOptions + editPairsOmitted).
+function schemaFromBundledImageRow(row) {
+  const omitted = new Set(Array.isArray(row.editPairsOmitted) ? row.editPairsOmitted : []);
+  const pairs = [];
+  const editPairs = [];
+  const pairsMap = isPlainObject(row.pairs) ? row.pairs : {};
+  for (const [resolution, aspects] of Object.entries(pairsMap)) {
+    if (!Array.isArray(aspects)) continue;
+    for (const aspectRatio of aspects) {
+      if (typeof aspectRatio !== 'string') continue;
+      const branch = {
+        type: 'object',
+        properties: { aspect_ratio: { const: aspectRatio }, resolution: { const: resolution } },
+        required: ['aspect_ratio', 'resolution'],
+        additionalProperties: false,
+      };
+      pairs.push(branch);
+      if (!omitted.has(`${resolution}/${aspectRatio}`)) editPairs.push(branch);
+    }
+  }
+  const sizes = Array.isArray(row.sizes) && row.sizes.length ? row.sizes : [...new Set(Object.keys(pairsMap))];
+  const editSizes = sizes.filter((res) => editPairs.some((branch) => branch.properties.resolution.const === res));
+  const baseOptions = isPlainObject(row.options) ? row.options : {};
+  const editExtra = isPlainObject(row.editExtraOptions) ? row.editExtraOptions : {};
+  const maxInputImages = Number.isInteger(row.maxInputImages) ? row.maxInputImages : null;
+  const makeSchema = (edits) => {
+    const properties = {
+      model: { type: 'string', minLength: 1, const: row.id },
+      prompt: { type: 'string', minLength: 1 },
+      output: { type: 'object', oneOf: (edits ? editPairs : pairs).map((branch) => ({ ...branch })) },
+      size: { type: 'string', minLength: 1, enum: edits ? editSizes : sizes },
+    };
+    for (const [key, spec] of Object.entries(baseOptions)) properties[key] = bundledOptionSchema(spec);
+    if (edits) {
+      properties.images = {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        minItems: 1,
+        ...(maxInputImages === null ? {} : { maxItems: maxInputImages }),
+      };
+      for (const [key, spec] of Object.entries(editExtra)) properties[key] = bundledOptionSchema(spec);
+    }
+    return {
+      type: 'object',
+      properties,
+      required: edits ? ['model', 'prompt', 'images'] : ['model', 'prompt'],
+    };
+  };
+  return {
+    model: row.id,
+    kind: row.kind,
+    endpoints: [
+      { method: 'POST', path: '/api/v1/media/images/generations', input_schema: makeSchema(false) },
+      { method: 'POST', path: '/api/v1/media/images/edits', input_schema: makeSchema(true) },
+    ],
+  };
+}
+
+function imageOptionSpecProblem(spec, value, key) {
+  if (!isPlainObject(spec)) return null;
+  if (spec.type === 'integer' || spec.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return `${key} must be a number`;
+    if (spec.type === 'integer' && !Number.isInteger(value)) return `${key} must be an integer`;
+    if (typeof spec.minimum === 'number' && value < spec.minimum) return `${key} must be >= ${spec.minimum}`;
+    if (typeof spec.maximum === 'number' && value > spec.maximum) return `${key} must be <= ${spec.maximum}`;
+    return null;
+  }
+  if (spec.type === 'boolean') {
+    return typeof value === 'boolean' ? null : `${key} must be a boolean`;
+  }
+  if (spec.type === 'string' || spec.type === undefined || Array.isArray(spec.enum)) {
+    if (typeof value !== 'string') return `${key} must be a string`;
+    if (Array.isArray(spec.enum) && !spec.enum.includes(value)) {
+      return `${key} ${JSON.stringify(value)} is not in the published enum`;
+    }
+    if (typeof spec.minLength === 'number' && value.length < spec.minLength) return `${key} is too short`;
+    if (typeof spec.maxLength === 'number' && value.length > spec.maxLength) return `${key} is too long`;
+    return null;
+  }
+  return null;
+}
+
+// Local dry-run builder mirroring OpenDesignWire.buildImage for image requests: chooses
+// generations vs edits from references/mask/markup, keeps asset ids inline, records local
+// paths in uploads + upload slots, and validates options against the selected endpoint.
+function buildImageDryRun(catalog, request) {
+  const invalid = (message) => ({ ok: false, error: { kind: 'invalid_arguments', message } });
+  if (!isPlainObject(request)) return invalid('request body must be an object');
+  if (typeof request.model !== 'string' || request.model.length === 0) return invalid('model is required');
+  if (request.model !== catalog.model) return invalid(`model must be ${catalog.model}`);
+  if (typeof request.prompt !== 'string' || request.prompt.trim().length === 0) {
+    return invalid('prompt must be a non-empty string');
+  }
+  const schemas = imageEndpointSchemas(catalog);
+  if (!schemas.generations) return invalid('model does not publish /images/generations');
+
+  const readRefs = (value, field) => {
+    if (value === undefined || value === null) return { ok: true, refs: [] };
+    if (!Array.isArray(value)) return invalid(`${field} must be a list`);
+    const refs = [];
+    for (const item of value) {
+      if (typeof item !== 'string' || item.trim().length === 0) return invalid(`${field} must contain non-empty strings`);
+      refs.push(item);
+    }
+    return { ok: true, refs };
+  };
+  const mainRefs = readRefs(request.references, 'references');
+  if (!mainRefs.ok) return mainRefs;
+  const extraRefs = readRefs(request.imageReferences, 'imageReferences');
+  if (!extraRefs.ok) return extraRefs;
+  const refs = extraRefs.refs.length === 0
+    ? mainRefs.refs
+    : [...new Set([...mainRefs.refs, ...extraRefs.refs])];
+
+  const readAssetIdLike = (value, field) => {
+    if (value === undefined || value === null) return { ok: true, value: null };
+    if (typeof value !== 'string' || value.length === 0) return invalid(`${field} must be a non-empty string`);
+    if (value.length > 180 || /[\u0000-\u001f\u007f\s]/.test(value)) return invalid(`${field} contains invalid characters`);
+    return { ok: true, value };
+  };
+  const mask = readAssetIdLike(request.mask, 'mask');
+  if (!mask.ok) return mask;
+  const markup = readAssetIdLike(request.markup, 'markup');
+  if (!markup.ok) return markup;
+
+  const edits = refs.length > 0 || mask.value !== null || markup.value !== null;
+  if (edits && refs.length === 0 && (mask.value !== null || markup.value !== null)) {
+    return invalid('mask and markup require at least one reference image');
+  }
+  const endpoint = edits ? schemas.edits : schemas.generations;
+  if (!endpoint) return invalid(edits ? 'model does not publish /images/edits' : 'model does not publish /images/generations');
+  const props = endpoint.input_schema?.properties || {};
+  const body = { model: request.model, prompt: request.prompt };
+  const uploads = [];
+  const slots = [];
+
+  if (edits) {
+    if (!props.images) return invalid('model does not publish images');
+    const maxItems = props.images?.maxItems;
+    if (typeof maxItems === 'number' && refs.length > maxItems) return invalid('too many image references');
+    if (refs.length < (props.images?.minItems ?? 1)) return invalid('at least one reference image is required');
+    body.images = [...refs];
+    refs.forEach((ref, index) => {
+      if (!IMAGE_ASSET_ID_RE.test(ref)) {
+        uploads.push(ref);
+        slots.push({ source: ref, modality: 'image', path: ['images', index] });
+      }
+    });
+    for (const [value, propName] of [[mask.value, 'mask_asset_id'], [markup.value, 'markup_asset_id']]) {
+      if (value === null) continue;
+      if (!props[propName]) return invalid(`model does not publish ${propName}`);
+      body[propName] = value;
+      if (!IMAGE_ASSET_ID_RE.test(value)) {
+        uploads.push(value);
+        slots.push({ source: value, modality: 'image', path: [propName] });
+      }
+    }
+  }
+
+  const validateOutputPair = (aspectRatio, resolution) => {
+    if (typeof aspectRatio !== 'string' || typeof resolution !== 'string') {
+      return invalid('aspect_ratio and resolution must be provided together');
+    }
+    const allowed = new Set((props.output?.oneOf || [])
+      .map((branch) => `${branch?.properties?.aspect_ratio?.const}/${branch?.properties?.resolution?.const}`));
+    if (!allowed.has(`${aspectRatio}/${resolution}`)) {
+      return invalid(`unsupported image aspect ratio and resolution pair ${aspectRatio} @ ${resolution}`);
+    }
+    return { ok: true, pair: { aspect_ratio: aspectRatio, resolution } };
+  };
+  if (request.output !== undefined && request.output !== null) {
+    const out = request.output;
+    if (!isPlainObject(out)) return invalid('output must be an object');
+    for (const key of Object.keys(out)) {
+      if (key !== 'aspect_ratio' && key !== 'resolution') return invalid(`unknown output field ${key}`);
+    }
+    const pair = validateOutputPair(out.aspect_ratio, out.resolution);
+    if (!pair.ok) return pair;
+    body.output = pair.pair;
+  } else if (request.aspectRatio !== undefined || request.aspect_ratio !== undefined || request.resolution !== undefined) {
+    const pair = validateOutputPair(request.aspectRatio ?? request.aspect_ratio, request.resolution);
+    if (!pair.ok) return pair;
+    body.output = pair.pair;
+  }
+  if (request.size !== undefined && request.size !== null) {
+    if (body.output) return invalid('size and output cannot be used together');
+    if (!Array.isArray(props.size?.enum) || !props.size.enum.includes(request.size)) {
+      return invalid(`unsupported size ${JSON.stringify(request.size)}`);
+    }
+    body.size = request.size;
+  }
+
+  const options = new Map();
+  const addOption = (key, value) => {
+    if (value === undefined || value === null) return null;
+    if (options.has(key)) return invalid(`duplicate option ${key}`);
+    options.set(key, value);
+    return null;
+  };
+  for (const [key, value] of [
+    ['quality', request.quality],
+    ['output_format', request.output_format ?? request.outputFormat],
+    ['background', request.background],
+    ['n', request.n],
+  ]) {
+    const error = addOption(key, value);
+    if (error) return error;
+  }
+  if (request.extra !== undefined && request.extra !== null) {
+    if (!isPlainObject(request.extra)) return invalid('extra must be an object');
+    for (const [key, value] of Object.entries(request.extra)) {
+      if (value === null) return invalid(`option ${key} must not be null`);
+      const error = addOption(key, value);
+      if (error) return error;
+    }
+  }
+  for (const [key, value] of Object.entries(request)) {
+    if (IMAGE_CANONICAL_FIELDS.has(key) || value === undefined) continue;
+    const error = addOption(key, value);
+    if (error) return error;
+  }
+  for (const [key, value] of options) {
+    if (IMAGE_STRUCTURAL_PROPS.has(key) || !Object.prototype.hasOwnProperty.call(props, key)) {
+      return invalid(`model does not publish ${key}`);
+    }
+    const problem = imageOptionSpecProblem(props[key], value, key);
+    if (problem) return invalid(problem);
+    body[key] = value;
+  }
+
+  return {
+    ok: true,
+    edits,
+    route: `POST ${endpoint.path}`,
+    body,
+    uploads,
+    slots,
+  };
+}
+
+async function checkImageEditsDryRun({ root, fixturesDir, evidence }) {
+  const problems = [];
+  const dryRuns = [];
+  const catalogPath = join(fixturesDir, 'catalog-flare.json');
+  if (!existsSync(catalogPath)) throw new Error(`catalog-flare.json missing at ${catalogPath}`);
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const endpoints = imageEndpointSchemas(catalog);
+  if (!endpoints.edits) throw new Error('catalog-flare.json missing POST /api/v1/media/images/edits endpoint');
+  const genSchema = endpoints.generations?.input_schema || {};
+  const editsSchema = endpoints.edits.input_schema || {};
+  const genProps = genSchema.properties || {};
+  const editsProps = editsSchema.properties || {};
+  const genPairs = (genProps.output?.oneOf || [])
+    .map((branch) => `${branch?.properties?.aspect_ratio?.const}@${branch?.properties?.resolution?.const}`);
+  const editPairs = (editsProps.output?.oneOf || [])
+    .map((branch) => `${branch?.properties?.aspect_ratio?.const}@${branch?.properties?.resolution?.const}`);
+
+  if (!Array.isArray(editsSchema.required) || !['model', 'prompt', 'images'].every((key) => editsSchema.required.includes(key))) {
+    problems.push(`edits required fields unexpected: ${JSON.stringify(editsSchema.required)}`);
+  }
+  if (editsProps.images?.maxItems !== 16) problems.push(`edits images maxItems expected 16, got ${editsProps.images?.maxItems}`);
+  if (!editsProps.mask_asset_id || !editsProps.markup_asset_id) problems.push('edits schema missing mask_asset_id/markup_asset_id');
+  if (genProps.mask_asset_id || genProps.markup_asset_id) problems.push('generations schema must not publish mask/markup');
+  if (!editPairs.includes('16:9@2K')) problems.push('edits output pairs missing 16:9@2K');
+  if (genPairs.includes('4:5@1K') && editPairs.includes('4:5@1K')) problems.push('edits output pairs must omit 4:5@1K when generations publishes it');
+
+  const record = (name, request, checkFn) => {
+    const result = buildImageDryRun(catalog, request);
+    const ok = checkFn(result);
+    dryRuns.push({ name, passed: ok, decision: result });
+    if (!ok) problems.push(`dry-run ${name}: ${JSON.stringify(result)}`);
+  };
+  const model = catalog.model;
+  record('edits_ref_asset_id_and_local_path', {
+    model, prompt: 'Refine the image', references: ['ma_ref1', 'folder/local.png'],
+  }, (r) => r.ok === true
+    && r.edits === true
+    && r.route === 'POST /api/v1/media/images/edits'
+    && arraysEqual(r.body.images, ['ma_ref1', 'folder/local.png'])
+    && arraysEqual(r.uploads, ['folder/local.png'])
+    && JSON.stringify(r.slots) === JSON.stringify([{ source: 'folder/local.png', modality: 'image', path: ['images', 1] }])
+    && !('mask_asset_id' in r.body) && !('markup_asset_id' in r.body));
+  record('edits_mask_markup_asset_ids', {
+    model, prompt: 'Edit', references: ['ma_ref1'], mask: 'ma_mask', markup: 'ma_markup',
+  }, (r) => r.ok === true
+    && r.route === 'POST /api/v1/media/images/edits'
+    && arraysEqual(r.body.images, ['ma_ref1'])
+    && r.body.mask_asset_id === 'ma_mask'
+    && r.body.markup_asset_id === 'ma_markup'
+    && r.uploads.length === 0 && r.slots.length === 0);
+  record('edits_local_mask_markup_upload_slots', {
+    model, prompt: 'Edit', references: ['ma_ref1', 'folder/local.png'], mask: 'folder/mask.png', markup: 'folder/markup.png',
+  }, (r) => r.ok === true
+    && arraysEqual(r.uploads, ['folder/local.png', 'folder/mask.png', 'folder/markup.png'])
+    && JSON.stringify(r.slots) === JSON.stringify([
+      { source: 'folder/local.png', modality: 'image', path: ['images', 1] },
+      { source: 'folder/mask.png', modality: 'image', path: ['mask_asset_id'] },
+      { source: 'folder/markup.png', modality: 'image', path: ['markup_asset_id'] },
+    ])
+    && r.body.mask_asset_id === 'folder/mask.png'
+    && r.body.markup_asset_id === 'folder/markup.png');
+  record('mask_without_reference_rejected', {
+    model, prompt: 'Edit', mask: 'ma_mask',
+  }, (r) => r.ok === false && r.error?.kind === 'invalid_arguments' && /reference/.test(r.error.message));
+  record('markup_with_empty_references_rejected', {
+    model, prompt: 'Edit', references: [], markup: 'ma_markup',
+  }, (r) => r.ok === false && r.error?.kind === 'invalid_arguments' && /reference/.test(r.error.message));
+  record('edits_route_omitted_pair_rejected', {
+    model, prompt: 'Edit', references: ['ma_ref1'], output: { aspect_ratio: '4:5', resolution: '1K' },
+  }, (r) => r.ok === false && r.error?.kind === 'invalid_arguments' && /aspect ratio and resolution pair/.test(r.error.message));
+  record('edits_route_pair_allowed', {
+    model, prompt: 'Edit', references: ['ma_ref1'], output: { aspect_ratio: '16:9', resolution: '2K' },
+  }, (r) => r.ok === true && r.route === 'POST /api/v1/media/images/edits'
+    && r.body.output?.aspect_ratio === '16:9' && r.body.output?.resolution === '2K');
+  record('generation_without_references_stays_generations', {
+    model, prompt: 'Generate',
+  }, (r) => r.ok === true && r.route === 'POST /api/v1/media/images/generations' && !('images' in r.body));
+  record('unpublished_task_on_flare_rejected', {
+    model, prompt: 'Edit', references: ['ma_ref1'], task: 'upscale',
+  }, (r) => r.ok === false && r.error?.kind === 'invalid_arguments' && /task/.test(r.error.message));
+  record('too_many_edits_references_rejected', {
+    model, prompt: 'Edit', references: Array.from({ length: 17 }, (_, i) => `ma_ref${i + 1}`),
+  }, (r) => r.ok === false && r.error?.kind === 'invalid_arguments');
+
+  const bundledUpscale = { model: null, option: null, value: null, dry_runs: [] };
+  const bundledPath = join(root, 'web', 'studio', 'models.json');
+  let bundledModel = null;
+  if (existsSync(bundledPath)) {
+    try {
+      const bundled = JSON.parse(readFileSync(bundledPath, 'utf8'));
+      const models = Array.isArray(bundled?.models) ? bundled.models : [];
+      bundledModel = models.find((row) => row && row.kind === 'image' && (
+        (Array.isArray(row.editExtraOptions?.task?.enum) && row.editExtraOptions.task.enum.includes('upscale'))
+        || (Array.isArray(row.options?.task?.enum) && row.options.task.enum.includes('upscale'))
+        || isPlainObject(row.editExtraOptions?.upscale)
+        || isPlainObject(row.options?.upscale)
+      )) || null;
+    } catch (err) {
+      problems.push(`bundled web/studio/models.json unreadable: ${err.message}`);
+    }
+  }
+  if (bundledModel) {
+    const derived = schemaFromBundledImageRow(bundledModel);
+    const derivedEndpoints = imageEndpointSchemas(derived);
+    const derivedGenProps = derivedEndpoints.generations?.input_schema?.properties || {};
+    const derivedEditsProps = derivedEndpoints.edits?.input_schema?.properties || {};
+    const taskKey = derivedEditsProps.task ? 'task' : derivedEditsProps.upscale ? 'upscale' : null;
+    if (!taskKey || derivedGenProps[taskKey]) {
+      problems.push(`${bundledModel.id}: task/upscale option must be edits-only in the derived schema`);
+    } else {
+      const taskSpec = derivedEditsProps[taskKey];
+      const editTaskValue = Array.isArray(taskSpec.enum) && taskSpec.enum.length
+        ? taskSpec.enum[0]
+        : taskSpec.type === 'boolean' ? true : 'upscale';
+      const recordBundled = (name, request, checkFn) => {
+        const result = buildImageDryRun(derived, request);
+        const ok = checkFn(result);
+        bundledUpscale.dry_runs.push({ name, passed: ok, decision: result });
+        if (!ok) problems.push(`bundled dry-run ${name}: ${JSON.stringify(result)}`);
+      };
+      recordBundled('bundled_upscale_task_edits_asset_ref', {
+        model: bundledModel.id, prompt: 'Upscale the image', references: ['ma_ref1'], [taskKey]: editTaskValue,
+      }, (r) => r.ok === true
+        && r.route === 'POST /api/v1/media/images/edits'
+        && r.body[taskKey] === editTaskValue
+        && arraysEqual(r.body.images, ['ma_ref1'])
+        && r.uploads.length === 0 && r.slots.length === 0);
+      recordBundled('bundled_upscale_task_edits_local_ref', {
+        model: bundledModel.id, prompt: 'Upscale the image', references: ['folder/local.png'], [taskKey]: editTaskValue,
+      }, (r) => r.ok === true
+        && r.route === 'POST /api/v1/media/images/edits'
+        && arraysEqual(r.uploads, ['folder/local.png'])
+        && JSON.stringify(r.slots) === JSON.stringify([{ source: 'folder/local.png', modality: 'image', path: ['images', 0] }]));
+      recordBundled('bundled_upscale_task_requires_edits_route', {
+        model: bundledModel.id, prompt: 'Upscale the image', [taskKey]: editTaskValue,
+      }, (r) => r.ok === false && r.error?.kind === 'invalid_arguments' && new RegExp(taskKey).test(r.error.message));
+      const badTaskValue = editTaskValue === 'upscale' ? 'downscale' : taskSpec.type === 'boolean' ? 1 : 'not-upscale';
+      recordBundled('bundled_upscale_task_invalid_value_rejected', {
+        model: bundledModel.id, prompt: 'Upscale the image', references: ['ma_ref1'], [taskKey]: badTaskValue,
+      }, (r) => r.ok === false && r.error?.kind === 'invalid_arguments');
+      if (derivedEditsProps.mask_asset_id) {
+        recordBundled('bundled_mask_supported', {
+          model: bundledModel.id, prompt: 'Edit', references: ['ma_ref1'], mask: 'ma_mask',
+        }, (r) => r.ok === true && r.body.mask_asset_id === 'ma_mask');
+      } else {
+        recordBundled('bundled_mask_unsupported_rejected', {
+          model: bundledModel.id, prompt: 'Edit', references: ['ma_ref1'], mask: 'ma_mask',
+        }, (r) => r.ok === false && r.error?.kind === 'invalid_arguments' && /mask_asset_id/.test(r.error.message));
+      }
+      bundledUpscale.model = bundledModel.id;
+      bundledUpscale.option = taskKey;
+      bundledUpscale.value = editTaskValue;
+    }
+  } else {
+    bundledUpscale.note = 'no bundled image model publishes task/upscale; fixture model rejects unpublished task';
+    problems.push('bundled web/studio/models.json missing or publishes no image task/upscale option; upscale dry-run not verified');
+  }
+
+  evidence.image_edits = {
+    catalog: catalogPath,
+    fixture_model: model,
+    generation_pairs: genPairs.length,
+    edits_pairs: editPairs.length,
+    mask_markup_supported: Boolean(editsProps.mask_asset_id || editsProps.markup_asset_id),
+    dry_runs: dryRuns,
+    bundled_upscale: bundledUpscale,
+    ok: problems.length === 0,
+  };
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  const bundledOk = bundledUpscale.dry_runs.filter((entry) => entry.passed).length;
+  const bundledDetail = bundledUpscale.model
+    ? `; bundled ${bundledUpscale.model} edits-only ${bundledUpscale.option}=${JSON.stringify(bundledUpscale.value)} dry-runs ${bundledOk}/${bundledUpscale.dry_runs.length}`
+    : '; no bundled model publishes task/upscale';
+  return { detail: `POST /api/v1/media/images/edits (${editPairs.length} output pairs vs ${genPairs.length} generations, images maxItems 16, mask_asset_id/markup_asset_id) validated with ${dryRuns.length} fixture dry-runs (references asset-id vs local upload slots, mask/markup upload slots, mask/markup without reference rejected)${bundledDetail}` };
 }
 
 async function checkJpegWebpHeaderContracts({ root, evidence }) {
@@ -2638,7 +3086,7 @@ async function executePaidGeneration({ opts, evidence, base, key }) {
   const baseUrl = base.replace(/\/+$/, '');
   const outDir = opts.outDir
     ? resolve(opts.outDir)
-    : `/fast/scratch/rosebuttonapk/tmp/verify-image/paid-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    : `/fast/scratch/rbx-r4/tmp/verify-image/paid-${new Date().toISOString().replace(/[:.]/g, '-')}`;
 
   if (existsSync(outDir)) {
     const st = statSync(outDir);
@@ -2919,6 +3367,7 @@ async function main() {
     addCheck('syntheticGeneratedContract', 'FAIL', 'golden.json unavailable');
   }
   await runCheck('mockAmr', () => checkMockAmr({ fixturesDir, evidence }));
+  await runCheck('imageEditsDryRun', () => checkImageEditsDryRun({ root, fixturesDir, evidence }));
   await runCheck('jpegWebpHeaderContracts', () => checkJpegWebpHeaderContracts({ root, evidence }));
   await runCheck('generatedAssetSidecarContract', () => checkGeneratedAssetSidecarContract({ evidence }));
   if (golden) await runCheck('studioInspectorParity', () => checkStudioInspectorParity({ root, golden, evidence }));

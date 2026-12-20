@@ -11,9 +11,12 @@
 // The three shared JetBrains Mono text weights are subset deterministically at sync time
 // (python3 + fontTools) to ASCII, Latin-1, General Punctuation, Arrows, Mathematical Operators,
 // Box Drawing, Geometric Shapes and the characters used by the synced bundle, keeping hinting
-// and the OFL name records. Non-rosebutton .js/.mjs assets are minified per file with rolldown
-// from rosebutton's node_modules (treeshake disabled, relative imports kept external); the
-// rosebutton Vite bundle is already minified.
+// and the OFL name records. Trailing sourceMappingURL comments are stripped from synced
+// JS/MJS/CSS; CSS comments (except /*!) are stripped outside strings and url() tokens; ordinary
+// HTML comments are stripped outside raw-text elements (conditional comments preserved).
+// Non-rosebutton .js/.mjs assets are minified per file with rolldown from rosebutton's
+// node_modules (treeshake disabled, relative imports kept external); the rosebutton Vite
+// bundle is already minified.
 //
 // Usage:
 //   node tools/sync-assets.mjs           write app/src/main/assets/{rosebutton,rosebuttonxxt,bridge,studio,direction,profiles}[,self-improve]
@@ -35,7 +38,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ASSETS_ROOT = join(REPO_ROOT, "app", "src", "main", "assets");
 const ROSEBUTTON_DIR = process.env.RB_ROSEBUTTON_DIR || "/home/vgpnk/Projects/rosebutton";
 const XXT_DIR = process.env.RB_ROSEBUTTONXXT_DIR || "/home/vgpnk/Projects/rosebuttonxxt";
-const SCRATCH_BASE = process.env.RBAPK_TMP || "/fast/scratch/rosebuttonapk/tmp";
+const SCRATCH_BASE = process.env.RBAPK_TMP || "/fast/scratch/rbx-r4/tmp";
 const SCRATCH_DIR = join(SCRATCH_BASE, "web-assets");
 const RUN_DIR = join(SCRATCH_DIR, `run-${process.pid}`);
 const BUILD_DIR = join(RUN_DIR, "rosebutton-build");
@@ -233,6 +236,228 @@ function stripInertHeadLinks(html, relNames) {
     const tokens = (match[1] ?? match[2] ?? match[3] ?? "").toLowerCase().split(/\s+/).filter(Boolean);
     return tokens.some((token) => wanted.has(token)) ? "" : tag;
   });
+}
+
+// Drop trailing sourceMappingURL comments from JS/MJS (and CSS uses the comment scanner below),
+// since *.map files are never copied into the APK.
+function stripTrailingSourceMappingUrl(text) {
+  const match = /(?:^|\r?\n)[ \t]*(?:\/\/[#@][ \t]*sourceMappingURL=[^\r\n]*|\/\*[#@][ \t]*sourceMappingURL=(?:(?!\*\/)[^\r\n])*\*\/)[ \t]*(?:\r?\n)?[ \t]*$/.exec(text);
+  return match ? text.slice(0, match.index) : text;
+}
+
+function isCssNameChar(ch) {
+  if (!ch) return false;
+  const code = ch.codePointAt(0);
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
+    || ch === "_" || ch === "-" || ch === "\\" || code >= 0x80;
+}
+
+// Removing a CSS comment is equivalent only when the surrounding characters cannot merge into
+// one token without it; otherwise keep the comment (comments emit no whitespace token, so a
+// space is not always behavior-identical either).
+function cssCommentDeletionMerges(prev, next) {
+  if (!prev || !next || /\s/.test(prev) || /\s/.test(next)) return false;
+  const prevName = isCssNameChar(prev);
+  const nextName = isCssNameChar(next);
+  if (prevName && (nextName || next === "(" || next === "%")) return true;
+  if ((prev === "#" || prev === "@") && nextName) return true;
+  if (prev === "\\" || next === "\\") return true;
+  if (prev === "/" && next === "*") return true;
+  if (prev === "<" && next === "!") return true;
+  if (prev === "-" && next === ">") return true;
+  if (/[0-9.]/.test(prev) && /[0-9.]/.test(next)) return true;
+  if ((prev === "+" || prev === "-") && /[0-9.]/.test(next)) return true;
+  // CSS comparison/column operators: keep the separator when removing the comment would
+  // merge two tokens into |=, ~=, ^=, $=, or ||.
+  if ((prev === "|" || prev === "~" || prev === "^" || prev === "$" || prev === "*") && next === "=") return true;
+  if (prev === "|" && next === "|") return true;
+  return false;
+}
+
+// Strip ordinary CSS comments outside strings and url(...) tokens; keep /*! comments and any
+// comment whose deletion could merge adjacent tokens.
+function stripCssComments(css) {
+  let out = "";
+  let i = 0;
+  const appendNormal = (ch) => {
+    if (ch === "\n" || ch === "\r") {
+      let end = out.length;
+      while (end > 0 && (out[end - 1] === " " || out[end - 1] === "\t")) end--;
+      // Preserve trailing whitespace after an escape backslash so it cannot become a line continuation.
+      if (end > 0 && out[end - 1] === "\\") end = out.length;
+      out = `${out.slice(0, end)}${ch}`;
+    } else {
+      out += ch;
+    }
+  };
+  while (i < css.length) {
+    const ch = css[i];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < css.length) {
+        const c = css[i];
+        out += c;
+        i++;
+        if (c === "\\") {
+          if (i < css.length) { out += css[i]; i++; }
+          continue;
+        }
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if ((ch === "u" || ch === "U") && css.slice(i, i + 4).toLowerCase() === "url(" && !isCssNameChar(out[out.length - 1])) {
+      out += css.slice(i, i + 4);
+      i += 4;
+      let quote = null;
+      while (i < css.length) {
+        const c = css[i];
+        out += c;
+        i++;
+        if (quote) {
+          if (c === "\\") { if (i < css.length) { out += css[i]; i++; } }
+          else if (c === quote) quote = null;
+          continue;
+        }
+        if (c === '"' || c === "'") { quote = c; continue; }
+        if (c === "\\") { if (i < css.length) { out += css[i]; i++; } continue; }
+        if (c === ")") break;
+      }
+      continue;
+    }
+    if (ch === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      if (end === -1) {
+        // Unclosed comments swallow the rest of the stylesheet; preserve verbatim.
+        out += css.slice(i);
+        break;
+      }
+      const comment = css.slice(i, end + 2);
+      const prev = out[out.length - 1] ?? "";
+      const next = css[end + 2] ?? "";
+      if (comment.startsWith("/*!") || cssCommentDeletionMerges(prev, next)) out += comment;
+      i = end + 2;
+      continue;
+    }
+    appendNormal(ch);
+    i++;
+  }
+  return out;
+}
+
+const HTML_RAW_TEXT_ELEMENTS = new Set([
+  "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext", "template",
+]);
+
+function scanHtmlTagEnd(html, ltIndex) {
+  let i = ltIndex + 1;
+  let quote = null;
+  while (i < html.length) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i + 1;
+    }
+    i++;
+  }
+  return html.length;
+}
+
+// Strip ordinary HTML comments outside tags/raw-text elements, preserving conditional
+// comments; <style> contents go through the behavior-safe CSS comment stripper.
+function cleanupHtml(html) {
+  let out = "";
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, lt);
+    i = lt;
+    if (html.startsWith("<!--", i)) {
+      const end = html.indexOf("-->", i + 4);
+      if (end === -1) {
+        out += html.slice(i);
+        break;
+      }
+      const body = html.slice(i + 4, end);
+      const preserve = /^\s*\[if\b/i.test(body) || /<!\s*\[endif\b/i.test(body) || /^\s*\[endif\b/i.test(body);
+      if (preserve) out += html.slice(i, end + 3);
+      i = end + 3;
+      continue;
+    }
+    if (html[i + 1] === "!") {
+      if (/^<!\[CDATA\[/i.test(html.slice(i, i + 9))) {
+        const end = html.indexOf("]]>", i + 9);
+        if (end === -1) { out += html.slice(i); break; }
+        out += html.slice(i, end + 3);
+        i = end + 3;
+        continue;
+      }
+      const end = html.indexOf(">", i + 2);
+      if (end === -1) { out += html.slice(i); break; }
+      out += html.slice(i, end + 1);
+      i = end + 1;
+      continue;
+    }
+    if (html[i + 1] === "?" || html[i + 1] === "/") {
+      const end = scanHtmlTagEnd(html, i);
+      out += html.slice(i, end);
+      i = end;
+      continue;
+    }
+    const nameMatch = /^<([A-Za-z][A-Za-z0-9:-]*)/.exec(html.slice(i, i + 40));
+    if (!nameMatch) {
+      out += "<";
+      i++;
+      continue;
+    }
+    const tagName = nameMatch[1].toLowerCase();
+    const tagEnd = scanHtmlTagEnd(html, i);
+    const openTag = html.slice(i, tagEnd);
+    if (HTML_RAW_TEXT_ELEMENTS.has(tagName)) {
+      const closeRe = new RegExp(`</${tagName}(?=[\\s/>])`, "ig");
+      closeRe.lastIndex = tagEnd;
+      const close = closeRe.exec(html);
+      if (!close) {
+        out += html.slice(i);
+        break;
+      }
+      let content = html.slice(tagEnd, close.index);
+      if (tagName === "style") content = stripCssComments(content);
+      out += openTag + content;
+      i = close.index;
+      continue;
+    }
+    out += openTag;
+    i = tagEnd;
+  }
+  return out;
+}
+
+function cleanupStagedTextAssets(stageDir) {
+  for (const dir of [...BASE_MANAGED_DIRS, ...OPTIONAL_MANAGED_DIRS]) {
+    const rootDir = join(stageDir, dir);
+    if (!existsSync(rootDir)) continue;
+    for (const rel of walk(rootDir)) {
+      const ext = extname(rel).toLowerCase();
+      if (!SCRIPT_ASSET_EXTENSIONS.has(ext) && ext !== ".css" && ext !== ".html" && ext !== ".htm") continue;
+      const file = join(rootDir, rel);
+      const text = readFileSync(file, "utf8");
+      let cleaned = text;
+      if (SCRIPT_ASSET_EXTENSIONS.has(ext)) cleaned = stripTrailingSourceMappingUrl(text);
+      else if (ext === ".css") cleaned = stripCssComments(text);
+      else cleaned = cleanupHtml(text);
+      if (cleaned !== text) writeFileSync(file, cleaned);
+    }
+  }
 }
 
 function pruneRosebuttonPwaAssets(destDir) {
@@ -436,7 +661,8 @@ function writeRosebuttonProvenance(destDir, info, subset) {
     "- Build command: `tsc -p tsconfig.json --noEmit && vite build`",
     `- Toolchain: Node ${process.version}, vite ${packageVersion(ROSEBUTTON_DIR, "vite")}, typescript ${packageVersion(ROSEBUTTON_DIR, "typescript")}, python3 fontTools ${subset.version}`,
     "- Build method: fresh copy of the source tree built in temporary scratch under `$RBAPK_TMP/web-assets` without writing to the sibling checkout; the sibling `dist/` is not used because it predates the current source.",
-    "- Excluded: `*.map` source maps (the JS keeps its sourceMappingURL comment; devtools simply misses the map).",
+    "- Excluded: `*.map` source maps; trailing `sourceMappingURL` comments are stripped from synced JS/CSS.",
+    "- Cleanup: CSS comments (except `/*!`) are stripped outside strings and `url(...)` and trailing spaces before CSS line breaks are trimmed outside strings/`url(...)`; ordinary HTML comments are stripped (conditional comments and raw-text elements preserved).",
     "- Pruned for the Android WebView shell: PWA shell assets (`favicon.svg`, `icons/*.png`, `manifest.webmanifest`) and their `<link>` tags in `index.html`; launcher icons are native `res/mipmap` resources and WebView does not consume PWA manifests.",
     `- Font subsetting: the three shared text weights are deterministically subset at sync time to printable ASCII, Latin-1, General Punctuation, Arrows, Mathematical Operators, Box Drawing and Geometric Shapes plus the ${subset.bundleCodepoints} characters used in the synced bundle (hinting and OFL name records retained; WOFF2). Per weight: ${subsetSummary}.`,
     "- Served by Android WebView at `https://appassets.androidplatform.net/rosebutton/index.html` (assets mapped 1:1 to `app/src/main/assets/<path>` via `shouldInterceptRequest`/`WebViewAssetLoader`; `file://` fails module/CSS/font CORS checks).",
@@ -666,6 +892,7 @@ async function buildStage() {
   copyDirectionPage(join(STAGE_DIR, "direction"), fontTargets);
   copyOptionalSelfImprove(join(STAGE_DIR, "self-improve"));
   copyProfileAsset(join(STAGE_DIR, "profiles"));
+  cleanupStagedTextAssets(STAGE_DIR);
   const subset = subsetSharedFonts(rosebuttonDir, fontTargets, STAGE_DIR);
   const minify = await minifyStageScripts(STAGE_DIR, MINIFIED_MANAGED_DIRS);
   writeRosebuttonProvenance(rosebuttonDir, buildInfo, subset);

@@ -26,8 +26,8 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = resolve(SCRIPT_DIR, '..', '..');
-const DEFAULT_EVIDENCE = '/fast/scratch/rosebuttonapk/evidence/xxt-browser-verify.json';
-const SCRATCH_BASE = process.env.RBAPK_TMP || '/fast/scratch/rosebuttonapk/tmp';
+const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r4/evidence/xxt-browser-verify.json';
+const SCRATCH_BASE = process.env.RBAPK_TMP || '/fast/scratch/rbx-r4/tmp';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

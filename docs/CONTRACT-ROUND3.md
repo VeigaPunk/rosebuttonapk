@@ -1,5 +1,15 @@
 # Round 3 implementation contract — rosebuttonapk
 
+> **Corrected at `7dfeac8`:** earlier round-3 prose (30 methods, 21 "legacy" routes, 0.2.2
+> versionName leaks) was corrected in the 0.3.0/round-4 docs. Current contract counts: 42
+> `@JavascriptInterface` annotations / 40 unique JS names at base (round 4 adds
+> `openDesignStageReference` -> 43/41 after L2 merge); 24 loopback method+path pairs / 23 paths
+> = 15 legacy (10 GET + 5 POST) + 4 direction/media GET + 2 IR + 3 protocol GET. Round-4 release
+> identity is 0.3.1 (versionCode 6), budget ≤ 700,000 B, final bytes/sha256 pending L6 build;
+> 0.3.0 (versionCode 5, 652,390 B, sha256 `c2c5b774…5199d`) is the previous release.
+> Note: the round-3 tree before shipping carried a 0.2.2 versionName/`INTERNET`-only manifest
+> label; shipped 0.2.2 is the `523,269 B` baseline and shipped 0.3.0 is the `652,390 B` APK.
+
 Normative interfaces for the Round 3 slices (operator mission, 2026-12-18). Scope is **only**
 `/home/vgpnk/Projects/rosebuttonapk`. Sibling checkouts (`ytchan`, `opdomp`, `rosebutton`,
 `rosebuttonxxt`, `rosebutton-agent`, `ufotmux`, `andypip`) are **read-only references**. All work
@@ -132,7 +142,7 @@ Existing `openDesignCatalog(refresh)` now returns all kinds in `catalog.models` 
 image behavior is unchanged. `openDesignImageList`/`openDesignImageMeta`/`openDesignExportImage`
 remain as image-only compatibility wrappers.
 
-Loopback HTTP: keep the existing 17 legacy + 3 protocol routes; add **read-only GET** routes:
+Loopback HTTP: keep the existing 17 routes (15 legacy + 2 IR; superseded label, see corrected note) + 3 protocol routes; add **read-only GET** routes:
 `/direction/platforms`, `/direction/plan?platform=&role=`, `/media/list`, `/media/meta?id=`.
 No new POST/PUT/DELETE routes; no secrets in responses.
 
@@ -243,7 +253,7 @@ output: {ok:true, source:"dualsense"|"touch", focal:{x,y}, crop:{x,y,w,h}, zoom,
   semantics and history bounds stay unchanged for existing fixtures; `listStrategies({extended:true})`
   returns all 6. `runSelfImprove` keeps existing behavior; new fixtures exercise the two new
   strategies through the same guarded/timed/adversarial checks.
-- `tools/selfimprove/run.mjs --selftest` and `--require-isolation` (bwrap) must pass including the
+- `tools/selfimprove/run.mjs --selftest --out <dir>` and `--require-isolation` (bwrap) must pass including the
   new strategies; update/add tests under `tools/selfimprove/test/` (existing 40 tests must stay
   green; additive coverage for the new strategies and guard/tamper behavior).
 - No network, no eval, no dynamic imports, no new dependencies.
@@ -343,8 +353,8 @@ node --test tools/dualsense-bridge/test/spatial-direction.test.mjs
 
 # S5
 node --test tools/selfimprove/test/*.test.mjs
-node tools/selfimprove/run.mjs --selftest
-node tools/selfimprove/run.mjs --require-isolation
+node tools/selfimprove/run.mjs --selftest --out /fast/scratch/rbx-r4/selfimprove/selftest
+node tools/selfimprove/run.mjs --require-isolation --out /fast/scratch/rbx-r4/selfimprove/run
 
 # S6
 ./gradlew --offline :app:testDebugUnitTest :app:assembleDebug --console=plain
@@ -359,8 +369,9 @@ export ROSEBUTTON_KEYSTORE_PROPERTIES="$HOME/.config/rosebuttonapk/keystore.prop
 node tools/package-release.mjs
 REQUIRE_RELEASE=1 node tools/verify/verify-host.mjs --evidence /fast/scratch/rbx-r3/evidence/host-release.json
 REQUIRE_RELEASE=1 bash tools/verify/verify-emulator.sh \
-  --apk dist/rosebuttonapk-0.3.0-release.apk --label r6 \
+  --apk dist/rosebuttonapk-0.3.1-release.apk --label r11 \
   --port 5760 --adb-port 15760 --bridge-port 5290 --relay-port 5289
+# previous 0.3.0 evidence command used --apk dist/rosebuttonapk-0.3.0-release.apk --label r6
 ```
 
 ## 4. Handoff requirements (every slice)
