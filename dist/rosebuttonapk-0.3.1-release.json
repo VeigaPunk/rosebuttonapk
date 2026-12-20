@@ -1,0 +1,64 @@
+{
+  "schema": "rosebutton.release.v1",
+  "package": "dev.rosebutton.apk",
+  "version_code": 6,
+  "version_name": "0.3.1",
+  "min_sdk": 29,
+  "target_sdk": 36,
+  "launchable_activity": "dev.rosebutton.apk.MainActivity",
+  "debuggable": false,
+  "artifact": "rosebuttonapk-0.3.1-release.apk",
+  "bytes": 668386,
+  "size_bytes": 668386,
+  "size_budget": 700000,
+  "baseline_0_2_2_bytes": 523269,
+  "size_delta_vs_0_2_2_bytes": 145117,
+  "size_delta_vs_0_2_2_percent": 27.733,
+  "permissions": [
+    "android.permission.INTERNET",
+    "android.permission.TRANSMIT_IR"
+  ],
+  "lib_entries": [],
+  "zip_entry_count": 63,
+  "sha256": "0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22",
+  "signed": true,
+  "signature": {
+    "verified": true,
+    "schemes": {
+      "v1": false,
+      "v2": false,
+      "v3": true,
+      "v3.1": false,
+      "v4": false
+    },
+    "signer_dn": "CN=rosebutton, O=rosebutton, C=US",
+    "signer_sha256": "c5be5a1932bd7a2e12b6f0f2a53addb7fda8e99ad826cd20a983435a4903059d"
+  },
+  "verification": {
+    "zipalign": {
+      "passed": true,
+      "alignment_bytes": 4,
+      "page_size_kb": 16
+    },
+    "apksigner": {
+      "passed": true,
+      "min_sdk_version": 29,
+      "schemes": {
+        "v1": false,
+        "v2": false,
+        "v3": true,
+        "v3.1": false,
+        "v4": false
+      }
+    },
+    "badging": {
+      "passed": true,
+      "debuggable": false,
+      "package": "dev.rosebutton.apk",
+      "version_code": 6,
+      "version_name": "0.3.1"
+    },
+    "build_tools_version": "36.0.0"
+  },
+  "generated_at": "2026-12-20T07:56:53.860Z"
+}
