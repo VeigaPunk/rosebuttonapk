@@ -1455,7 +1455,7 @@ try {
         const e = history[i];
         check(e && typeof e === 'object', `history[${i}] not object`, f);
         if (!e || typeof e !== 'object') continue;
-        check(typeof e.target === 'string' && (e.target === 'color' || e.target === 'pixel'), `history[${i}].target=${e.target}`, f);
+        check(typeof e.target === 'string' && ['color', 'pixel', 'cover', 'palette'].includes(e.target), `history[${i}].target=${e.target}`, f);
         check(typeof e.candidate === 'string' && e.candidate.length > 0, `history[${i}].candidate missing`, f);
         check(typeof e.guard_pass === 'boolean', `history[${i}].guard_pass not boolean`, f);
         check(typeof e.kept === 'boolean', `history[${i}].kept not boolean`, f);
@@ -1990,15 +1990,23 @@ ui_tap_raw_selector() { # selector outfile — tap a node by raw positive bounds
 
 ensure_reverse() { # re-assert the adb reverse for the mock AMR provider; returns 1 if unavailable
   [ -n "${REVERSE_PORT:-}" ] || return 1
-  if rom_timeout 20 adb reverse --list 2>/dev/null | tr -d '\r' | grep -q "tcp:${REVERSE_PORT}"; then
-    REVERSE_ADDED=1
+  local rl=""
+  # Always (re)install the mapping: a stale entry can survive a transport hiccup and make
+  # `--list` look healthy while guest connections are refused.
+  if ! rom_timeout 20 adb reverse "tcp:${REVERSE_PORT}" "tcp:${REVERSE_PORT}" >/dev/null 2>&1; then
+    rom_timeout 20 adb reverse --remove "tcp:${REVERSE_PORT}" >/dev/null 2>&1 || true
+    rom_timeout 20 adb reverse "tcp:${REVERSE_PORT}" "tcp:${REVERSE_PORT}" >/dev/null 2>&1 || return 1
+  fi
+  REVERSE_ADDED=1
+  rl="$(rom_timeout 20 adb reverse --list 2>/dev/null | tr -d '\r' || true)"
+  if printf '%s\n' "$rl" | grep -F "tcp:${REVERSE_PORT}" >/dev/null 2>&1; then
     return 0
   fi
-  if rom_timeout 20 adb reverse "tcp:${REVERSE_PORT}" "tcp:${REVERSE_PORT}" >/dev/null 2>&1; then
-    REVERSE_ADDED=1
-    return 0
-  fi
-  return 1
+  rom_timeout 20 adb reverse --remove "tcp:${REVERSE_PORT}" >/dev/null 2>&1 || true
+  rom_timeout 20 adb reverse "tcp:${REVERSE_PORT}" "tcp:${REVERSE_PORT}" >/dev/null 2>&1 || return 1
+  REVERSE_ADDED=1
+  rl="$(rom_timeout 20 adb reverse --list 2>/dev/null | tr -d '\r' || true)"
+  printf '%s\n' "$rl" | grep -F "tcp:${REVERSE_PORT}" >/dev/null 2>&1
 }
 
 ui_set_text() { # selector value outfile direction max verify
@@ -3165,12 +3173,13 @@ else
       done
       [ "$GEN_READY" -eq 1 ] || GEN_STEP_OK=0
     fi
+    [ "$GEN_STEP_OK" -eq 1 ] && { ensure_reverse || true; }
     if [ "$GEN_STEP_OK" -eq 1 ] && ui_tap_selector_center id:gen-generate "$DUMP" down 8 >/dev/null; then
       if ui_poll_has "Task task_mock_r4 succeeded with 1 asset(s)." "$DUMP" 28 1; then
         ui_scroll_soft "text:Task task_mock_r4 succeeded" "$DUMP" down 4 >/dev/null 2>&1 || true
         ui_dump_to "$DUMP" || true
         GEN_UI_OUT="$(validator genUi "$DUMP" task_mock_r4 2>&1)" || true
-        GEN_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=openai;method=POST;pathContains=/images/generations;auth=match;status=200" "role=openai;method=GET;pathContains=/images/tasks/task_mock_r4;auth=match;status=200" "role=openai;method=GET;path=/asset/sample.png;auth=none;status=200" 2>&1)" || true
+        GEN_REQ_OUT="$(validator reqlog "$FIXTURE_LOG_FILE" "role=openai;method=GET;pathContains=/models;auth=match;status=200" "role=openai;method=POST;pathContains=/images/generations;auth=match;status=200" "role=openai;method=GET;pathContains=/images/tasks/task_mock_r4;auth=match;status=200" "role=openai;method=GET;path=/asset/sample.png;auth=none;status=200" 2>&1)" || true
         if printf '%s' "$GEN_UI_OUT" | grep -q '^ok ' && printf '%s' "$GEN_REQ_OUT" | grep -q '^ok '; then
           record PASS studioGenerateMock "mock provider generation: $GEN_UI_OUT; $GEN_REQ_OUT"
           GEN_OK=1
@@ -3375,29 +3384,101 @@ else
   # ---- Phase 4: bridge tab spatial window probe, command console, press resolve, correlation, host sync
   if tap_tab bridge "Host sync"; then
     ui_wait_bridge_ready "$DUMP" 20 || true
-    # spatial window probe
-    if ui_set_text_retry id:spatial-window "350" "$DUMP" down 26 1 3 && ui_tap_selector id:spatial-probe "$DUMP" down 4 >/dev/null; then
-      if ui_poll_has "window_ms: 350" "$DUMP" 12 0.7; then
-        ui_scroll_soft "text:window_ms: 350" "$DUMP" down 4 >/dev/null 2>&1 || true
-        ui_dump_to "$DUMP" || true
-        SP_OUT="$(validator bridgeSpatial "$DUMP" 350 2>&1)" || SP_OUT=""
-        if printf '%s' "$SP_OUT" | grep -q '^ok '; then
-          record PASS bridgeUiSpatial "$SP_OUT"
-        else
-          record FAIL bridgeUiSpatial "${SP_OUT:-spatial output invalid}"
+    # spatial window probe (L4 Spatial.kt STALE_AFTER_MS=1000 rejects samples older than 1 s,
+    # so re-post fresh fixture frames immediately before tapping the probe).
+    if ui_set_text_retry id:spatial-window "350" "$DUMP" down 26 1 3; then
+      # Turn off the 10 Hz live poll (searching a fresh bridge page where it defaults to checked):
+      # refreshSpatial() returns early while store.spatialInFlight, which can swallow the probe click.
+      if ui_scroll_soft id:spatial-live "$DUMP" down 2 >/dev/null 2>&1 || ui_scroll_soft id:spatial-live "$DUMP" up 4 >/dev/null 2>&1; then
+        if ! validator uiattr "$DUMP" spatial-live checked false >/dev/null 2>&1; then
+          ui_tap_selector_center id:spatial-live "$DUMP" down 2 >/dev/null 2>&1 || true
+          sleep 0.3
         fi
+      fi
+      SP_TAPPED=0
+      SP_FRAMES=0
+      if ui_scroll_to id:spatial-probe "$DUMP" down 6 >/dev/null 2>&1 || ui_scroll_to id:spatial-probe "$DUMP" up 10 >/dev/null 2>&1; then
+        SP_RECT="$(validator uirect "$DUMP" id:spatial-probe strict 2>/dev/null || true)"
+        SP_CX="$(printf '%s' "$SP_RECT" | awk '{print $1}')"
+        SP_CY="$(printf '%s' "$SP_RECT" | awk '{print $2}')"
+        if printf '%s' "$SP_CX" | grep -Eq '^[0-9]+$' && printf '%s' "$SP_CY" | grep -Eq '^[0-9]+$'; then
+          # Keep feeding fresh reports in a background loop while the probe runs: posting a batch
+          # then tapping can exceed Spatial.STALE_AFTER_MS (1000 ms) under emulator adb latency,
+          # which returns E_STALE/E_NO_DATA (and no window_ms badge).
+          : > "$WORK_DIR/sp-feed-count"
+          (
+            for _feed in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              while IFS= read -r sp_line; do
+                sp_line="$(printf '%s' "$sp_line" | tr -d '\r\n[:space:]')"
+                [ -z "$sp_line" ] && continue
+                printf '%s' "$sp_line" > "$WORK_DIR/sp-feed-body.txt"
+                http_post /frame "$WORK_DIR/sp-feed-body.txt" "$WORK_DIR/sp-feed.json" application/json
+                [ "$HTTP_CODE" = "200" ] && printf '.' >> "$WORK_DIR/sp-feed-count"
+              done < <(tail -n 6 "$FIXTURE" 2>/dev/null | sed '/^[[:space:]]*$/d')
+            done
+          ) &
+          SP_FEED_PID=$!
+          sleep 0.15
+          rom_timeout 20 shell input tap "$SP_CX" "$SP_CY" >/dev/null 2>&1 || true
+          sleep 0.3
+          kill "$SP_FEED_PID" 2>/dev/null || true
+          wait "$SP_FEED_PID" 2>/dev/null || true
+          SP_FRAMES="$(wc -c < "$WORK_DIR/sp-feed-count" 2>/dev/null | tr -d '[:space:]')"
+          [ -n "$SP_FRAMES" ] || SP_FRAMES=0
+          SP_TAPPED=1
+        fi
+      fi
+      # spatial-output sits BELOW spatial-probe (web/bridge/index.html:411-417), so after tapping
+      # scroll down to reveal the output panel before polling for the window_ms: 350 badge.
+      SP_OK=0
+      if [ "$SP_TAPPED" -eq 1 ]; then
+        for _sp_try in 1 2 3 4 5 6 7 8; do
+          sleep 0.35
+          ui_dump_to "$DUMP" || true
+          if validator uihas "$DUMP" "window_ms: 350" >/dev/null 2>&1; then SP_OK=1; break; fi
+          ui_scroll_soft id:spatial-output "$DUMP" down 3 >/dev/null 2>&1 \
+            || ui_scroll_soft id:spatial-output "$DUMP" up 3 >/dev/null 2>&1 \
+            || ui_scroll_soft "text:window_ms:" "$DUMP" down 2 >/dev/null 2>&1 \
+            || ui_scroll_soft "text:window_ms:" "$DUMP" up 2 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          if validator uihas "$DUMP" "window_ms: 350" >/dev/null 2>&1; then SP_OK=1; break; fi
+        done
+      fi
+      if [ "$SP_OK" -eq 1 ]; then
+        # The dump that matched window_ms: 350 already has the spatial panel visible; do NOT
+        # scroll with a selector containing a colon in the value (selector parsing splits on the
+        # first colon, so "text:window_ms: 350" never matches and would scroll past the panel into
+        # the profile/command sections, breaking both this validation and the following press check).
+        if ! grep -q 'resource-id="spatial-output"' "$DUMP" 2>/dev/null; then
+          ui_scroll_soft id:spatial-output "$DUMP" down 2 >/dev/null 2>&1 || ui_scroll_soft id:spatial-output "$DUMP" up 2 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+        fi
+        SP_OUT="$(validator bridgeSpatial "$DUMP" 350 2>&1 || true)"
+        if ! printf '%s' "$SP_OUT" | grep -q '^ok ' && printf '%s' "$SP_OUT" | grep -q 'missing tilt'; then
+          # Badge row wrapped: nudge up slightly until the first (tilt) badge is visible too.
+          ui_scroll_soft "text:flat" "$DUMP" down 2 >/dev/null 2>&1 || ui_scroll_soft "text:flat" "$DUMP" up 2 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          SP_OUT="$(validator bridgeSpatial "$DUMP" 350 2>&1 || true)"
+        fi
+        if printf '%s' "$SP_OUT" | grep -q '^ok '; then
+          record PASS bridgeUiSpatial "$SP_OUT (fresh /frame posts=${SP_FRAMES})"
+        else
+          record FAIL bridgeUiSpatial "${SP_OUT:-spatial output invalid} (fresh /frame posts=${SP_FRAMES})"
+        fi
+      elif [ "$SP_TAPPED" -eq 1 ]; then
+        record FAIL bridgeUiSpatial "spatial output did not show window_ms: 350 (fresh /frame posts=${SP_FRAMES})"
       else
-        record FAIL bridgeUiSpatial "spatial output did not show window_ms: 350"
+        record FAIL bridgeUiSpatial "spatial-probe button not reachable"
       fi
     else
-      record FAIL bridgeUiSpatial "spatial-window input/probe button not reachable"
+      record FAIL bridgeUiSpatial "spatial-window input not reachable"
     fi
 
     # press resolution: arm with press, then switch to release and fire short action through the UI.
     # The press-output card is often clipped at the viewport edge; scroll to its summary before
     # validating, and never retap an already-armed press (a second press after 750 ms fires the
     # long action, leaving the release with no action).
-    if ui_scroll_to id:press-run "$DUMP" down 30 >/dev/null 2>&1; then
+    if ui_scroll_to id:press-run "$DUMP" down 30 >/dev/null 2>&1 || ui_scroll_to id:press-run "$DUMP" up 40 >/dev/null 2>&1; then
       ARM_OK=0
       RELEASE_OK=0
       ACTION_OK=0
@@ -3420,12 +3501,30 @@ else
         # A press-output card is already rendered: never retap while event=press.
         cp -f "$DUMP" "$WORK_DIR/press-arm.xml" 2>/dev/null || true
       else
-        # Dispatch arm exactly once; polling alone decides the outcome (no second tap that
-        # could turn a slow first press into the long action).
-        ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null || true
-        PRESS_STATE=""
-        for _w in 1 2 3 4 5 6 7 8; do
-          sleep 0.45
+        # Arm deterministically: ensure event=press, resolve press-run bounds right before the
+        # tap, poll pressState; retry the arm once only if no press-output card rendered after
+        # ~2s (after first checking the card is not merely scrolled out of the dump). Never
+        # retap once a press is present.
+        for _arm_try in 1 2; do
+          ui_dismiss_ime
+          ui_dump_to "$DUMP" || true
+          if ! validator uiattr "$DUMP" press-event text press >/dev/null 2>&1; then
+            ui_select_option press-event press "$DUMP" >/dev/null 2>&1 || true
+            sleep 0.35
+          fi
+          if ! validator uiattr "$DUMP" press-control text cross >/dev/null 2>&1; then
+            ui_set_text_retry id:press-control cross "$DUMP" down 6 1 2 >/dev/null 2>&1 || true
+          fi
+          ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null 2>&1 || true
+          PRESS_STATE=""
+          for _w in 1 2 3 4 5; do
+            sleep 0.45
+            ui_dump_to "$DUMP" || true
+            PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
+            if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
+          done
+          if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
+          ui_scroll_soft id:press-output "$DUMP" down 3 >/dev/null 2>&1 || ui_scroll_soft id:press-output "$DUMP" up 3 >/dev/null 2>&1 || true
           ui_dump_to "$DUMP" || true
           PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
           if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
@@ -3438,61 +3537,53 @@ else
         fi
       fi
       if [ "$ARM_OK" -eq 1 ]; then
-        # Switch to release, assert the selector reflects release, set durationMs to 0 (short
-        # deterministic release), tap press-run once and poll pressOut release with a bound.
-        for _rel_try in 1 2 3; do
+        # Switch the select to release and tap press-run exactly once. Do not edit other fields
+        # or retry the tap: a second release calls press(release) with the slot already up and
+        # returns action=null, clobbering the real action rendered by the first release.
+        ui_dump_to "$DUMP" || true
+        if ! validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then
+          ui_select_option press-event release "$DUMP" >/dev/null 2>&1 || true
+          sleep 0.4
+        fi
+        REL_SELECTED=0
+        for _rel_sel in 1 2 3 4 5; do
           ui_dump_to "$DUMP" || true
-          if ! validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then
-            ui_select_option press-event release "$DUMP" >/dev/null 2>&1 || true
-            sleep 0.4
+          if validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then REL_SELECTED=1; break; fi
+          sleep 0.4
+        done
+        cp -f "$DUMP" "$WORK_DIR/press-after-select.xml" 2>/dev/null || true
+        # If a release output is already rendered before we tap (e.g. a select interaction
+        # triggered it), validate it instead of tapping again and clobbering the action.
+        PRE_RELEASE=0
+        if printf '%s' "$(validator pressState "$DUMP" 2>&1 || true)" | grep -q 'event=release'; then
+          PRE_RELEASE=1
+          cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
+          if validator pressOut "$DUMP" release >/dev/null 2>&1; then
+            RELEASE_OK=1
+            ACTION_OK=1
           fi
-          REL_SELECTED=0
-          for _rel_sel in 1 2 3 4; do
-            ui_dump_to "$DUMP" || true
-            if validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then REL_SELECTED=1; break; fi
-            sleep 0.4
-          done
-          if [ "$REL_SELECTED" -ne 1 ]; then
-            cp -f "$DUMP" "$WORK_DIR/press-after-select.xml" 2>/dev/null || true
-            continue
-          fi
-          if ! validator uistarts "$DUMP" press-duration "0" >/dev/null 2>&1; then
-            ui_set_text_retry id:press-duration "0" "$DUMP" down 6 1 2 >/dev/null 2>&1 || true
-            ui_dump_to "$DUMP" || true
-            if ! validator uiattr "$DUMP" press-event text release >/dev/null 2>&1; then
-              ui_select_option press-event release "$DUMP" >/dev/null 2>&1 || true
-              sleep 0.4
-              ui_dump_to "$DUMP" || true
-            fi
-          fi
-          ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
-          ui_dump_to "$DUMP" || true
-          cp -f "$DUMP" "$WORK_DIR/press-after-select.xml" 2>/dev/null || true
-          # Tap press-run once with event=release (never re-arm with event=press after ARM_OK).
-          ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null || true
+        fi
+        if [ "$REL_SELECTED" -eq 1 ] && [ "$PRE_RELEASE" -eq 0 ] && ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null 2>&1; then
+          PRESS_STATE=""
           for _rel in 1 2 3 4 5 6 7 8; do
-            sleep 0.45
+            sleep 0.5
             ui_dump_to "$DUMP" || true
             PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
-            if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then
-              ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
-              ui_dump_to "$DUMP" || true
-              cp -f "$DUMP" "$WORK_DIR/press-after-release.xml" 2>/dev/null || true
-              if validator pressOut "$DUMP" release >/dev/null 2>&1; then
-                RELEASE_OK=1
-                ACTION_OK=1
-                cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
-                break
-              fi
-              if printf '%s' "$PRESS_STATE" | grep -q 'event=release'; then
-                cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
-                break
-              fi
+            if printf '%s' "$PRESS_STATE" | grep -q '^ok present ' && printf '%s' "$PRESS_STATE" | grep -q 'event=release'; then
+              break
             fi
           done
-          if [ "$RELEASE_OK" -eq 1 ] && [ "$ACTION_OK" -eq 1 ]; then break; fi
-          [ -s "$WORK_DIR/press-after-release.xml" ] && cp -f "$WORK_DIR/press-after-release.xml" "$PRESS_REL_DUMP" 2>/dev/null || true
-        done
+          if printf '%s' "$PRESS_STATE" | grep -q 'event=release'; then
+            ui_scroll_soft "text:RAW PRESS() JSON" "$DUMP" down 4 >/dev/null 2>&1 || true
+            ui_dump_to "$DUMP" || true
+            cp -f "$DUMP" "$WORK_DIR/press-after-release.xml" 2>/dev/null || true
+            cp -f "$DUMP" "$PRESS_REL_DUMP" 2>/dev/null || true
+            if validator pressOut "$DUMP" release >/dev/null 2>&1; then
+              RELEASE_OK=1
+              ACTION_OK=1
+            fi
+          fi
+        fi
       fi
       # Never let failure evidence be an empty/ENOENT file: seed PRESS_REL_DUMP from the latest
       # relevant dump before bridgePress/pressOut run.

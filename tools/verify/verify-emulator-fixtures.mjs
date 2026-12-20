@@ -6,8 +6,9 @@
 //             unauth   GET /state -> 200 marker (guest 10.0.2.2:port, no token configured)
 //             token    GET /state,/health -> 200 only with Authorization: Bearer <token>
 //             mismatch same token requirement on a different origin (must NOT receive the token)
-//             openai   minimal OpenDesign/AMR mock (POST /images/generations, GET /images/tasks/<id>,
-//                      GET /models, GET /asset/sample.png) reached through `adb reverse` localhost
+//             openai   minimal OpenDesign/AMR mock (POST /images/generations|/images/edits,
+//                      GET /images/tasks/<id>, GET /models -> live-shaped entitled catalog,
+//                      GET /asset/sample.png) reached through `adb reverse` localhost
 //             Every request is logged as JSONL {role, method, path, auth, status}; the auth field
 //             is only none|match|mismatch — header values and tokens are never written.
 //   fixture — builds a valid app-private generated-image fixture (image.png + provenance sidecar)
@@ -18,6 +19,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const [cmd, ...argv] = process.argv.slice(2);
 
@@ -96,6 +98,58 @@ function buildFixture(args) {
   );
 }
 
+// Expand the compact bundled catalog image rows into the live endpoint/input_schema shape that
+// OpenDesignCatalog.parseLive() consumes for the entitled catalog authority (GET /models).
+function toLiveCatalog(bundled) {
+  const catalog = JSON.parse(JSON.stringify(bundled));
+  for (const row of Array.isArray(catalog.models) ? catalog.models : []) {
+    if (row.kind !== 'image') continue;
+    const pairs = [];
+    for (const [resolution, aspects] of Object.entries(row.pairs || {})) {
+      for (const aspect of Array.isArray(aspects) ? aspects : []) pairs.push({ aspect_ratio: aspect, resolution });
+    }
+    const omitted = new Set(Array.isArray(row.editPairsOmitted) ? row.editPairsOmitted : []);
+    const editPairs = pairs.filter((p) => !omitted.has(`${p.resolution}/${p.aspect_ratio}`));
+    const options = row.options && typeof row.options === 'object' ? row.options : {};
+    const extra = row.editExtraOptions && typeof row.editExtraOptions === 'object' ? row.editExtraOptions : {};
+    const outputSchema = (list) => ({
+      oneOf: list.map((p) => ({
+        type: 'object',
+        properties: {
+          aspect_ratio: { const: p.aspect_ratio },
+          resolution: { const: p.resolution },
+        },
+      })),
+    });
+    const baseProps = {
+      model: { type: 'string' },
+      prompt: { type: 'string', minLength: 1 },
+      ...options,
+    };
+    const genProps = { ...baseProps, output: outputSchema(pairs) };
+    const editProps = {
+      ...baseProps,
+      ...extra,
+      images: { type: 'array', items: { type: 'string' }, maxItems: row.maxInputImages ?? 16 },
+      output: outputSchema(editPairs.length ? editPairs : pairs),
+    };
+    row.capabilities = {
+      ...(row.capabilities && typeof row.capabilities === 'object' ? row.capabilities : {}),
+      max_input_images: row.maxInputImages ?? row.capabilities?.max_input_images,
+      sizes: row.sizes ?? row.capabilities?.sizes,
+    };
+    row.endpoints = [
+      { method: 'POST', path: '/api/v1/media/images/generations', input_schema: { type: 'object', properties: genProps, required: ['model', 'prompt'] } },
+      { method: 'POST', path: '/api/v1/media/images/edits', input_schema: { type: 'object', properties: editProps, required: ['model', 'prompt', 'images'] } },
+    ];
+  }
+  const source = catalog.source && typeof catalog.source === 'object' ? catalog.source : {};
+  if (!catalog.catalog_version && typeof source.catalogVersion === 'string') catalog.catalog_version = source.catalogVersion;
+  if (!catalog.generated_at && typeof source.generatedAt === 'string') catalog.generated_at = source.generatedAt;
+  catalog.ok = true;
+  return catalog;
+}
+
 function serve(args) {
   const opts = parseArgs(args);
   const stateFile = opts['state-file'];
@@ -107,6 +161,13 @@ function serve(args) {
   const apiKey = process.env.RBAPK_FIXTURE_APIKEY || '';
   if (!token || !apiKey) throw new Error('serve requires RBAPK_FIXTURE_TOKEN and RBAPK_FIXTURE_APIKEY');
   const asset = fs.readFileSync(assetPath);
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const catalogPath = opts.catalog
+    || [path.resolve(here, '..', '..', 'fixtures', 'opendesign', 'models.json'),
+        path.resolve(here, '..', '..', 'app', 'src', 'main', 'assets', 'studio', 'models.json')]
+      .find((candidate) => fs.existsSync(candidate));
+  if (!catalogPath) throw new Error('serve requires --catalog <models.json> (bundled catalog not found)');
+  const liveCatalog = toLiveCatalog(JSON.parse(fs.readFileSync(catalogPath, 'utf8')));
 
   function classifyAuth(req, expected) {
     const header = req.headers.authorization;
@@ -222,7 +283,7 @@ function serve(args) {
         send(res, 401, { ok: false, error: { code: 'invalid_api_key', message: 'invalid api key' } });
         return;
       }
-      if (method === 'POST' && pathname.endsWith('/images/generations')) {
+      if (method === 'POST' && (pathname.endsWith('/images/generations') || pathname.endsWith('/images/edits'))) {
         req.resume();
         req.on('end', () => {
           send(res, 200, { task_id: 'task_mock_r4', status: 'queued' });
@@ -239,7 +300,7 @@ function serve(args) {
         return;
       }
       if (method === 'GET' && pathname.endsWith('/models')) {
-        send(res, 200, { ok: true, models: [] });
+        send(res, 200, liveCatalog);
         return;
       }
       send(res, 404, { ok: false, error: 'not found' });
