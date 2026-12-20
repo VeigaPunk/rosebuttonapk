@@ -14,13 +14,15 @@ class SettingsTest {
         var failSecretWrite = false
         var failSecretRead = false
         var failPublicWrite = false
+        var failPublicWriteWhen: ((String, String?) -> Boolean)? = null
+        var failSecretWriteWhen: ((SettingsSecret, String?) -> Boolean)? = null
         var secretWriteCount = 0
         var publicWriteCount = 0
 
         override fun read(key: String): String? = public[key]
 
         override fun write(key: String, value: String?) {
-            if (failPublicWrite) throw IllegalStateException("disk full")
+            if (failPublicWrite || failPublicWriteWhen?.invoke(key, value) == true) throw IllegalStateException("disk full")
             publicWriteCount++
             if (value == null) public.remove(key) else public[key] = value
         }
@@ -31,7 +33,9 @@ class SettingsTest {
         }
 
         override fun writeSecret(secret: SettingsSecret, value: String?) {
-            if (failSecretWrite) throw IllegalStateException("keystore unavailable")
+            if (failSecretWrite || failSecretWriteWhen?.invoke(secret, value) == true) {
+                throw IllegalStateException("keystore unavailable")
+            }
             secretWriteCount++
             if (value == null) secrets.remove(secret) else secrets[secret] = value
         }
@@ -294,7 +298,15 @@ class SettingsTest {
             """{"openDesign":{"baseUrl":"http://127.0.0.1:9000/api/v1/media","apiKey":"$oldKey"},"hostRelay":{"url":"http://127.0.0.1:9001","token":"$oldToken"}}""",
         )
         assertEquals(true, initial["ok"])
-        backend.failPublicWrite = true
+        var failures = 1
+        backend.failPublicWriteWhen = { _, _ ->
+            if (failures > 0) {
+                failures--
+                true
+            } else {
+                false
+            }
+        }
         val failed = store.save(
             """{"openDesign":{"baseUrl":"http://127.0.0.1:9100/api/v1/media","apiKey":"sk-new-key-123456"},"hostRelay":{"url":"http://127.0.0.1:9101","token":"relay-new-token-123456"}}""",
         )
@@ -358,6 +370,236 @@ class SettingsTest {
         assertEquals("E_ARGUMENT", rejectedRelay["code"])
         assertFalse(Json.stringify(rejectedRelay).contains(relayToken))
         assertEquals(relayToken, store.load().hostRelayToken)
+    }
+
+    @Test
+    fun originChangeClearsBoundSecretsAndReportsSecretCleared() {
+        val apiKey = "sk-origin-bound-key-123456"
+        val relayToken = "relay-origin-bound-token-123456"
+        fun seeded(): Pair<FakeBackend, SettingsStore> {
+            val backend = FakeBackend()
+            val store = SettingsStore(backend)
+            val result = store.save(
+                """{"openDesign":{"baseUrl":"http://127.0.0.1:9000/api/v1/media","apiKey":"$apiKey"},"hostRelay":{"url":"http://10.0.2.2:5189","token":"$relayToken"}}""",
+            )
+            assertEquals(true, result["ok"])
+            return backend to store
+        }
+
+        for (payload in listOf(
+            """{"openDesign":{"baseUrl":"http://127.0.0.1:9100/api/v1/media"},"hostRelay":{"url":"http://10.0.2.2:5190"}}""",
+            """{"openDesign":{"baseUrl":"http://127.0.0.1:9100/api/v1/media","apiKey":null},"hostRelay":{"url":"http://10.0.2.2:5190","token":null}}""",
+            """{"openDesign":{"baseUrl":"http://127.0.0.1:9100/api/v1/media","apiKey":""},"hostRelay":{"url":"http://10.0.2.2:5190","token":""}}""",
+        )) {
+            val (backend, store) = seeded()
+            val result = store.save(payload)
+            assertEquals(true, result["ok"])
+            assertEquals(true, result["secretCleared"])
+            @Suppress("UNCHECKED_CAST")
+            val od = result["openDesign"] as Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val relay = result["hostRelay"] as Map<String, Any?>
+            assertEquals(false, od["hasApiKey"])
+            assertEquals(false, relay["hasToken"])
+            assertNull(backend.secrets[SettingsSecret.OPEN_DESIGN_API_KEY])
+            assertNull(backend.secrets[SettingsSecret.HOST_RELAY_TOKEN])
+            val loaded = store.load()
+            assertEquals("", loaded.openDesignApiKey)
+            assertEquals("", loaded.hostRelayToken)
+            assertFalse(loaded.hasApiKey)
+            assertFalse(loaded.hasRelayToken)
+        }
+
+        // Clearing is written even when the loaded secret was already empty.
+        val emptyBackend = FakeBackend()
+        emptyBackend.public[Settings.KEY_OPEN_DESIGN_BASE_URL] = "http://127.0.0.1:9000/api/v1/media"
+        val emptyStore = SettingsStore(emptyBackend)
+        val emptyResult = emptyStore.save("""{"openDesign":{"baseUrl":"http://127.0.0.1:9100/api/v1/media"}}""")
+        assertEquals(true, emptyResult["ok"])
+        assertEquals(true, emptyResult["secretCleared"])
+        assertEquals(1, emptyBackend.secretWriteCount)
+        assertNull(emptyBackend.secrets[SettingsSecret.OPEN_DESIGN_API_KEY])
+    }
+
+    @Test
+    fun sameOriginChangesKeepSecretsAndExplicitNewSecretReplaces() {
+        val apiKey = "sk-same-origin-key-123456"
+        val relayToken = "relay-same-origin-token-123456"
+        val backend = FakeBackend()
+        val store = SettingsStore(backend)
+        assertEquals(
+            true,
+            store.save(
+                """{"openDesign":{"baseUrl":"http://127.0.0.1:9000/api/v1/media","apiKey":"$apiKey"},"hostRelay":{"url":"http://10.0.2.2:5189","token":"$relayToken"}}""",
+            )["ok"],
+        )
+
+        val sameOrigin = store.save(
+            """{"openDesign":{"baseUrl":"http://127.0.0.1:9000/api/v2/other/"},"hostRelay":{"url":"http://10.0.2.2:5189/"}}""",
+        )
+        assertEquals(true, sameOrigin["ok"])
+        assertEquals(false, sameOrigin["secretCleared"])
+        assertEquals("http://127.0.0.1:9000/api/v2/other", store.load().openDesignBaseUrl)
+        assertEquals(apiKey, store.load().openDesignApiKey)
+        assertEquals(relayToken, store.load().hostRelayToken)
+        assertEquals(apiKey, backend.secrets[SettingsSecret.OPEN_DESIGN_API_KEY])
+        assertEquals(relayToken, backend.secrets[SettingsSecret.HOST_RELAY_TOKEN])
+
+        val httpsBackend = FakeBackend()
+        val httpsStore = SettingsStore(httpsBackend)
+        assertEquals(
+            true,
+            httpsStore.save("""{"openDesign":{"baseUrl":"https://example.com/api/v1/media","apiKey":"$apiKey"}}""")["ok"],
+        )
+        val defaultPort = httpsStore.save("""{"openDesign":{"baseUrl":"https://example.com:443/api/v2/other"}}""")
+        assertEquals(true, defaultPort["ok"])
+        assertEquals(false, defaultPort["secretCleared"])
+        assertEquals(apiKey, httpsStore.load().openDesignApiKey)
+        assertEquals(apiKey, httpsBackend.secrets[SettingsSecret.OPEN_DESIGN_API_KEY])
+
+        val relayBackend = FakeBackend()
+        val relayStore = SettingsStore(relayBackend)
+        assertEquals(
+            true,
+            relayStore.save("""{"hostRelay":{"url":"http://10.0.2.2","token":"$relayToken"}}""")["ok"],
+        )
+        val relayDefaultPort = relayStore.save("""{"hostRelay":{"url":"http://10.0.2.2:80/relay"}}""")
+        assertEquals(true, relayDefaultPort["ok"])
+        assertEquals(false, relayDefaultPort["secretCleared"])
+        assertEquals(relayToken, relayStore.load().hostRelayToken)
+        assertEquals(relayToken, relayBackend.secrets[SettingsSecret.HOST_RELAY_TOKEN])
+
+        val rotatedKey = "sk-rotated-key-123456"
+        val rotatedToken = "relay-rotated-token-123456"
+        val rotated = store.save(
+            """{"openDesign":{"baseUrl":"http://127.0.0.1:9100/api/v1/media","apiKey":"$rotatedKey"},"hostRelay":{"url":"http://10.0.2.2:5190","token":"$rotatedToken"}}""",
+        )
+        assertEquals(true, rotated["ok"])
+        assertEquals(false, rotated["secretCleared"])
+        assertEquals(rotatedKey, store.load().openDesignApiKey)
+        assertEquals(rotatedToken, store.load().hostRelayToken)
+        assertEquals(rotatedKey, backend.secrets[SettingsSecret.OPEN_DESIGN_API_KEY])
+        assertEquals(rotatedToken, backend.secrets[SettingsSecret.HOST_RELAY_TOKEN])
+    }
+
+    @Test
+    fun encodedTraversalIsRejectedWithoutWritesAndCorruptStoredUrlsFallBack() {
+        val badUrls = listOf(
+            "https://example.com/api/..%2fevil",
+            "https://example.com/api/%2e%2e%2fevil",
+            "https://example.com/api/%2e%2e%5cevil",
+            "https://example.com/api/%252e%252e%252fevil",
+            "https://example.com/%2e%2e/b",
+        )
+        val backend = FakeBackend()
+        val store = SettingsStore(backend)
+        val apiKey = "sk-traversal-secret-123456"
+        assertEquals(
+            true,
+            store.save("""{"openDesign":{"baseUrl":"http://127.0.0.1:9000/api/v1/media","apiKey":"$apiKey"}}""")["ok"],
+        )
+        val beforePublic = LinkedHashMap(backend.public)
+        val beforeSecrets = LinkedHashMap(backend.secrets)
+
+        for (url in badUrls) {
+            val payloads = listOf(
+                Json.stringify(Json.obj("openDesign" to Json.obj("baseUrl" to url), "probeTimeoutMs" to 4000)),
+                Json.stringify(Json.obj("hostRelay" to Json.obj("url" to url), "probeTimeoutMs" to 4000)),
+                Json.stringify(Json.obj("localModel" to Json.obj("url" to url), "probeTimeoutMs" to 4000)),
+            )
+            for (payload in payloads) {
+                val result = store.save(payload)
+                assertEquals("should reject $url for $payload", false, result["ok"])
+                assertEquals("E_ARGUMENT", result["code"])
+                assertTrue((result["message"] as String).contains("path traversal"))
+                assertEquals(beforePublic, backend.public)
+                assertEquals(beforeSecrets, backend.secrets)
+            }
+        }
+
+        val control = store.save("""{"openDesign":{"baseUrl":"https://example.com/api/%00evil"},"probeTimeoutMs":4000}""")
+        assertEquals(false, control["ok"])
+        assertEquals("E_ARGUMENT", control["code"])
+        assertEquals(beforePublic, backend.public)
+
+        val corrupt = FakeBackend()
+        corrupt.public[Settings.KEY_OPEN_DESIGN_BASE_URL] = badUrls[1]
+        corrupt.public[Settings.KEY_HOST_RELAY_URL] = badUrls[3]
+        corrupt.public[Settings.KEY_LOCAL_MODEL_URL] = badUrls[4]
+        val loaded = SettingsStore(corrupt).load()
+        assertEquals(Settings.DEFAULT_OPEN_DESIGN_BASE_URL, loaded.openDesignBaseUrl)
+        assertEquals(Settings.DEFAULT_HOST_RELAY_URL, loaded.hostRelayUrl)
+        assertEquals(Settings.DEFAULT_LOCAL_MODEL_URL, loaded.localModelUrl)
+    }
+
+    @Test
+    fun rollbackWithoutConfirmedBaseUrlClearsOldSecret() {
+        val backend = FakeBackend()
+        val store = SettingsStore(backend)
+        val oldBase = "http://127.0.0.1:9000/api/v1/media"
+        val oldKey = "sk-old-base-key-123456"
+        assertEquals(
+            true,
+            store.save("""{"openDesign":{"baseUrl":"$oldBase","apiKey":"$oldKey"}}""")["ok"],
+        )
+        backend.failPublicWriteWhen = { key, value ->
+            key == Settings.KEY_OPEN_DESIGN_MODEL ||
+                (key == Settings.KEY_OPEN_DESIGN_BASE_URL && value == oldBase)
+        }
+        val failed = store.save(
+            """{"openDesign":{"baseUrl":"http://127.0.0.1:9100/api/v1/media","model":"gpt-image-2"}}""",
+        )
+        assertEquals(false, failed["ok"])
+        assertEquals("E_STORAGE", failed["code"])
+        assertEquals("could not persist settings", failed["message"])
+        assertNull(backend.secrets[SettingsSecret.OPEN_DESIGN_API_KEY])
+        assertEquals("", store.load().openDesignApiKey)
+        assertEquals("http://127.0.0.1:9100/api/v1/media", store.load().openDesignBaseUrl)
+
+        val relayBackend = FakeBackend()
+        val relayStore = SettingsStore(relayBackend)
+        val oldRelay = "http://10.0.2.2:5189"
+        val oldToken = "relay-old-base-token-123456"
+        assertEquals(
+            true,
+            relayStore.save("""{"hostRelay":{"url":"$oldRelay","token":"$oldToken"}}""")["ok"],
+        )
+        relayBackend.failPublicWriteWhen = { key, value ->
+            key == Settings.KEY_LOCAL_MODEL_URL ||
+                (key == Settings.KEY_HOST_RELAY_URL && value == oldRelay)
+        }
+        val relayFailed = relayStore.save(
+            """{"hostRelay":{"url":"http://10.0.2.2:5190"},"localModel":{"url":"http://127.0.0.1:8080"}}""",
+        )
+        assertEquals(false, relayFailed["ok"])
+        assertEquals("E_STORAGE", relayFailed["code"])
+        assertNull(relayBackend.secrets[SettingsSecret.HOST_RELAY_TOKEN])
+        assertEquals("", relayStore.load().hostRelayToken)
+    }
+
+    @Test
+    fun rollbackClearsSecretWhenOldSecretRestoreFails() {
+        val backend = FakeBackend()
+        val store = SettingsStore(backend)
+        val oldBase = "http://127.0.0.1:9000/api/v1/media"
+        val oldKey = "sk-old-restore-key-123456"
+        val newKey = "sk-new-restore-key-123456"
+        assertEquals(
+            true,
+            store.save("""{"openDesign":{"baseUrl":"$oldBase","apiKey":"$oldKey"}}""")["ok"],
+        )
+        backend.failPublicWriteWhen = { key, _ -> key == Settings.KEY_OPEN_DESIGN_MODEL }
+        backend.failSecretWriteWhen = { secret, value ->
+            secret == SettingsSecret.OPEN_DESIGN_API_KEY && value == oldKey
+        }
+        val failed = store.save(
+            """{"openDesign":{"baseUrl":"http://127.0.0.1:9100/api/v1/media","apiKey":"$newKey","model":"gpt-image-2"}}""",
+        )
+        assertEquals(false, failed["ok"])
+        assertEquals("E_STORAGE", failed["code"])
+        assertNull(backend.secrets[SettingsSecret.OPEN_DESIGN_API_KEY])
+        assertEquals("", store.load().openDesignApiKey)
+        assertEquals(oldBase, store.load().openDesignBaseUrl)
     }
 
     @Test

@@ -84,6 +84,8 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
             var contentLength = 0
             var originHeader: String? = null
             var contentTypeHeader: String? = null
+            var hostHeader: String? = null
+            var hostHeaderCount = 0
             var headerBytes = requestLine.length
             while (true) {
                 val line = readLine(input, 8192) ?: return
@@ -108,8 +110,15 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                         originHeader = headerValue
                     } else if (headerName.equals("Content-Type", ignoreCase = true)) {
                         contentTypeHeader = headerValue
+                    } else if (headerName.equals("Host", ignoreCase = true)) {
+                        hostHeader = headerValue
+                        hostHeaderCount++
                     }
                 }
+            }
+            if (hostHeaderCount != 1 || !loopbackHostAllowed(hostHeader)) {
+                respondJson(output, 403, "Forbidden", errorBody("E_HOST", "Host header must be loopback"))
+                return
             }
             if (contentLength > 1_048_576) {
                 respondJson(output, 413, "Payload Too Large", errorBody("E_REQUEST", "body too large"))
@@ -133,11 +142,34 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                 handleIrRoute(output, method, path, bodyText, originHeader, contentTypeHeader)
                 return
             }
-            if (method == "OPTIONS") {
-                respond(output, 204, "No Content", "", "application/json; charset=utf-8")
+            if (method == "POST" && !protocolOriginAllowed(originHeader)) {
+                respondLegacyJson(
+                    output,
+                    403,
+                    "Forbidden",
+                    errorBody("E_ORIGIN", "origin not allowed"),
+                    path,
+                    originHeader,
+                )
                 return
             }
-            route(output, method, path, query, bodyText)
+            if (method == "OPTIONS") {
+                if (isSensitiveCorsPath(path)) {
+                    respond(
+                        output,
+                        204,
+                        "No Content",
+                        "",
+                        "application/json; charset=utf-8",
+                        corsOrigin = legacyCorsOrigin(originHeader),
+                        sensitiveCors = true,
+                    )
+                } else {
+                    respond(output, 204, "No Content", "", "application/json; charset=utf-8")
+                }
+                return
+            }
+            route(output, method, path, query, bodyText, originHeader, contentTypeHeader)
         } catch (_: Throwable) {
             try {
                 respondJson(socket.getOutputStream(), 500, "Internal Server Error", errorBody("E_INTERNAL", "internal error"))
@@ -169,7 +201,15 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
         value
     }
 
-    private fun route(output: OutputStream, method: String, path: String, query: String, body: String) {
+    private fun route(
+        output: OutputStream,
+        method: String,
+        path: String,
+        query: String,
+        body: String,
+        origin: String?,
+        contentType: String?,
+    ) {
         if (method == "GET") {
             when (path) {
                 "/health" -> {
@@ -177,6 +217,7 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                         "ok" to true,
                         "bridge" to "rosebutton",
                         "version" to BridgeRuntime.VERSION,
+                        "appVersion" to BridgeRuntime.appVersion(),
                         "port" to BridgeRuntime.PORT,
                         "profile" to Json.obj(
                             "name" to "android",
@@ -214,8 +255,22 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                         }
                     }
                 }
-                "/settings" -> respondJson(output, 200, "OK", runtime.settingsJson())
-                "/services" -> respondJson(output, 200, "OK", runtime.probeServicesJson())
+                "/settings" -> respondJson(
+                    output,
+                    200,
+                    "OK",
+                    runtime.settingsJson(),
+                    corsOrigin = legacyCorsOrigin(origin),
+                    sensitiveCors = true,
+                )
+                "/services" -> respondJson(
+                    output,
+                    200,
+                    "OK",
+                    runtime.probeServicesJson(),
+                    corsOrigin = legacyCorsOrigin(origin),
+                    sensitiveCors = true,
+                )
                 "/openDesign/catalog" -> respondJson(output, 200, "OK", runtime.openDesignCatalogJson(false))
                 "/self-improve" -> respondJson(output, 200, "OK", runtime.selfImproveHistoryJson())
                 "/direction/platforms" -> respondJson(output, 200, "OK", runtime.directionPlatformsJson())
@@ -252,10 +307,21 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
             return
         }
         if (method == "POST") {
+            if (requiresJsonContentType(path) && !isJsonContentType(contentType)) {
+                respondJson(output, 415, "Unsupported Media Type", errorBody("E_CONTENT_TYPE", "Content-Type must be application/json"))
+                return
+            }
             when (path) {
                 "/spatial", "/settings", "/services", "/openDesign/catalog", "/self-improve",
                 "/direction/platforms", "/direction/plan", "/media/list", "/media/meta" -> {
-                    respondJson(output, 405, "Method Not Allowed", errorBody("E_METHOD", "method $method not allowed"))
+                    respondLegacyJson(
+                        output,
+                        405,
+                        "Method Not Allowed",
+                        errorBody("E_METHOD", "method $method not allowed"),
+                        path,
+                        origin,
+                    )
                     return
                 }
                 "/command" -> {
@@ -310,7 +376,14 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
             }
             return
         }
-        respondJson(output, 405, "Method Not Allowed", errorBody("E_METHOD", "method $method not allowed"))
+        respondLegacyJson(
+            output,
+            405,
+            "Method Not Allowed",
+            errorBody("E_METHOD", "method $method not allowed"),
+            path,
+            origin,
+        )
     }
 
     private fun handleFrame(output: OutputStream, body: String) {
@@ -365,15 +438,30 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
         false
     }
 
-    private fun respondJson(output: OutputStream, status: Int, reason: String, json: String) {
-        respond(output, status, reason, json, "application/json; charset=utf-8")
+    private fun respondJson(
+        output: OutputStream,
+        status: Int,
+        reason: String,
+        json: String,
+        corsOrigin: String? = null,
+        sensitiveCors: Boolean = false,
+    ) {
+        respond(output, status, reason, json, "application/json; charset=utf-8", corsOrigin, sensitiveCors)
     }
 
     private fun respondRawJson(output: OutputStream, status: Int, reason: String, json: String) {
         respond(output, status, reason, json, "application/json; charset=utf-8")
     }
 
-    private fun respond(output: OutputStream, status: Int, reason: String, body: String, contentType: String) {
+    private fun respond(
+        output: OutputStream,
+        status: Int,
+        reason: String,
+        body: String,
+        contentType: String,
+        corsOrigin: String? = null,
+        sensitiveCors: Boolean = false,
+    ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
         val headers = buildString {
             append("HTTP/1.1 $status $reason\r\n")
@@ -381,15 +469,47 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
             append("Content-Length: ${bytes.size}\r\n")
             append("Connection: close\r\n")
             append("Cache-Control: no-store\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-            append("Access-Control-Allow-Headers: Content-Type\r\n")
+            if (sensitiveCors) {
+                append("Vary: Origin\r\n")
+                if (corsOrigin != null) {
+                    append("Access-Control-Allow-Origin: $corsOrigin\r\n")
+                    append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+                    append("Access-Control-Allow-Headers: Content-Type\r\n")
+                }
+            } else {
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+                append("Access-Control-Allow-Headers: Content-Type\r\n")
+            }
             append("\r\n")
         }
         output.write(headers.toByteArray(Charsets.US_ASCII))
         if (bytes.isNotEmpty()) output.write(bytes)
         output.flush()
     }
+
+    private fun isSensitiveCorsPath(path: String): Boolean = path == "/settings" || path == "/services"
+
+    private fun legacyCorsOrigin(origin: String?): String? =
+        if (origin != null && protocolOriginAllowed(origin)) origin else null
+
+    private fun respondLegacyJson(
+        output: OutputStream,
+        status: Int,
+        reason: String,
+        json: String,
+        path: String,
+        origin: String?,
+    ) {
+        if (isSensitiveCorsPath(path)) {
+            respondJson(output, status, reason, json, corsOrigin = legacyCorsOrigin(origin), sensitiveCors = true)
+        } else {
+            respondJson(output, status, reason, json)
+        }
+    }
+
+    private fun requiresJsonContentType(path: String): Boolean =
+        path == "/command" || path == "/frame" || path == "/calibration" || path == "/correlation" || path == "/press"
 
     private fun isProtocolPath(path: String): Boolean =
         path == "/clock" || path == "/events" || path == "/tmux/dictionary"
@@ -545,9 +665,45 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
         }
         if (!"http".equals(uri.scheme, ignoreCase = true)) return false
         if (!uri.rawPath.isNullOrEmpty() || uri.rawQuery != null || uri.rawFragment != null || uri.rawUserInfo != null) return false
+        if (uri.rawAuthority?.endsWith(":") == true) return false
         val host = uri.host?.lowercase() ?: return false
-        if (host != "127.0.0.1" && host != "localhost") return false
+        if (host != "127.0.0.1" && host != "localhost" && host != "[::1]" && host != "::1") return false
         return uri.port == -1 || uri.port in 1..65535
+    }
+
+    private fun loopbackHostAllowed(host: String?): Boolean {
+        if (host.isNullOrEmpty()) return false
+        val portText: String?
+        if (host.startsWith("[")) {
+            val close = host.indexOf(']')
+            if (close < 0 || host.substring(1, close) != "::1") return false
+            val rest = host.substring(close + 1)
+            if (rest.isEmpty()) {
+                portText = null
+            } else {
+                if (!rest.startsWith(":")) return false
+                portText = rest.substring(1)
+            }
+        } else {
+            val colon = host.indexOf(':')
+            if (colon >= 0) {
+                if (host.indexOf(':', colon + 1) >= 0) return false
+                val name = host.substring(0, colon).lowercase()
+                if (name != "127.0.0.1" && name != "localhost") return false
+                portText = host.substring(colon + 1)
+            } else {
+                val name = host.lowercase()
+                if (name != "127.0.0.1" && name != "localhost") return false
+                portText = null
+            }
+        }
+        if (portText == null) return true
+        if (portText.isEmpty()) return false
+        for (c in portText) {
+            if (c !in '0'..'9') return false
+        }
+        val parsed = portText.toIntOrNull() ?: return false
+        return parsed in 1..65535
     }
 
     private fun appendProtocolCors(headers: StringBuilder, origin: String?, allowMethods: String = "GET, OPTIONS") {

@@ -1,5 +1,7 @@
 package dev.rosebutton.apk.bridge
 
+import java.net.URI
+
 enum class SettingsSecret {
     OPEN_DESIGN_API_KEY,
     HOST_RELAY_TOKEN,
@@ -97,16 +99,16 @@ class SettingsStore(private val backend: SettingsBackend) {
     @Synchronized
     fun load(): SettingsValues {
         val baseUrl = safePublic(Settings.KEY_OPEN_DESIGN_BASE_URL)?.let { stored ->
-            runCatching { OpenDesignUrls.validateBaseUrl(stored, "openDesign.baseUrl") }.getOrNull()
+            runCatching { validateUrl(stored, "openDesign.baseUrl") }.getOrNull()
         } ?: Settings.DEFAULT_OPEN_DESIGN_BASE_URL
         val model = safePublic(Settings.KEY_OPEN_DESIGN_MODEL)?.let { stored ->
             stored.takeIf { Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").matches(it) }
         } ?: Settings.DEFAULT_OPEN_DESIGN_MODEL
         val relayUrl = safePublic(Settings.KEY_HOST_RELAY_URL)?.let { stored ->
-            runCatching { OpenDesignUrls.validateBaseUrl(stored, "hostRelay.url") }.getOrNull()
+            runCatching { validateUrl(stored, "hostRelay.url") }.getOrNull()
         } ?: Settings.DEFAULT_HOST_RELAY_URL
         val localModelUrl = safePublic(Settings.KEY_LOCAL_MODEL_URL)?.let { stored ->
-            if (stored.isEmpty()) "" else runCatching { OpenDesignUrls.validateBaseUrl(stored, "localModel.url") }.getOrNull()
+            runCatching { validateUrl(stored, "localModel.url", allowEmpty = true) }.getOrNull()
         } ?: Settings.DEFAULT_LOCAL_MODEL_URL
         val probeTimeout = safePublic(Settings.KEY_PROBE_TIMEOUT_MS)?.toLongOrNull()?.let { Settings.clampProbeTimeout(it) }
             ?: Settings.DEFAULT_PROBE_TIMEOUT_MS
@@ -133,8 +135,10 @@ class SettingsStore(private val backend: SettingsBackend) {
 
     /** Persists a validated partial save; returns the sanitized response or `{ok:false,code,message}`. */
     fun save(json: String?): LinkedHashMap<String, Any?> = try {
-        val updated = saveOrThrow(json)
-        Settings.sanitize(updated)
+        val outcome = saveOutcome(json)
+        val result = Settings.sanitize(outcome.values)
+        result["secretCleared"] = outcome.secretCleared
+        result
     } catch (e: OpenDesignException) {
         Json.obj(
             "ok" to false,
@@ -154,7 +158,10 @@ class SettingsStore(private val backend: SettingsBackend) {
      * Omitted or null secrets keep the stored value; `""` clears the secret; non-empty replaces it.
      */
     @Synchronized
-    fun saveOrThrow(json: String?): SettingsValues {
+    fun saveOrThrow(json: String?): SettingsValues = saveOutcome(json).values
+
+    @Synchronized
+    private fun saveOutcome(json: String?): SaveOutcome {
         if (json == null) invalid("settings must be a JSON object")
         val root = try {
             OpenDesignJson.parseObject(json)
@@ -172,6 +179,8 @@ class SettingsStore(private val backend: SettingsBackend) {
 
         var apiKeyChanged = false
         var relayTokenChanged = false
+        var apiKeySupplied = false
+        var relayTokenSupplied = false
 
         for (key in root.keys) {
             when (key) {
@@ -193,7 +202,7 @@ class SettingsStore(private val backend: SettingsBackend) {
             }
             map["baseUrl"]?.let { v ->
                 val s = v as? String ?: invalid("openDesign.baseUrl must be a string")
-                baseUrl = OpenDesignUrls.validateBaseUrl(s, "openDesign.baseUrl")
+                baseUrl = validateUrl(s, "openDesign.baseUrl")
             }
             map["model"]?.let { v ->
                 val s = v as? String ?: invalid("openDesign.model must be a string")
@@ -210,6 +219,7 @@ class SettingsStore(private val backend: SettingsBackend) {
                         apiKeyChanged = true
                     } else {
                         val validated = Settings.validateSecret(s, "openDesign.apiKey")
+                        apiKeySupplied = true
                         if (validated != apiKey) {
                             apiKey = validated
                             apiKeyChanged = true
@@ -229,7 +239,7 @@ class SettingsStore(private val backend: SettingsBackend) {
             }
             map["url"]?.let { v ->
                 val s = v as? String ?: invalid("hostRelay.url must be a string")
-                relayUrl = OpenDesignUrls.validateBaseUrl(s, "hostRelay.url")
+                relayUrl = validateUrl(s, "hostRelay.url")
             }
             if (map.containsKey("token")) {
                 val v = map["token"]
@@ -240,6 +250,7 @@ class SettingsStore(private val backend: SettingsBackend) {
                         relayTokenChanged = true
                     } else {
                         val validated = Settings.validateSecret(s, "hostRelay.token")
+                        relayTokenSupplied = true
                         if (validated != relayToken) {
                             relayToken = validated
                             relayTokenChanged = true
@@ -256,7 +267,7 @@ class SettingsStore(private val backend: SettingsBackend) {
             }
             map["url"]?.let { v ->
                 val s = v as? String ?: invalid("localModel.url must be a string")
-                localModelUrl = if (s.isEmpty()) "" else OpenDesignUrls.validateBaseUrl(s, "localModel.url")
+                localModelUrl = validateUrl(s, "localModel.url", allowEmpty = true)
             }
         }
 
@@ -282,6 +293,18 @@ class SettingsStore(private val backend: SettingsBackend) {
             }
         }
 
+        var secretCleared = false
+        if (!OpenDesignUrls.sameOrigin(current.openDesignBaseUrl, baseUrl) && !apiKeySupplied) {
+            apiKey = ""
+            apiKeyChanged = true
+            secretCleared = true
+        }
+        if (!OpenDesignUrls.sameOrigin(current.hostRelayUrl, relayUrl) && !relayTokenSupplied) {
+            relayToken = ""
+            relayTokenChanged = true
+            secretCleared = true
+        }
+
         val updated = SettingsValues(
             openDesignBaseUrl = baseUrl,
             openDesignModel = model,
@@ -292,33 +315,29 @@ class SettingsStore(private val backend: SettingsBackend) {
             probeTimeoutMs = probeTimeoutMs,
         )
 
-        var wroteApiKey = false
-        var wroteRelayToken = false
-        var wroteBaseUrl = false
         var wroteModel = false
-        var wroteRelayUrl = false
+        var baseUrlAttempted = false
+        var relayUrlAttempted = false
         var wroteLocalModelUrl = false
         var wroteProbeTimeout = false
         try {
             if (apiKeyChanged) {
                 backend.writeSecret(SettingsSecret.OPEN_DESIGN_API_KEY, apiKey.ifEmpty { null })
-                wroteApiKey = true
             }
             if (relayTokenChanged) {
                 backend.writeSecret(SettingsSecret.HOST_RELAY_TOKEN, relayToken.ifEmpty { null })
-                wroteRelayToken = true
             }
             if (baseUrl != current.openDesignBaseUrl) {
+                baseUrlAttempted = true
                 backend.write(Settings.KEY_OPEN_DESIGN_BASE_URL, baseUrl)
-                wroteBaseUrl = true
             }
             if (model != current.openDesignModel) {
                 backend.write(Settings.KEY_OPEN_DESIGN_MODEL, model)
                 wroteModel = true
             }
             if (relayUrl != current.hostRelayUrl) {
+                relayUrlAttempted = true
                 backend.write(Settings.KEY_HOST_RELAY_URL, relayUrl)
-                wroteRelayUrl = true
             }
             if (localModelUrl != current.localModelUrl) {
                 backend.write(Settings.KEY_LOCAL_MODEL_URL, localModelUrl)
@@ -333,15 +352,107 @@ class SettingsStore(private val backend: SettingsBackend) {
             // the old origin (or leaves an old credential behind for a new origin).
             if (wroteProbeTimeout) runCatching { backend.write(Settings.KEY_PROBE_TIMEOUT_MS, current.probeTimeoutMs.toString()) }
             if (wroteLocalModelUrl) runCatching { backend.write(Settings.KEY_LOCAL_MODEL_URL, current.localModelUrl) }
-            if (wroteRelayUrl) runCatching { backend.write(Settings.KEY_HOST_RELAY_URL, current.hostRelayUrl) }
             if (wroteModel) runCatching { backend.write(Settings.KEY_OPEN_DESIGN_MODEL, current.openDesignModel) }
-            if (wroteBaseUrl) runCatching { backend.write(Settings.KEY_OPEN_DESIGN_BASE_URL, current.openDesignBaseUrl) }
-            if (wroteRelayToken) runCatching { backend.writeSecret(SettingsSecret.HOST_RELAY_TOKEN, current.hostRelayToken.ifEmpty { null }) }
-            if (wroteApiKey) runCatching { backend.writeSecret(SettingsSecret.OPEN_DESIGN_API_KEY, current.openDesignApiKey.ifEmpty { null }) }
+            val baseUrlRestored = if (!baseUrlAttempted) {
+                true
+            } else {
+                runCatching { backend.write(Settings.KEY_OPEN_DESIGN_BASE_URL, current.openDesignBaseUrl) }.isSuccess
+            }
+            val relayUrlRestored = if (!relayUrlAttempted) {
+                true
+            } else {
+                runCatching { backend.write(Settings.KEY_HOST_RELAY_URL, current.hostRelayUrl) }.isSuccess
+            }
+            restoreBoundSecret(
+                SettingsSecret.OPEN_DESIGN_API_KEY,
+                current.openDesignApiKey,
+                apiKeyChanged,
+                baseUrlRestored,
+            )
+            restoreBoundSecret(
+                SettingsSecret.HOST_RELAY_TOKEN,
+                current.hostRelayToken,
+                relayTokenChanged,
+                relayUrlRestored,
+            )
             throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "could not persist settings")
         }
-        return updated
+        return SaveOutcome(updated, secretCleared)
     }
+
+    private fun restoreBoundSecret(
+        secret: SettingsSecret,
+        oldValue: String,
+        changed: Boolean,
+        urlRestored: Boolean,
+    ) {
+        if (!changed) return
+        if (!urlRestored) {
+            runCatching { backend.writeSecret(secret, null) }
+            return
+        }
+        val restored = runCatching {
+            backend.writeSecret(secret, oldValue.ifEmpty { null })
+        }.isSuccess
+        if (!restored) runCatching { backend.writeSecret(secret, null) }
+    }
+
+    private fun validateUrl(raw: String, field: String, allowEmpty: Boolean = false): String {
+        if (allowEmpty && raw.isEmpty()) return ""
+        if (raw.isEmpty()) invalid("$field is required")
+        val uri = try {
+            URI(raw)
+        } catch (_: Exception) {
+            return OpenDesignUrls.validateBaseUrl(raw, field)
+        }
+        var decoded = uri.rawPath ?: ""
+        var stable = false
+        for (i in 0 until 4) {
+            val next = percentDecode(decoded)
+            if (next == decoded) {
+                stable = true
+                break
+            }
+            decoded = next
+        }
+        if (!stable && percentDecode(decoded) != decoded) invalid("$field must not contain path traversal")
+        decoded = decoded.replace('\\', '/')
+        if (decoded.any { it.code < 0x20 || it.code == 0x7f }) invalid("$field contains control characters")
+        if (decoded.split('/').any { it == "." || it == ".." }) invalid("$field must not contain path traversal")
+        return OpenDesignUrls.validateBaseUrl(raw, field)
+    }
+
+    private fun percentDecode(value: String): String {
+        if (value.indexOf('%') < 0) return value
+        val out = StringBuilder(value.length)
+        var i = 0
+        while (i < value.length) {
+            if (value[i] == '%' && i + 2 < value.length) {
+                val hi = hexValue(value[i + 1])
+                val lo = hexValue(value[i + 2])
+                if (hi != null && lo != null) {
+                    out.append(((hi shl 4) or lo).toChar())
+                    i += 3
+                    continue
+                }
+            }
+            out.append(value[i])
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun hexValue(c: Char): Int? = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> null
+    }
+
+    private data class SaveOutcome(
+        val values: SettingsValues,
+        val secretCleared: Boolean,
+    )
 
     private fun safePublic(key: String): String? = try {
         backend.read(key)

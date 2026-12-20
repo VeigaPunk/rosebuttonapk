@@ -96,6 +96,12 @@ class MainActivity : android.app.Activity() {
             settings.javaScriptCanOpenWindowsAutomatically = false
             settings.setSupportMultipleWindows(false)
             settings.mediaPlaybackRequiresUserGesture = true
+            // The rosebutton tab (https://appassets.androidplatform.net) talks to the http
+            // loopback bridge on 127.0.0.1/localhost:5190. Compatibility mode permits that
+            // mixed-content fetch while keeping blockable insecure content blocked otherwise.
+            // Emulator verification is covered by the L6 gate; if the WebView still blocks the
+            // loopback fetch, document the exact failure instead of switching to ALWAYS_ALLOW.
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(false)
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             webViewClient = object : WebViewClient() {
@@ -192,6 +198,10 @@ class MainActivity : android.app.Activity() {
         val url = request.url?.toString() ?: return null
         val method = request.method ?: "GET"
         val head = method.equals("HEAD", ignoreCase = true)
+
+        // Exact loopback bridge endpoints are handled by the loopback server, never by asset
+        // interception or the generated-image route.
+        if (AssetRequestMapping.isLoopbackBridgeRequest(url, method)) return null
 
         val generated = GeneratedImageRoute.resolve(url, method)
         if (generated.matched) {

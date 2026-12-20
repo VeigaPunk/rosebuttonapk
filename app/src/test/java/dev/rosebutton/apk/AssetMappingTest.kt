@@ -1,7 +1,9 @@
 package dev.rosebutton.apk
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AssetMappingTest {
@@ -51,6 +53,48 @@ class AssetMappingTest {
         assertEquals("utf-8", AssetRequestMapping.resolve("https://appassets.androidplatform.net/a/index.js", "GET").charset)
         assertNull(AssetRequestMapping.resolve("https://appassets.androidplatform.net/a/font.woff2", "GET").charset)
         assertEquals(200, AssetRequestMapping.resolve("https://appassets.androidplatform.net/a/index.html", "HEAD").status)
+    }
+
+    @Test
+    fun allowsOnlyExactLoopbackBridgeEndpoints() {
+        for (host in listOf("127.0.0.1", "localhost")) {
+            for (method in listOf("GET", "POST", "HEAD", "OPTIONS", "get")) {
+                for (path in listOf("/", "/health", "/clock", "/events?session=rb-1&token=apk-loopback", "/ir/status")) {
+                    val url = "http://$host:5190$path"
+                    assertTrue("$method $url", AssetRequestMapping.isLoopbackBridgeRequest(url, method))
+                    assertEquals("$method $url", 0, AssetRequestMapping.resolve(url, method).status)
+                }
+            }
+        }
+        // Query strings are allowed; host matching is case-insensitive.
+        assertTrue(AssetRequestMapping.isLoopbackBridgeRequest("http://LOCALHOST:5190/events?session=x", "GET"))
+    }
+
+    @Test
+    fun rejectsNonExactLoopbackBridgeRequests() {
+        val denied = listOf(
+            "http://127.0.0.1:5191/health" to "GET",
+            "http://127.0.0.1:5189/state" to "GET",
+            "http://127.0.0.1/health" to "GET",
+            "http://127.0.0.1:5190" to "GET",
+            "https://127.0.0.1:5190/health" to "GET",
+            "https://localhost:5190/health" to "GET",
+            "http://[::1]:5190/health" to "GET",
+            "http://127.0.0.2:5190/health" to "GET",
+            "http://evil.example:5190/health" to "GET",
+            "http://localhost.evil.example:5190/health" to "GET",
+            "http://user@127.0.0.1:5190/health" to "GET",
+            "http://127.0.0.1:5190@evil.example/health" to "GET",
+            "http://127.0.0.1:5190/health#frag" to "GET",
+            "http://127.0.0.1:5190/health#" to "GET",
+            "http://127.0.0.1:5190/health" to "DELETE",
+            "http://127.0.0.1:5190/health" to "PUT",
+            "http://127.0.0.1:5190/health" to "PATCH",
+        )
+        for ((url, method) in denied) {
+            assertFalse("$method $url", AssetRequestMapping.isLoopbackBridgeRequest(url, method))
+            assertEquals("$method $url", 403, AssetRequestMapping.resolve(url, method).status)
+        }
     }
 
     @Test
