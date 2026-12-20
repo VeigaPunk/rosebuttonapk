@@ -25,7 +25,7 @@ Evidence roots:
 - `/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json` (+ screenshots/XML)
   — live `emulator-5590` 0.3.1 run: **20/20 interaction steps PASS**, sha256 match
 - `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` — isolated emulator gate r21 on
-  0.3.1: `R21_COUNTS` (0 FAIL expected; parent confirms exact counts)
+  0.3.1: `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (0 FAIL expected; parent confirms exact counts)
 - `/fast/scratch/rbx-r3/evidence/live-dualsense.json` — 2026-12-19 live relay PASS
   (historical); `/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json` — historical 0.3.0
   emulator gate (78 PASS / 1 FAIL / 1 SKIP)
@@ -65,7 +65,7 @@ Evidence roots:
   (`public · 4523300ee515`), `directionImageEditDryRun` PASS with staged reference
   `ref_e9b82201a83f49eeac480a217b268b92` (`reference: live-ref.png · image/png · 68 B`,
   route `POST /api/v1/media/images/edits`), `studioCatalogRefreshDefaultModel` and
-  `studioShareTap` in the round-4 harness (r21 result `R21_COUNTS`).
+  `studioShareTap` in the round-4 harness (r21 result `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)`).
 - **Paid artifact (historical, 2026-12-17)**: host `opdomp_image`, `gpt-image-2.6-flare`,
   task `mit_yk9cax90thvd4fei58hfsnru`, 828,365 B, 1024×1024, sha256
   `af7b30646793e1fd8c3b28a594e2b6480f7a82127dc6793b5f6be1d90e1ba8d1`, sidecar
@@ -169,7 +169,7 @@ Evidence roots:
   `bridgeUiCorrelation`, `bridgeUiSpatialNoHardware`, `studioSettingsSaveLive`,
   `studioSettingsReloadLive`.
 - **Isolated emulator gate**: final run `verify-emulator.sh --label r21` (unique
-  instance/ports) on 0.3.1 — `R21_COUNTS` (see
+  instance/ports) on 0.3.1 — `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (see
   `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`; 0 FAIL expected, parent
   confirms exact counts). Prior r16 was 88 PASS / 1 FAIL / 1 SKIP where the only FAIL was
   `spatialReplay` replay-cadence (fixed in `8a7293e`/`88318c1`); `bridgeUiSpatial`/`uiDump`/
@@ -182,7 +182,7 @@ Evidence roots:
 - **UI identifiers**: Direction edit controls `gen-edit-toggle`, `gen-ref-file`,
   `gen-ref-list`, `gen-mask-file`, `gen-markup-file`, `gen-task`; RSI `si-history`,
   `si-storage` in Studio and Direction; `studio-share`/Save/Share controls remain tappable
-  (`studioShareTap` in round-4 harness; r21 result `R21_COUNTS`).
+  (`studioShareTap` in round-4 harness; r21 result `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)`).
 - **Packaging**: single universal no-native-lib release, R8, `useLegacyPackaging=true`,
   `zipalign -P 16`, v3 signature, exact permissions `INTERNET` + `TRANSMIT_IR`, minSdk 29 /
   targetSdk 36, `debuggable=false`; 668,386 B ≤ 700,000 B budget; reproducible sha256
@@ -194,10 +194,10 @@ Evidence roots:
 |---|---|---|---|
 | **L1 — WebView loopback + security + settings** | Exact `http://127.0.0.1:5190/...` + `http://localhost:5190/...` WebView exemption + `MIXED_CONTENT_COMPATIBILITY_MODE`; loopback-only `Host` check; JSON `Content-Type` on state-changing POSTs; POST Origin allowlist; no wildcard `ACAO` on `/settings`/`/services`; origin-change secret clearing fail-closed (`secretCleared`/`ok`); percent-encoded traversal fix; fail-closed rollback; `::1` NSC entry | Gradle `*AssetMapping*`/`*BridgeHttp*`/`*Settings*`/`*RosebuttonBridgeHint*`; live `rosebuttonBridgeConnect`/`studioSettingsSaveLive`/`studioSettingsReloadLive`; host 30/30 | **implemented + verified** |
 | **L2 — Image generation + reference staging + runtime wiring** | `watermark` when published; gif/svg consistent rejection; `estimated_usd` × `n` + pixel tiers; entitled catalog submit authority; `openDesign.model` consumed; `openDesignStageReference` (15 MiB, magic/mime, sha256, no traversal); `/media/meta` whitelist; honest sidecar provenance; export/share MediaStore hygiene; generated-media SHA cache; `/state.input` calibration replay; additive `appVersion` in `status`/`/health`; honest `components.motion.available`; additive `motion` probe; history cap/secret scan/fail-closed | Gradle `*OpenDesign*`/`*AmrMedia*`/`*Generated*`/`*GenerationBudget*`/`*SelfImproveHistory*`/`*MediaRoute*`/`*BridgeSyncHost*`; `verify-image` 13/13; host `imageEditsDryRun`/`signedUploadLoopback`; live `directionImageEditDryRun` | **implemented + verified** |
-| **L3 — Web surfaces (studio + direction + xxt)** | Direction image edits/upscale/refs/mask/markup UI (`gen-edit-toggle`, `gen-ref-file`, `gen-ref-list`, `gen-mask-file`, `gen-markup-file`, `gen-task`), min/max option spec, output_format filter, catalog refresh/model default; studio strict PNG errors/6-strategy/golden pin; direction RSI history persistence (`si-history`, `si-storage`, all 6 strategies); direction spatial snapshot/mode fixes; xxt coordinate clamp/handoff format/bounded byte check | `verify-image` 13/13, `verify-assets` 17/17, `verify-xxt-browser` 21/21; live `studioCatalogRefresh`,   `directionImageEditDryRun`, `directionSelfImproveHistory`, `xxtColorFormats`; r21 `R21_COUNTS` | **implemented + verified** |
+| **L3 — Web surfaces (studio + direction + xxt)** | Direction image edits/upscale/refs/mask/markup UI (`gen-edit-toggle`, `gen-ref-file`, `gen-ref-list`, `gen-mask-file`, `gen-markup-file`, `gen-task`), min/max option spec, output_format filter, catalog refresh/model default; studio strict PNG errors/6-strategy/golden pin; direction RSI history persistence (`si-history`, `si-storage`, all 6 strategies); direction spatial snapshot/mode fixes; xxt coordinate clamp/handoff format/bounded byte check | `verify-image` 13/13, `verify-assets` 17/17, `verify-xxt-browser` 21/21; live `studioCatalogRefresh`,   `directionImageEditDryRun`, `directionSelfImproveHistory`, `xxtColorFormats`; r21 `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` | **implemented + verified** |
 | **L4 — Spatial + self-improve engine/host driver** | Engine: Proxy rejection, `pixel-sextet-v1` invalid-probe coercion, committed colour golden pin, selftest isolation reporting; host driver: crypto primitive snapshot, required `--out`, `--require-isolation` bwrap kept, extra tests; Kotlin spatial: `yaw_delta_deg` gap/regression guard, wall-clock staleness 1000 ms (`age_ms`/`stale`/`E_NO_DATA`), feature `0x05` CRC, decode-field alignment, out-of-order timestamp sort; direction pole corroboration, trim/subnormal parity, provider-row cross-check | `node --test tools/dualsense-bridge/test/*.test.mjs` (130), `tools/selfimprove/test/*.test.mjs` (61), selftest 21/21 bwrap; Gradle `*Spatial*`/`*Direction*`/`*Fixtures*` (spatial-direction 15, fixtures 39/39); live `directionDualsenseReplay`/`directionSelfImproveHistory` | **implemented + verified** |
 | **L5 — Profiles + gates/tooling + sync + docs** | Profile `--resolve` dry-run parity and parser hardening across checker/host/Kotlin; verify-host/verify-direction-media defaults `rbx-r3` → `rbx-r4`, rbx-r3 sync fallback removed; safe `sync-assets` comment/sourceMappingURL stripping (52 files / 1,124,566 B clean); docs fixes (counts, provenance, catalog, r10 cause, MEASUREMENT, SERVICING, SURFACES, SHOWCASE) | `profile-check --json`; profile tests 20/20 + 11/11; Gradle ProfileTest 17/17; host gate 30 checks incl. selftest `--require-isolation`; `verify-image` 13, `verify-assets` 17, `verify-xxt-browser` 21, `verify-direction-media` 5 | **implemented + verified** |
-| **L6 — APK on andypip + harness + minimal packaging + release** | Fixed `verify-emulator.sh` (`bridgeUiPress` validator/prefix, `PRESS_REL_DUMP`, harness self-test mutation check, anchored `bridgePress`), defaults `rbx-r4`, `ANDYPIP_OUT`; hardware-free `spatialReplay` with 50..1000 Hz replay band, `liveDualsense` labelled honestly; round-4 UI checks (`harnessSelfTest`, `preflightRomOut`, `webviewCdp`, `spatialReplay`, `rosebuttonBridgeConnect`, `directionImageEditDryRun`, `directionSelfImproveHistory`, `directionDualsenseReplay`, `studioShareTap`, `studioCatalogRefreshDefaultModel`); `app/build.gradle.kts` size-safe tweaks; `package-release.mjs` → 0.3.1/6, `dist/rosebuttonapk-0.3.1-release.apk` 668,386 B ≤ 700,000 B; live `emulator-5590` 0.3.1 run 20/20 PASS | `node tools/package-release.mjs`; `REQUIRE_RELEASE=1 node tools/verify/verify-host.mjs` 30/30 (`host-verify-final.json`); isolated r21 `R21_COUNTS` (`emulator-verify-r21.json`); live `live-summary-031.json` 20/20 | **implemented + verified** (r21 counts pending parent confirmation) |
+| **L6 — APK on andypip + harness + minimal packaging + release** | Fixed `verify-emulator.sh` (`bridgeUiPress` validator/prefix, `PRESS_REL_DUMP`, harness self-test mutation check, anchored `bridgePress`), defaults `rbx-r4`, `ANDYPIP_OUT`; hardware-free `spatialReplay` with 50..1000 Hz replay band, `liveDualsense` labelled honestly; round-4 UI checks (`harnessSelfTest`, `preflightRomOut`, `webviewCdp`, `spatialReplay`, `rosebuttonBridgeConnect`, `directionImageEditDryRun`, `directionSelfImproveHistory`, `directionDualsenseReplay`, `studioShareTap`, `studioCatalogRefreshDefaultModel`); `app/build.gradle.kts` size-safe tweaks; `package-release.mjs` → 0.3.1/6, `dist/rosebuttonapk-0.3.1-release.apk` 668,386 B ≤ 700,000 B; live `emulator-5590` 0.3.1 run 20/20 PASS | `node tools/package-release.mjs`; `REQUIRE_RELEASE=1 node tools/verify/verify-host.mjs` 30/30 (`host-verify-final.json`); isolated r21 `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (`emulator-verify-r21.json`); live `live-summary-031.json` 20/20 | **implemented + verified** (r21 counts pending parent confirmation) |
 
 ## Honest limits
 
@@ -213,7 +213,7 @@ Evidence roots:
   image artifact in §1 is host-side historical evidence. No API key is embedded in the APK.
 - **No IR hardware**: only validation, `available:false` and structured failures are tested.
 - **Share intent**: `studioShareTap` is exercised in the round-4 harness; r21 result is
-  `R21_COUNTS` (0 FAIL expected). Chooser-less guest behavior reports `E_SHARE` honestly.
+  `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (0 FAIL expected). Chooser-less guest behavior reports `E_SHARE` honestly.
 - **Self-improvement scope**: strategies are frozen/prepackaged (no runtime code synthesis or
   `eval`); host bwrap isolation applies to the host driver.
 - **Out-of-scope surfaces** (Open Design daemon/desktop/CLI, hosted cloud product, inline

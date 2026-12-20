@@ -674,7 +674,7 @@ no su); `bridge_command` is the bridge command string for bridge/rumble actions;
   direction/media 5 incl. `imageEditsDryRun`/`signedUploadLoopback`, release checks).
   Live andypip `emulator-5590` (0.3.1 installed over 0.3.0, sha match) **20/20 interaction steps
   PASS** (`/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json`); isolated
-  emulator gate r21 = `R21_COUNTS` (`/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`,
+  emulator gate r21 = `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (`/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`,
   0 FAIL expected; `liveDualsense` SKIP acceptable without hardware, replay covered by
   `spatialReplay`). `bridgeUiPress` root cause/fix: injected Enter from `android:key:enter`
   re-activated the focused `press-run` button, producing a duplicate release with null action;

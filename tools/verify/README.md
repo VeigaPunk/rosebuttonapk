@@ -340,7 +340,7 @@ written by the trap on any early exit, and temporary files under
 
 Defaults use `/fast/scratch/rbx-r4/evidence` and `/fast/scratch/rbx-r4/tmp/verify`. Final
 isolated round-4 run: `verify-emulator.sh --label r21` on the 0.3.1 APK —
-`R21_COUNTS` (see `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`; 0 FAIL
+`88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (see `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`; 0 FAIL
 expected, parent confirms exact counts). Prior r16 was 88 PASS / 1 FAIL / 1 SKIP where the
 only FAIL was `spatialReplay` replay-cadence (fixed in `8a7293e`/`88318c1`), with
 `bridgeUiSpatial`/`uiDump`/`stateSpatialMatch` timing fixes in `1e91cb9`/`c4a2792`.
@@ -454,7 +454,7 @@ missing Chromium/assets preflight error. `verify-host.mjs` invokes it under the
 - Final round-4 evidence: `/fast/scratch/rbx-r4/integration/host-verify-final.json`
   (host gate 30/30), `/fast/scratch/rbx-r4/evidence/live-andypip-031/` (live 0.3.1
   20/20), `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` (isolated r21,
-  `R21_COUNTS`).
+  `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)`).
 - `verify-live-dualsense.mjs` also supports `--replay-hex <file>` for
   hardware-free testing of the relay/reference comparison against a fixture file; it
   also validates `/state.spatial` against `/spatial.spatial` within 1e-9.

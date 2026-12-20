@@ -238,7 +238,7 @@ committed; publish the APK and its `.sha256`/metadata JSON as release assets if 
   `spatialReplay`, `rosebuttonBridgeConnect`, `directionImageEditDryRun`,
   `directionSelfImproveHistory`, `directionDualsenseReplay`, `studioShareTap`,
   `studioCatalogRefreshDefaultModel`). The final isolated run is `--label r21` on the 0.3.1 APK:
-  `R21_COUNTS` (see `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`; 0 FAIL expected,
+  `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (see `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`; 0 FAIL expected,
   parent confirms exact counts). Prior r16 was 88 PASS / 1 FAIL / 1 SKIP where the only FAIL was
   `spatialReplay` replay-cadence (fixed in `8a7293e`/`88318c1`) and `bridgeUiSpatial`/`uiDump`/
   `stateSpatialMatch` timing fixes landed in `1e91cb9`/`c4a2792`; `liveDualsense` SKIP is

@@ -727,7 +727,7 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   (including `imageEditsDryRun`/`signedUploadLoopback`), release checks. Live andypip
   `emulator-5590` **20/20 interaction steps PASS**
   (`/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json`); isolated emulator
-  gate r21 = `R21_COUNTS` (`/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`, 0 FAIL
+  gate r21 = `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (`/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`, 0 FAIL
   expected). Round-4 surfaces: 43/41 native methods incl. `openDesignStageReference`; image
   edits/upscale/references UI; RSI 6 strategies + golden pin + direction history; spatial
   staleness 1000 ms/yaw gap guard/feature CRC/direction DualSense replay; loopback hardening;

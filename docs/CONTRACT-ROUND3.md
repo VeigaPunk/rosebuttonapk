@@ -10,7 +10,7 @@
 > `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`, budget ≤ 700,000 B,
 > 63 ZIP entries, 0 `lib/`, delta +145,117 B (+27.733%) vs 0.2.2; `verify-host.mjs
 > REQUIRE_RELEASE=1` 30/30 PASS (`/fast/scratch/rbx-r4/integration/host-verify-final.json`);
-> live andypip `emulator-5590` 20/20 interaction steps PASS; isolated r21 `R21_COUNTS`
+> live andypip `emulator-5590` 20/20 interaction steps PASS; isolated r21 `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)`
 > (`/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`). 0.3.0 (versionCode 5, 652,390 B,
 > sha256 `c2c5b774…5199d`) is the previous release. Round-4 hardening: loopback `Host`/POST
 > `Origin`/JSON `Content-Type`, no wildcard CORS on `/settings`/`/services`, credential-origin

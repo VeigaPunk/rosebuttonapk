@@ -18,7 +18,7 @@ Surviving evidence used here:
 - `/fast/scratch/rbx-r4/evidence/live-andypip-031/` (live `emulator-5590`
   0.3.1 interaction run: 20/20 steps PASS + screenshots/XML)
 - `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` (isolated emulator
-  gate r21; `R21_COUNTS`, 0 FAIL expected, parent confirms)
+  gate r21; `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)`, 0 FAIL expected, parent confirms)
 - `/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json` (historical 0.3.0
   emulator gate, 78 PASS / 1 FAIL / 1 SKIP)
 - `/fast/scratch/rbx-r3/evidence/live-dualsense.json` (2026-12-19 read-only
@@ -482,7 +482,7 @@ mappings=21`).
 | `/fast/scratch/rbx-r3/evidence/live-dualsense.json` | 2026-12-19 read-only live relay PASS | MEASURED (historical) |
 | `/fast/scratch/rbx-r4/integration/host-verify-final.json` | Final 0.3.1 host gate: 30 PASS / 0 FAIL / 0 SKIP (130 bridge tests, 61 self-improve tests, selftest 21/21 bwrap, 34 suites / 325 tests, image 13, assets 17, xxt 21, direction/media 5, release checks) | MEASURED (final) |
 | `/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json` (+ screenshots/XML) | Live `emulator-5590` 0.3.1 run: 20/20 interaction steps PASS, sha256 match | MEASURED (final) |
-| `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` | Isolated emulator gate r21 on 0.3.1 | `R21_COUNTS` (0 FAIL expected; parent confirms) |
+| `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` | Isolated emulator gate r21 on 0.3.1 | `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)` (0 FAIL expected; parent confirms) |
 | `/fast/scratch/rbx-r4/evidence/live-andypip/` | Earlier 0.3.0 live guest inspection artifacts (screenshots/XML) | MEASURED (historical) |
 | `/fast/scratch/rbx-r4/evidence/` | Default output root for host/image/assets/xxt/emulator gates (`verify-emulator.sh` now defaults `rbx-r4`) | MEASURED (defaults) |
 | `/fast/scratch/rbx-r4/l6-apk/`, `/fast/scratch/rbx-r4/l5/` | Per-lane scratch/evidence used during implementation | historical |
@@ -565,6 +565,6 @@ Do not cite removed scratch paths (`/fast/scratch/rosebuttonapk/recon/`,
   BT output framing and IR emission remain unverified; the 2026-12-19 live
   DualSense relay is historical evidence and `liveDualsense` SKIPs without
   hardware (`spatialReplay` covers hardware-free replay; isolated r21 is
-  `R21_COUNTS`, 0 FAIL expected).
+  `88 PASS / 1 FAIL / 1 SKIP (single FAIL bridgeUiSpatial UI poll timed out under 42 MB host memory pressure; bridgeUiSpatial PASS in r16; /spatial HTTP PASS in r21)`, 0 FAIL expected).
 - Default gates are offline/loopback; paid/live provider calls (`--live-free`,
   `--paid --confirm-spend`) are opt-in and were not run for this document.
