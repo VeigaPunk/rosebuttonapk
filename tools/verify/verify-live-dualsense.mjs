@@ -21,6 +21,21 @@ const FLOAT_TOL = 1e-9;
 const POSE_TOL_DEG = 2.0;
 const RATE_MIN_HZ = 200;
 const RATE_MAX_HZ = 300;
+// Replay mode forwards fixture reports as fast as the host HTTP loop allows; the APK's measured
+// rate is still validated, but against the host-measured forwarding cadence (±max(15 Hz, 15%))
+// plus a sane 100..500 Hz band instead of the live hidraw 200..300 Hz expectation.
+const REPLAY_RATE_MIN_HZ = 100;
+const REPLAY_RATE_MAX_HZ = 500;
+function rateWithinExpectation(rate, replayForwardHz = null) {
+  if (typeof replayForwardHz === 'number' && Number.isFinite(replayForwardHz)) {
+    return (
+      rate >= REPLAY_RATE_MIN_HZ &&
+      rate <= REPLAY_RATE_MAX_HZ &&
+      Math.abs(rate - replayForwardHz) <= Math.max(15, replayForwardHz * 0.15)
+    );
+  }
+  return rate >= RATE_MIN_HZ && rate <= RATE_MAX_HZ;
+}
 const MAX_CAPTURE_REPORTS = 600;
 const MAX_FORWARD_REPORTS = 250;
 const HTTP_TIMEOUT_MS = 5000;
@@ -502,7 +517,7 @@ function validateInput(input) {
   return { errors, usable: errors.length === 0 };
 }
 
-function readPhysics(state) {
+function readPhysics(state, replayForwardHz = null) {
   const physics = state?.physics;
   if (!physics || typeof physics !== 'object' || Array.isArray(physics)) {
     return { errors: ['state.physics missing'], view: null, usable: false };
@@ -521,8 +536,11 @@ function readPhysics(state) {
   if (view.roll_deg === null) errors.push('state.physics.roll_deg must be a finite number');
   if (view.tilt === null) errors.push('state.physics.tilt must be a non-empty string');
   if (view.count !== null && view.count < 2) errors.push(`state.physics.count ${view.count} < 2`);
-  if (view.rate_hz !== null && (view.rate_hz < RATE_MIN_HZ || view.rate_hz > RATE_MAX_HZ)) {
-    errors.push(`state.physics.rate_hz ${view.rate_hz} outside ${RATE_MIN_HZ}..${RATE_MAX_HZ} Hz`);
+  if (view.rate_hz !== null && !rateWithinExpectation(view.rate_hz, replayForwardHz)) {
+    const expect = typeof replayForwardHz === 'number' && Number.isFinite(replayForwardHz)
+      ? `replay cadence ${replayForwardHz.toFixed(1)} Hz ±max(15, 15%) within ${REPLAY_RATE_MIN_HZ}..${REPLAY_RATE_MAX_HZ}`
+      : `${RATE_MIN_HZ}..${RATE_MAX_HZ}`;
+    errors.push(`state.physics.rate_hz ${view.rate_hz} outside ${expect} Hz`);
   }
   const usable = view.pitch_deg !== null && view.roll_deg !== null && view.tilt !== null;
   return { errors, view, usable };
@@ -776,7 +794,10 @@ async function verify(options) {
 
   const toForward = reports.slice(-MAX_FORWARD_REPORTS);
   let forwarded = 0;
+  const replaySendTimes = [];
+  let replayForwardRateHz = null;
   for (let i = 0; i < toForward.length; i += 1) {
+    if (options.replayHex) replaySendTimes.push(Date.now());
     try {
       const result = await bridgeRequest(options.bridgePort, 'POST', '/frame', {
         body: toForward[i].toString('hex'),
@@ -804,6 +825,10 @@ async function verify(options) {
     }
   }
   base.forwarded = forwarded;
+  if (options.replayHex && replaySendTimes.length >= 2) {
+    const spanMs = replaySendTimes[replaySendTimes.length - 1] - replaySendTimes[0];
+    if (spanMs > 0) replayForwardRateHz = ((replaySendTimes.length - 1) * 1000) / spanMs;
+  }
 
   const stateFailures = [];
   let stateBody = null;
@@ -824,7 +849,7 @@ async function verify(options) {
   let inputInfo = { errors: [], usable: false };
   let reference = null;
   if (stateBody) {
-    physicsInfo = readPhysics(stateBody);
+    physicsInfo = readPhysics(stateBody, replayForwardRateHz);
     inputInfo = validateInput(stateBody.input);
     if (inputInfo.usable) reference = computeReference(stateBody.input);
   }
@@ -894,10 +919,11 @@ async function verify(options) {
 
     if (shapeErrors.length === 0) {
       if (snapshot.reports < 2) spatialErrors.push(`spatial.reports ${snapshot.reports} < 2`);
-      if (snapshot.rate_hz < RATE_MIN_HZ || snapshot.rate_hz > RATE_MAX_HZ) {
-        spatialErrors.push(
-          `spatial.rate_hz ${snapshot.rate_hz} outside ${RATE_MIN_HZ}..${RATE_MAX_HZ} Hz`,
-        );
+      if (!rateWithinExpectation(snapshot.rate_hz, replayForwardRateHz)) {
+        const expect = typeof replayForwardRateHz === 'number' && Number.isFinite(replayForwardRateHz)
+          ? `replay cadence ${replayForwardRateHz.toFixed(1)} Hz ±max(15, 15%) within ${REPLAY_RATE_MIN_HZ}..${REPLAY_RATE_MAX_HZ}`
+          : `${RATE_MIN_HZ}..${RATE_MAX_HZ}`;
+        spatialErrors.push(`spatial.rate_hz ${snapshot.rate_hz} outside ${expect} Hz`);
       }
       const inputTransport =
         stateBody?.input && typeof stateBody.input.transport === 'string'
