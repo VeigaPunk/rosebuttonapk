@@ -40,6 +40,7 @@ class BridgeHttpTest {
         body: String? = null,
         contentType: String = "application/json",
         headers: Map<String, String> = emptyMap(),
+        host: String? = "127.0.0.1:$port",
     ): Response {
         Socket("127.0.0.1", port).use { socket ->
             socket.soTimeout = 3000
@@ -47,8 +48,10 @@ class BridgeHttpTest {
             val payload = body?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
             val head = buildString {
                 append("$method $path HTTP/1.1\r\n")
-                append("Host: 127.0.0.1:$port\r\n")
-                for ((name, value) in headers) append("$name: $value\r\n")
+                if (host != null) append("Host: $host\r\n")
+                for ((name, value) in headers) {
+                    if (!name.equals("Host", ignoreCase = true)) append("$name: $value\r\n")
+                }
                 if (body != null) {
                     append("Content-Type: $contentType\r\n")
                     append("Content-Length: ${payload.size}\r\n")
@@ -178,7 +181,7 @@ class BridgeHttpTest {
 
     @Test
     fun commandFrameCalibrationCorrelationPressEndpoints() {
-        val command = request("POST", "/command", "rumble 200 120 250", "text/plain")
+        val command = request("POST", "/command", "rumble 200 120 250", "application/json")
         assertEquals(200, command.status)
         val commandJson = JSONObject(command.body)
         assertEquals(true, commandJson.getBoolean("ok"))
@@ -188,13 +191,13 @@ class BridgeHttpTest {
         val commandViaJson = request("POST", "/command", JSONObject().put("command", "lightbar 1 2 3").toString())
         assertEquals(true, JSONObject(commandViaJson.body).getBoolean("ok"))
 
-        val invalidCommand = request("POST", "/command", "rumble 999 0 10", "text/plain")
+        val invalidCommand = request("POST", "/command", "rumble 999 0 10", "application/json")
         val invalidJson = JSONObject(invalidCommand.body)
         assertEquals(false, invalidJson.getBoolean("ok"))
         assertEquals("E_RANGE", invalidJson.getString("code"))
 
         val fixture = javaClass.classLoader!!.getResourceAsStream("rest.hex")!!.bufferedReader().use { it.readLine().trim() }
-        val frame = request("POST", "/frame", fixture, "text/plain")
+        val frame = request("POST", "/frame", fixture, "application/json")
         assertEquals(200, frame.status)
         val frameJson = JSONObject(frame.body)
         assertEquals(true, frameJson.getBoolean("ok"))
@@ -212,7 +215,7 @@ class BridgeHttpTest {
         val badCrc = request("POST", "/frame", "31" + "00".repeat(77))
         assertEquals("E_CRC", JSONObject(badCrc.body).getString("code"))
 
-        val calib = request("POST", "/calibration", "050000fdff00008b2271dd8b2267dd8e2273dd1c021c020a20eedfca1fafdff21fdbdf070000000000", "text/plain")
+        val calib = request("POST", "/calibration", "050000fdff00008b2271dd8b2267dd8e2273dd1c021c020a20eedfca1fafdff21fdbdf070000000000", "application/json")
         assertEquals(true, JSONObject(calib.body).getBoolean("ok"))
 
         val report = JSONObject().put("schema", "rosebutton.correlation.v1").put("source", "simulate")
@@ -251,7 +254,7 @@ class BridgeHttpTest {
         assertEquals("E_NO_DATA", initialSpatialJson.getString("code"))
 
         val fixture = javaClass.classLoader!!.getResourceAsStream("rest.hex")!!.bufferedReader().use { it.readLine().trim() }
-        val frame = request("POST", "/frame", fixture, "text/plain")
+        val frame = request("POST", "/frame", fixture, "application/json")
         assertEquals(true, JSONObject(frame.body).getBoolean("ok"))
 
         val spatial = request("GET", "/spatial")
@@ -555,14 +558,14 @@ class BridgeHttpTest {
             assertEquals("", firstReader.readLine())
             val rest = fixtureFirstLine("rest.hex")
             val cross = fixtureFirstLine("cross-pressed.hex")
-            assertEquals(true, JSONObject(request("POST", "/frame", rest, "text/plain").body).getBoolean("ok"))
+            assertEquals(true, JSONObject(request("POST", "/frame", rest, "application/json").body).getBoolean("ok"))
 
             val (secondSocket, secondReader) = openSse("/events?session=rb-multi-2")
             secondSocket.use {
                 assertEquals(": rosebutton bridge", secondReader.readLine())
                 assertEquals("retry: 2000", secondReader.readLine())
                 assertEquals("", secondReader.readLine())
-                assertEquals(true, JSONObject(request("POST", "/frame", cross, "text/plain").body).getBoolean("ok"))
+                assertEquals(true, JSONObject(request("POST", "/frame", cross, "application/json").body).getBoolean("ok"))
 
                 val firstPress = readSseObservation(firstReader)
                 val secondPress = readSseObservation(secondReader)
@@ -587,8 +590,8 @@ class BridgeHttpTest {
 
             val rest = fixtureFirstLine("rest.hex")
             val cross = fixtureFirstLine("cross-pressed.hex")
-            assertEquals(true, JSONObject(request("POST", "/frame", rest, "text/plain").body).getBoolean("ok"))
-            assertEquals(true, JSONObject(request("POST", "/frame", cross, "text/plain").body).getBoolean("ok"))
+            assertEquals(true, JSONObject(request("POST", "/frame", rest, "application/json").body).getBoolean("ok"))
+            assertEquals(true, JSONObject(request("POST", "/frame", cross, "application/json").body).getBoolean("ok"))
 
             val press = readSseObservation(reader)
             assertEquals("rosebutton.observation/1", press.getString("schema"))
@@ -604,7 +607,7 @@ class BridgeHttpTest {
             assertEquals("mono", pressData.getString("clockDomain"))
             assertTrue(pressData.getLong("timeUs") > 0)
 
-            assertEquals(true, JSONObject(request("POST", "/frame", rest, "text/plain").body).getBoolean("ok"))
+            assertEquals(true, JSONObject(request("POST", "/frame", rest, "application/json").body).getBoolean("ok"))
             val release = readSseObservation(reader)
             assertEquals(1, release.getInt("arrivalIndex"))
             assertEquals("rb-test-1", release.getString("sessionId"))
@@ -623,5 +626,217 @@ class BridgeHttpTest {
         assertEquals(false, failed.getBoolean("ok"))
         assertEquals("E_SEND", failed.getString("code"))
         assertEquals("DualSense USB output write failed", failed.getString("message"))
+    }
+
+    @Test
+    fun hostHeaderAllowlist() {
+        val pressBody = JSONObject().put("control", "ps").put("event", "press").put("duration_ms", 0).toString()
+        val validHosts = listOf(
+            "127.0.0.1",
+            "127.0.0.1:$port",
+            "localhost",
+            "localhost:5190",
+            "LOCALHOST:5190",
+            "[::1]",
+            "[::1]:5190",
+        )
+        for (host in validHosts) {
+            val state = request("GET", "/state", host = host)
+            assertEquals("GET /state Host=$host", 200, state.status)
+            val press = request("POST", "/press", pressBody, host = host)
+            assertEquals("POST /press Host=$host", 200, press.status)
+            assertEquals("POST /press Host=$host", true, JSONObject(press.body).getBoolean("ok"))
+        }
+
+        val deniedHosts = listOf(
+            null,
+            "",
+            "evil.example",
+            "evil.example:5190",
+            "127.0.0.1.evil.example",
+            "127.0.0.1:0",
+            "127.0.0.1:99999",
+            "127.0.0.1:abc",
+            "127.0.0.1:",
+            "user@127.0.0.1",
+            "127.0.0.1:5190@evil",
+            "::1",
+            "[::1]evil",
+            "localhost:5190:5190",
+            "127.0.0.1, evil.example",
+        )
+        for (host in deniedHosts) {
+            val state = request("GET", "/state", host = host)
+            assertEquals("GET /state Host=$host", 403, state.status)
+            val stateJson = JSONObject(state.body)
+            assertEquals("GET /state Host=$host", "E_HOST", stateJson.getString("code"))
+            assertEquals("GET /state Host=$host", "Host header must be loopback", stateJson.getString("message"))
+
+            val press = request("POST", "/press", pressBody, host = host)
+            assertEquals("POST /press Host=$host", 403, press.status)
+            val pressJson = JSONObject(press.body)
+            assertEquals("POST /press Host=$host", "E_HOST", pressJson.getString("code"))
+            assertEquals("POST /press Host=$host", "Host header must be loopback", pressJson.getString("message"))
+        }
+    }
+
+    @Test
+    fun postOriginAllowlist() {
+        val pressDown = JSONObject().put("control", "ps").put("event", "press").put("duration_ms", 0).toString()
+        val pressUp = JSONObject().put("control", "ps").put("event", "release").put("duration_ms", 100).toString()
+        val profileBefore = JSONObject(BridgeRuntime.stateJson()).getJSONObject("profile").toString()
+        val evilOrigin = "https://evil.example"
+        val evilDown = request("POST", "/press", pressDown, headers = mapOf("Origin" to evilOrigin))
+        assertEquals(403, evilDown.status)
+        assertEquals("E_ORIGIN", JSONObject(evilDown.body).getString("code"))
+        assertEquals("origin not allowed", JSONObject(evilDown.body).getString("message"))
+        val evilUp = request("POST", "/press", pressUp, headers = mapOf("Origin" to evilOrigin))
+        assertEquals(403, evilUp.status)
+        assertEquals("E_ORIGIN", JSONObject(evilUp.body).getString("code"))
+        assertEquals(profileBefore, JSONObject(BridgeRuntime.stateJson()).getJSONObject("profile").toString())
+
+        val pressBody = JSONObject().put("control", "ps").put("event", "press").toString()
+        val allowedOrigins = listOf(
+            "https://appassets.androidplatform.net",
+            "http://127.0.0.1:5178",
+            "http://localhost:5190",
+            "http://[::1]:5190",
+        )
+        for (origin in allowedOrigins) {
+            val res = request("POST", "/press", pressBody, headers = mapOf("Origin" to origin))
+            assertEquals("Origin=$origin", 200, res.status)
+            assertEquals("Origin=$origin", true, JSONObject(res.body).getBoolean("ok"))
+        }
+        val absentOrigin = request("POST", "/press", pressBody)
+        assertEquals(200, absentOrigin.status)
+        assertEquals(true, JSONObject(absentOrigin.body).getBoolean("ok"))
+
+        val deniedOrigins = listOf(
+            "https://appassets.androidplatform.net.evil.example",
+            "null",
+            "http://127.0.0.1.evil.example",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:5178/",
+            "http://user@127.0.0.1:5178",
+            "https://evil.example",
+        )
+        for (origin in deniedOrigins) {
+            val res = request("POST", "/press", pressBody, headers = mapOf("Origin" to origin))
+            assertEquals("Origin=$origin", 403, res.status)
+            val json = JSONObject(res.body)
+            assertEquals("Origin=$origin", "E_ORIGIN", json.getString("code"))
+            assertEquals("Origin=$origin", "origin not allowed", json.getString("message"))
+        }
+
+        // Origin is rejected before Content-Type and route dispatch, including on read-only paths.
+        val evilPlain = request(
+            "POST",
+            "/command",
+            "rumble 200 120 250",
+            "text/plain",
+            headers = mapOf("Origin" to evilOrigin),
+        )
+        assertEquals(403, evilPlain.status)
+        assertEquals("E_ORIGIN", JSONObject(evilPlain.body).getString("code"))
+        val evilState = request("POST", "/state", "{}", headers = mapOf("Origin" to evilOrigin))
+        assertEquals(403, evilState.status)
+        assertEquals("E_ORIGIN", JSONObject(evilState.body).getString("code"))
+        val evilSettings = request("POST", "/settings", "{}", headers = mapOf("Origin" to evilOrigin))
+        assertEquals(403, evilSettings.status)
+        assertEquals("E_ORIGIN", JSONObject(evilSettings.body).getString("code"))
+        assertFalse(evilSettings.headers.containsKey("access-control-allow-origin"))
+        assertEquals("Origin", evilSettings.headers["vary"])
+    }
+
+    @Test
+    fun legacyStateChangingPostRequiresJsonContentType() {
+        val fixture = fixtureFirstLine("rest.hex")
+        val bodies = mapOf(
+            "/command" to "rumble 200 120 250",
+            "/frame" to fixture,
+            "/calibration" to "050000fdff00008b2271dd8b2267dd8e2273dd1c021c020a20eedfca1fafdff21fdbdf070000000000",
+            "/correlation" to JSONObject().put("schema", "rosebutton.correlation.v1").put("source", "simulate").toString(),
+            "/press" to JSONObject().put("control", "ps").put("event", "press").put("duration_ms", 0).toString(),
+        )
+        for ((path, body) in bodies) {
+            val plain = request("POST", path, body, "text/plain")
+            assertEquals("POST $path text/plain", 415, plain.status)
+            val json = JSONObject(plain.body)
+            assertEquals("POST $path", "E_CONTENT_TYPE", json.getString("code"))
+            assertEquals("POST $path", "Content-Type must be application/json", json.getString("message"))
+
+            val noContentType = request("POST", path, null)
+            assertEquals("POST $path missing Content-Type", 415, noContentType.status)
+            assertEquals("E_CONTENT_TYPE", JSONObject(noContentType.body).getString("code"))
+        }
+        for (contentType in listOf("application/json", "application/json; charset=utf-8")) {
+            for ((path, body) in bodies) {
+                val res = request("POST", path, body, contentType)
+                assertEquals("POST $path $contentType", 200, res.status)
+                assertEquals("POST $path $contentType", true, JSONObject(res.body).getBoolean("ok"))
+            }
+        }
+        // POST to read-only GET routes still returns 405 regardless of Content-Type.
+        assertEquals(405, request("POST", "/spatial", "{}", "text/plain").status)
+        assertEquals(405, request("POST", "/settings", "{}", "text/plain").status)
+        assertEquals(405, request("POST", "/media/list", "{}", "text/plain").status)
+    }
+
+    @Test
+    fun settingsAndServicesCorsEchoOnlyAllowedOrigins() {
+        val assetOrigin = "https://appassets.androidplatform.net"
+        val loopbackOrigin = "http://127.0.0.1:5178"
+        val evilOrigin = "https://evil.example"
+        for (path in listOf("/settings", "/services")) {
+            val evil = request("GET", path, headers = mapOf("Origin" to evilOrigin))
+            assertEquals("GET $path evil", 200, evil.status)
+            assertFalse("GET $path evil", evil.headers.containsKey("access-control-allow-origin"))
+            assertEquals("GET $path evil", "Origin", evil.headers["vary"])
+
+            val asset = request("GET", path, headers = mapOf("Origin" to assetOrigin))
+            assertEquals("GET $path asset", 200, asset.status)
+            assertEquals("GET $path asset", assetOrigin, asset.headers["access-control-allow-origin"])
+            assertEquals("GET $path asset", "Origin", asset.headers["vary"])
+
+            val loopback = request("GET", path, headers = mapOf("Origin" to loopbackOrigin))
+            assertEquals("GET $path loopback", 200, loopback.status)
+            assertEquals("GET $path loopback", loopbackOrigin, loopback.headers["access-control-allow-origin"])
+            assertEquals("GET $path loopback", "Origin", loopback.headers["vary"])
+
+            val absent = request("GET", path)
+            assertEquals("GET $path absent", 200, absent.status)
+            assertFalse("GET $path absent", absent.headers.containsKey("access-control-allow-origin"))
+            assertEquals("GET $path absent", "Origin", absent.headers["vary"])
+
+            val evilOptions = request(
+                "OPTIONS",
+                path,
+                headers = mapOf("Origin" to evilOrigin, "Access-Control-Request-Method" to "GET"),
+            )
+            assertEquals("OPTIONS $path evil", 204, evilOptions.status)
+            assertFalse("OPTIONS $path evil", evilOptions.headers.containsKey("access-control-allow-origin"))
+            assertEquals("OPTIONS $path evil", "Origin", evilOptions.headers["vary"])
+
+            val assetOptions = request("OPTIONS", path, headers = mapOf("Origin" to assetOrigin))
+            assertEquals("OPTIONS $path asset", 204, assetOptions.status)
+            assertEquals("OPTIONS $path asset", assetOrigin, assetOptions.headers["access-control-allow-origin"])
+            assertEquals("OPTIONS $path asset", "Origin", assetOptions.headers["vary"])
+
+            val postAllowed = request("POST", path, "{}", headers = mapOf("Origin" to assetOrigin))
+            assertEquals("POST $path allowed origin", 405, postAllowed.status)
+            assertEquals("POST $path allowed origin", assetOrigin, postAllowed.headers["access-control-allow-origin"])
+            assertEquals("POST $path allowed origin", "Origin", postAllowed.headers["vary"])
+        }
+        // Other legacy routes keep wildcard CORS.
+        val state = request("GET", "/state", headers = mapOf("Origin" to evilOrigin))
+        assertEquals(200, state.status)
+        assertEquals("*", state.headers["access-control-allow-origin"])
+        val statePreflight = request(
+            "OPTIONS",
+            "/state",
+            headers = mapOf("Origin" to evilOrigin, "Access-Control-Request-Method" to "GET"),
+        )
+        assertEquals(204, statePreflight.status)
+        assertEquals("*", statePreflight.headers["access-control-allow-origin"])
     }
 }

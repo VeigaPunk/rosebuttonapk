@@ -14,6 +14,9 @@ data class AssetRequest(
 /** Pure-JVM mapping from https://appassets.androidplatform.net/<path> to assets/<path> with explicit MIME. */
 object AssetRequestMapping {
     const val HOST = "appassets.androidplatform.net"
+    const val LOOPBACK_BRIDGE_PORT = 5190
+    private val LOOPBACK_BRIDGE_HOSTS = setOf("127.0.0.1", "localhost")
+    private val LOOPBACK_BRIDGE_METHODS = setOf("GET", "POST", "HEAD", "OPTIONS")
 
     private val MIME_TYPES = mapOf(
         "html" to "text/html",
@@ -52,6 +55,33 @@ object AssetRequestMapping {
         return MIME_TYPES[ext] ?: "application/octet-stream"
     }
 
+    /**
+     * Exact loopback allowance for the rosebutton tab's bridge transport:
+     * `http://127.0.0.1:5190/...` or `http://localhost:5190/...`, GET/POST/HEAD/OPTIONS only,
+     * with a `/` path prefix and no userinfo or fragment. Query strings (session/token) are allowed.
+     */
+    fun isLoopbackBridgeRequest(url: String, method: String): Boolean {
+        val uri = try {
+            URI(url)
+        } catch (_: Throwable) {
+            return false
+        }
+        return isLoopbackBridgeUri(uri, method)
+    }
+
+    private fun isLoopbackBridgeUri(uri: URI, method: String): Boolean {
+        if (method.uppercase() !in LOOPBACK_BRIDGE_METHODS) return false
+        if (!"http".equals(uri.scheme, ignoreCase = true)) return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host !in LOOPBACK_BRIDGE_HOSTS) return false
+        if (uri.port != LOOPBACK_BRIDGE_PORT) return false
+        if (uri.rawUserInfo != null || uri.rawFragment != null) return false
+        val rawPath = uri.rawPath ?: return false
+        if (!rawPath.startsWith("/")) return false
+        if (rawPath.any { it.isISOControl() || it == '\\' }) return false
+        return true
+    }
+
     fun resolve(url: String, method: String): AssetRequest {
         val uri = try {
             URI(url)
@@ -60,6 +90,9 @@ object AssetRequestMapping {
         }
         val scheme = uri.scheme?.lowercase()
         if (scheme != "http" && scheme != "https") return AssetRequest(0, "")
+        // Let the WebView reach only the exact loopback bridge endpoints; all other non-appassets
+        // http(s) URLs stay blocked below.
+        if (isLoopbackBridgeUri(uri, method)) return AssetRequest(0, "")
         if (scheme != "https" || !HOST.equals(uri.host, ignoreCase = true) || (uri.port != -1 && uri.port != 443) || uri.rawUserInfo != null) {
             return AssetRequest(403, "Forbidden")
         }
