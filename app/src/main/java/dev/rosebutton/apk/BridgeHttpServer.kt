@@ -217,6 +217,7 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
                         "ok" to true,
                         "bridge" to "rosebutton",
                         "version" to BridgeRuntime.VERSION,
+                        "appVersion" to BridgeRuntime.appVersion(),
                         "port" to BridgeRuntime.PORT,
                         "profile" to Json.obj(
                             "name" to "android",

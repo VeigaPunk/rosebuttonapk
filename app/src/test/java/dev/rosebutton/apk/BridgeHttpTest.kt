@@ -144,6 +144,7 @@ class BridgeHttpTest {
         assertEquals(true, healthJson.getBoolean("ok"))
         assertEquals("rosebutton", healthJson.getString("bridge"))
         assertEquals("0.1.0", healthJson.getString("version"))
+        assertTrue(healthJson.getString("appVersion").isNotEmpty())
 
         val state = request("GET", "/state")
         assertEquals(200, state.status)
@@ -332,7 +333,9 @@ class BridgeHttpTest {
         assertEquals("bundled", catalogJson.getString("source"))
         assertEquals("gpt-image-2.6-flare", catalogJson.getString("defaultModel"))
         assertTrue(catalogJson.getString("catalog_version").isNotEmpty())
-        assertEquals(11, catalogJson.getJSONArray("models").length())
+        assertEquals(28, catalogJson.getJSONArray("models").length())
+        assertEquals(10, catalogJson.getJSONArray("imageModels").length())
+        assertEquals(8, catalogJson.getJSONArray("kinds").length())
 
         val improve = request("GET", "/self-improve")
         assertEquals(200, improve.status)
