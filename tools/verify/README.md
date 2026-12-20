@@ -6,13 +6,16 @@ respect to repository sources: round-4 default outputs go under `/fast/scratch/r
 and scratch files under `/fast/scratch/rbx-r4/tmp/` (each script's `--evidence` / env overrides
 remain; surviving round-3 evidence is under `/fast/scratch/rbx-r3/evidence/`).
 Round-4 release identity is 0.3.1 (`versionCode 6`, `dist/rosebuttonapk-0.3.1-release.apk`,
-budget ≤ 700,000 B, final bytes/sha pending L6 build); 0.3.0 (`versionCode 5`, 652,390 B) is the
-previous release.
+**668,386 bytes**, sha256 `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`,
+budget ≤ 700,000 B, 63 ZIP entries, 0 `lib/`, delta +145,117 B / +27.733% vs 0.2.2 523,269 B;
+built reproducibly from merged `main`); 0.3.0 (`versionCode 5`, 652,390 B) is the previous
+release. Final host gate on merged `main`: **30 PASS / 0 FAIL / 0 SKIP**
+(`/fast/scratch/rbx-r4/integration/host-verify-final.json`).
 
 Run from the repository root after integration:
 
 ```sh
-node tools/verify/verify-host.mjs        # host gates: bridge tests, self-improve, profile, sync-assets, gradle, APK, fixtures, spatial CLI, image verify, release APK (round 4 adds assets/xxt-browser/direction-media; final check count from merged code)
+node tools/verify/verify-host.mjs        # host gates (30 checks): bridge/self-improve tests+selftest, profile, sync-assets, gradle/APK, fixtures/spatial CLI, image/assets/xxt-browser/direction-media, release APK
 node tools/verify/verify-assets.mjs      # offline WebView assets + static server check (17 checks, missing assets FAIL)
 node tools/verify/verify-direction-media.mjs  # direction catalog / mock AMR matrix / media parity (+ round-4 edit/signed-upload)
 tools/verify/verify-emulator.sh          # isolated andypip vanilla ROM end-to-end verification
@@ -67,7 +70,7 @@ Checks (in order):
 | `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls, 13 checks incl. `imageEditsDryRun`); requires exit 0 and evidence `ok:true` with `counts.fail === 0`, `counts.skip === 0`, `counts.pass >= 13`, and `checks` contains `imageEditsDryRun` PASS | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
 | `releaseApkExists` | `dist/rosebuttonapk-0.3.1-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
 | `releaseApkSignature` | `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`; exit 0, v2 or v3 scheme verified true, signer DN present and not `Android Debug`, records public DN + cert SHA-256 | `SKIP` when no release APK; `FAIL` if release present but tool/signature fails |
-| `releaseApkZipalign` | `zipalign -c -v 4 <apk>` exit 0 | `SKIP` when no release APK |
+| `releaseApkZipalign` | `zipalign -c -P 16 -v 4 <apk>` exit 0 | `SKIP` when no release APK |
 | `releaseApkBadging` | `aapt2 dump badging` on release APK: package `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity`, no `application-debuggable`, versionCode 6 / versionName 0.3.1, permissions `INTERNET` + `TRANSMIT_IR` (previous 0.3.0: versionCode 5 / 0.3.0) | `SKIP` when no release APK |
 | `assetsVerify` | `node tools/verify/verify-assets.mjs --root <root> --evidence <evidence-dir>/assets-verify.json`; requires exit 0 and evidence `ok:true`, `counts.fail === 0`, `counts.pass > 0` (**17/17** checks; missing assets are **FAIL**, not SKIP/exit 0; required pages include `direction`) | `SKIP` if script absent |
 | `xxtBrowserVerify` | `node tools/verify/verify-xxt-browser.mjs --root <root> --evidence <evidence-dir>/xxt-browser-verify.json`; requires exit 0 and evidence `ok:true`, `counts.fail === 0`, `counts.pass > 0` (**21/21** checks); `SKIP` only when Chromium is absent (exit 2 preflight) | `SKIP` if script absent |
@@ -75,7 +78,8 @@ Checks (in order):
 
 Evidence JSON (`rosebutton.verify.host.v2`, additive over v1) contains `ok`, `counts`,
 every check's `status`/`detail` (with command, exit code, duration and clipped output on
-failure), `artifacts` (`image_verify`, `release_apk`) and a human `summary` array.
+failure), `artifacts` (`image_verify`, `assets_verify`, `xxt_browser_verify`,
+`direction_media_verify`, `release_apk`) and a human `summary` array.
 The human summary is also printed to stdout (`verify-host.mjs` runs **30 checks** in the
 full offline configuration: the 26 original ids plus `assetsVerify`, `xxtBrowserVerify`,
 `imageEditsDryRun`, and `signedUploadLoopback`). Release checks never print keystore
@@ -224,7 +228,7 @@ placeholder until the run completes, then:
    `am start -W -n dev.rosebutton.apk/.MainActivity`, waits up to 30 s for the
    activity to appear resumed in `dumpsys activity activities`, and checks installed
    package metadata via `dumpsys package` (`apkMetadata`: version name/code,
-   debuggable flag; release 0.2.2/non-debuggable required when the APK path is a release
+   debuggable flag; release 0.3.1/non-debuggable required when the APK path is a release
    build or `REQUIRE_RELEASE=1`);
 3. forwards `tcp:5190` via the private adb (`andypip-rom adb forward tcp:5190 tcp:5190`)
    and waits for `GET /health` on `127.0.0.1:5190`;
@@ -292,11 +296,24 @@ placeholder until the run completes, then:
     on round-2 also runs `noSecretLeak` scanning HTTP response JSON, logcat, UI XMLs
     for `sk-...` keys, `Bearer ...` tokens, secret-valued JSON fields, and signed URL
     query parameters;
-13. optional `liveDualsense` (SKIP by default; enabled only with `RBAPK_LIVE_DUAL=1`
+13. round-4 harness checks (`verify-emulator-round4.sh`, sourced near the end of the run):
+    `harnessSelfTest` (offline mutation self-test of the harness validators),
+    `preflightRomOut` (rom-out selection with `ANDYPIP_OUT` fallback), `webviewCdp`
+    (WebView devtools attach), `rosebuttonBridgeConnect` (rosebutton tab More panel →
+    Connect local bridge → `ok Bridge connected.`), `directionImageEditDryRun` (staged
+    reference via `openDesignStageReference` + edits dry-run `POST
+    /api/v1/media/images/edits`), `directionSelfImproveHistory` (direction RSI run +
+    native `si-history`/`si-storage` rows), `directionDualsenseReplay` (DualSense replay
+    in direction spatial), `studioShareTap` (Share action after mock generation),
+    `studioCatalogRefreshDefaultModel` (refresh + default model), plus `spatialReplay`
+    (fixture replay into the APK bridge; 50..1000 Hz sanity band, enabled unless
+    `--no-live`/`RBAPK_LIVE_DUAL=0`);
+14. optional `liveDualsense` (SKIP by default; enabled only with `RBAPK_LIVE_DUAL=1`
     and not `--no-live`): runs `verify-live-dualsense.mjs` against the forwarded
     bridge; read-only hidraw capture; SKIPs cleanly if no device; evidence in
-    `emulator-live-dualsense.json`;
-14. removes the adb forward, stops the instance (`andypip-rom stop`, 150 s timeout)
+    `emulator-live-dualsense.json` (SKIP is expected/acceptable without hardware; replay
+    is covered by `spatialReplay`);
+15. removes the adb forward, stops the instance (`andypip-rom stop`, 150 s timeout)
     in a trap, reaps a leftover isolated private adb server/forward if the emulator
     died early (only the configured `ADB_PORT`, never 5037), and verifies the ports
     are released, `andypip-rom status` reports `state stopped`, and no emulator/qemu
@@ -320,6 +337,19 @@ Outputs under `/fast/scratch/rbx-r4/evidence/` (or `--evidence-dir`; suffixed wi
 `--evidence-dir` redirects all outputs; evidence JSON/log or a minimal failure JSON is
 written by the trap on any early exit, and temporary files under
 `.../tmp/verify/emulator-run.*` are removed.
+
+Defaults use `/fast/scratch/rbx-r4/evidence` and `/fast/scratch/rbx-r4/tmp/verify`. Final
+isolated round-4 run: `verify-emulator.sh --label r21` on the 0.3.1 APK —
+`R21_COUNTS` (see `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`; 0 FAIL
+expected, parent confirms exact counts). Prior r16 was 88 PASS / 1 FAIL / 1 SKIP where the
+only FAIL was `spatialReplay` replay-cadence (fixed in `8a7293e`/`88318c1`), with
+`bridgeUiSpatial`/`uiDump`/`stateSpatialMatch` timing fixes in `1e91cb9`/`c4a2792`.
+`bridgeUiPress` r10 root cause: injected Enter from `android:key:enter` re-activated the
+focused `press-run` button and produced a duplicate release with null action; fixed by
+`blurActiveElement()` before native actions in `web/bridge/bridge.js` (commit `4545651`),
+gate stays strict and now passes. Live andypip `emulator-5590` on 0.3.1:
+**20/20 interaction steps PASS**
+(`/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json`).
 
 ## `verify-direction-media.mjs`
 
@@ -418,7 +448,13 @@ missing Chromium/assets preflight error. `verify-host.mjs` invokes it under the
   `imageEditsDryRun`, `signedUploadLoopback`, `mediaParity`); measured 5/5 PASS. Historical
   baseline 3/3 evidence: `/fast/scratch/rbx-r4/baseline/direction-media-verify.json`.
 - `verify-xxt-browser.mjs` required non-pass evidence: surviving r3 21/21 at
-  `/fast/scratch/rbx-r3/probe/R05ApkVerifyHarness/out/xxt-browser-verify.json`.
+  `/fast/scratch/rbx-r3/probe/R05ApkVerifyHarness/out/xxt-browser-verify.json`; final
+  merged-main evidence is in `/fast/scratch/rbx-r4/integration/host-verify-final.json`
+  (`xxtBrowserVerify` 21/21).
+- Final round-4 evidence: `/fast/scratch/rbx-r4/integration/host-verify-final.json`
+  (host gate 30/30), `/fast/scratch/rbx-r4/evidence/live-andypip-031/` (live 0.3.1
+  20/20), `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` (isolated r21,
+  `R21_COUNTS`).
 - `verify-live-dualsense.mjs` also supports `--replay-hex <file>` for
   hardware-free testing of the relay/reference comparison against a fixture file; it
   also validates `/state.spatial` against `/spatial.spatial` within 1e-9.
