@@ -51,8 +51,8 @@ class OpenDesignWireTest {
         assertFalse(body.containsKey("size"))
         assertFalse(body.containsKey("seed"))
         assertFalse(body.containsKey("confirm"))
-        assertEquals(0.008704, result["estimated_usd"] as Double, 0.0)
-        assertEquals("\$0.008704–\$0.046144 / image", result["price"])
+        assertEquals(0.025, result["estimated_usd"] as Double, 0.0)
+        assertEquals("\$0.025–\$0.053 / image", result["price"])
         assertNotNull(OpenDesignWire.dryRunJson(catalog, request))
     }
 
@@ -64,7 +64,7 @@ class OpenDesignWireTest {
         assertEquals("POST /api/v1/media/images/generations", prepared.fullRoute)
         assertFalse(prepared.edits)
         // Default quality tier is used only for the estimate, never sent in the body.
-        assertEquals(0.008704, prepared.estimatedUsd!!, 0.0)
+        assertEquals(0.025, prepared.estimatedUsd!!, 0.0)
     }
 
     @Test
@@ -73,18 +73,133 @@ class OpenDesignWireTest {
             catalog,
             OpenDesignWire.parseRequest("""{"model":"gpt-image-2.6-flare","prompt":"x","quality":"high"}"""),
         )
-        assertEquals(0.046144, high.estimatedUsd!!, 0.0)
+        assertEquals(0.053, high.estimatedUsd!!, 0.0)
         val fixed = OpenDesignWire.build(
             catalog,
             OpenDesignWire.parseRequest("""{"model":"seedream-5.0-flash","prompt":"x"}"""),
         )
         assertEquals(0.018, fixed.estimatedUsd!!, 0.0)
-        val ambiguous = OpenDesignWire.build(
+        val seedream = OpenDesignWire.build(
             catalog,
             OpenDesignWire.parseRequest("""{"model":"seedream-5.5","prompt":"x"}"""),
         )
-        assertNull(ambiguous.estimatedUsd)
-        assertEquals("\$0.02–\$0.035 / image", ambiguous.price)
+        assertEquals(0.02, seedream.estimatedUsd!!, 0.0)
+        assertEquals("\$0.02–\$0.079 / image", seedream.price)
+    }
+
+    @Test
+    fun imagePriceEstimateMultipliesByCountAndUsesPixelTiers() {
+        fun estimate(json: String): Double? =
+            OpenDesignWire.build(catalog, OpenDesignWire.parseRequest(json)).estimatedUsd
+
+        assertEquals(0.05, estimate("""{"model":"gpt-image-2.6-flare","prompt":"x","quality":"low","n":2}""")!!, 1e-12)
+        assertEquals(0.53, estimate("""{"model":"gpt-image-2.6-flare","prompt":"x","quality":"high","n":10}""")!!, 1e-12)
+        assertEquals(0.025, estimate("""{"model":"gpt-image-2.6-flare","prompt":"x"}""")!!, 1e-12)
+        assertEquals(0.018, estimate("""{"model":"seedream-5.0-flash","prompt":"x"}""")!!, 1e-12)
+        assertEquals(0.02, estimate("""{"model":"seedream-5.5","prompt":"x"}""")!!, 1e-12)
+        assertEquals(0.02, estimate("""{"model":"seedream-5.5","prompt":"x","aspectRatio":"1:1","resolution":"1K"}""")!!, 1e-12)
+        assertEquals(0.02, estimate("""{"model":"seedream-5.5","prompt":"x","aspectRatio":"1:1","resolution":"1.5K"}""")!!, 1e-12)
+        assertEquals(0.035, estimate("""{"model":"seedream-5.5","prompt":"x","aspectRatio":"1:1","resolution":"2K"}""")!!, 1e-12)
+        assertEquals(0.035, estimate("""{"model":"seedream-5.5","prompt":"x","aspectRatio":"16:9","resolution":"2K"}""")!!, 1e-12)
+        assertEquals(0.045, estimate("""{"model":"seedream-5.0-pro","prompt":"x","aspectRatio":"1:1","resolution":"1K"}""")!!, 1e-12)
+        assertEquals(0.09, estimate("""{"model":"seedream-5.0-pro","prompt":"x","aspectRatio":"1:1","resolution":"2K"}""")!!, 1e-12)
+        assertEquals(0.09, estimate("""{"model":"seedream-5.0-pro","prompt":"x"}""")!!, 1e-12)
+        assertEquals(0.0504, estimate("""{"model":"nano-banana-3","prompt":"x","size":"2K"}""")!!, 1e-12)
+    }
+
+    @Test
+    fun imageWatermarkFollowsPublishedEndpointOptions() {
+        val seedream = OpenDesignWire.build(
+            catalog,
+            OpenDesignWire.parseRequest("""{"model":"seedream-5.5","prompt":"x","watermark":true}"""),
+        )
+        assertEquals(true, seedream.body["watermark"])
+        val flash = OpenDesignWire.build(
+            catalog,
+            OpenDesignWire.parseRequest("""{"model":"seedream-5.0-flash","prompt":"x","watermark":false}"""),
+        )
+        assertEquals(false, flash.body["watermark"])
+        expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignWire.parseRequest("""{"model":"gpt-image-2.6-flare","prompt":"x","watermark":true}"""),
+            )
+        }
+    }
+
+    @Test
+    fun imageOutputFormatRejectsGifAndSvgEvenWhenPublished() {
+        val gif = expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignWire.parseRequest("""{"model":"gpt-image-2.6-flare","prompt":"x","outputFormat":"gif"}"""),
+            )
+        }
+        assertEquals("unsupported output_format (png, jpeg or webp required)", gif.message)
+        val svg = expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignWire.parseRequest("""{"model":"nano-banana-3","prompt":"x","outputFormat":"svg"}"""),
+            )
+        }
+        assertEquals("unsupported output_format (png, jpeg or webp required)", svg.message)
+        expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignWire.parseRequest("""{"model":"gpt-image-2.6-flare","prompt":"x","extra":{"output_format":"gif"}}"""),
+            )
+        }
+        expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignRequest(
+                    model = "gpt-image-2.6-flare",
+                    prompt = "x",
+                    directOptions = mapOf("output_format" to "svg"),
+                ),
+            )
+        }
+        assertEquals(
+            "webp",
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignWire.parseRequest("""{"model":"gpt-image-2.6-flare","prompt":"x","outputFormat":"webp"}"""),
+            ).body["output_format"],
+        )
+        assertEquals(
+            "jpeg",
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignWire.parseRequest("""{"model":"nano-banana-3","prompt":"x","outputFormat":"jpeg"}"""),
+            ).body["output_format"],
+        )
+        expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignWire.parseRequest("""{"model":"gpt-image-2.6-flare","prompt":"x","outputFormat":"bmp"}"""),
+            )
+        }
+    }
+
+    @Test
+    fun buildForSubmitRejectsUnentitledLiveModels() {
+        val public = OpenDesignCatalog.parseLive(
+            """
+            {"models":[{"model":"nano-banana-3-lite","kind":"image","endpoints":[{"method":"POST","path":"/api/v1/media/images/generations",
+              "input_schema":{"required":["model","prompt"],"properties":{
+                "model":{"type":"string","const":"nano-banana-3-lite"},
+                "prompt":{"type":"string","minLength":1},
+                "output":{"type":"object","oneOf":[{"type":"object","properties":{"aspect_ratio":{"const":"1:1"},"resolution":{"const":"1K"}},"required":["aspect_ratio","resolution"],"additionalProperties":false}]}
+              }}}]}]}
+            """.trimIndent(),
+            "public",
+        )
+        assertNull(public.requireModel("nano-banana-3-lite").entitled)
+        val dry = OpenDesignWire.dryRun(public, """{"model":"nano-banana-3-lite","prompt":"x"}""")
+        assertEquals(true, dry["ok"])
+        expectError(OpenDesignCodes.MODEL_NOT_FOUND) {
+            OpenDesignWire.buildForSubmit(public, """{"model":"nano-banana-3-lite","prompt":"x","confirm":true}""")
+        }
     }
 
     @Test
@@ -296,6 +411,50 @@ class OpenDesignWireTest {
         assertEquals("ma_mask", prepared.body["mask_asset_id"])
         assertEquals("ma_markup", prepared.body["markup_asset_id"])
         assertEquals(listOf("folder/local.png"), prepared.uploads)
+        val staged = "/data/user/0/dev.rosebutton.apk/files/staged-references/ref_abc123.png"
+        val stagedEdit = OpenDesignWire.build(
+            catalog,
+            OpenDesignWire.parseRequest(
+                """{"model":"gpt-image-2.6-flare","prompt":"x","references":["ma_ref"],"mask":"$staged","markup":"staged/markup.png"}""",
+            ),
+        )
+        assertEquals(staged, stagedEdit.body["mask_asset_id"])
+        assertEquals("staged/markup.png", stagedEdit.body["markup_asset_id"])
+        assertEquals(listOf(staged, "staged/markup.png"), stagedEdit.uploads)
+        for (bad in listOf(
+            "",
+            "..",
+            "../../etc/passwd",
+            "..\\..\\etc\\passwd",
+            "/data/data/x/../../secret",
+            "a b.png",
+            "x".repeat(181),
+        )) {
+            expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+                OpenDesignWire.build(
+                    catalog,
+                    OpenDesignWire.parseRequest(
+                        """{"model":"gpt-image-2.6-flare","prompt":"x","references":["ma_ref"],"mask":${Json.stringify(bad)}}""",
+                    ),
+                )
+            }
+            expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+                OpenDesignWire.build(
+                    catalog,
+                    OpenDesignWire.parseRequest(
+                        """{"model":"gpt-image-2.6-flare","prompt":"x","references":["ma_ref"],"markup":${Json.stringify(bad)}}""",
+                    ),
+                )
+            }
+        }
+        expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignWire.build(
+                catalog,
+                OpenDesignWire.parseRequest(
+                    """{"model":"gpt-image-2.6-flare","prompt":"x","references":["..\\..\\etc\\passwd"]}""",
+                ),
+            )
+        }
         expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
             OpenDesignWire.build(
                 catalog,
@@ -659,6 +818,57 @@ class OpenDesignWireTest {
         assertFalse(text.contains("https://"))
         assertTrue(text.contains("\n    \"prompt\": \"A flat teal square\","))
         assertEquals(text, OpenDesignSidecar.serialize(record))
+    }
+
+    @Test
+    fun sidecarRecordsLoopbackProviderEvidenceAndSource() {
+        val record = OpenDesignSidecar.build(
+            OpenDesignSidecarInput(
+                model = "gpt-image-2.6-flare",
+                prompt = "loopback fixture",
+                output = OpenDesignSidecarOutput("image.png", "d".repeat(64), 10L, 10, 10),
+                provider = "loopback",
+                source = "loopback_mock",
+                evidence = "loopback_mock",
+                startedAt = "2026-12-16T00:00:00Z",
+                finishedAt = "2026-12-16T00:00:01Z",
+            ),
+        )
+        assertEquals("loopback", record["provider"])
+        assertEquals("loopback_mock", record["evidence"])
+        assertEquals("loopback_mock", record["source"])
+        assertEquals(
+            listOf(
+                "schema_version", "kind", "role", "platform", "provider", "model", "request",
+                "provider_task_id", "output", "synthetic", "started_at", "finished_at", "evidence",
+                "opdomp", "source",
+            ),
+            record.keys.toList(),
+        )
+        expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignSidecar.build(
+                OpenDesignSidecarInput(
+                    model = "gpt-image-2.6-flare",
+                    prompt = "x",
+                    output = OpenDesignSidecarOutput("image.png", "d".repeat(64), 10L),
+                    provider = "Loopback",
+                    startedAt = "2026-12-16T00:00:00Z",
+                    finishedAt = "2026-12-16T00:00:01Z",
+                ),
+            )
+        }
+        expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+            OpenDesignSidecar.build(
+                OpenDesignSidecarInput(
+                    model = "gpt-image-2.6-flare",
+                    prompt = "x",
+                    output = OpenDesignSidecarOutput("image.png", "d".repeat(64), 10L),
+                    source = "loopback mock",
+                    startedAt = "2026-12-16T00:00:00Z",
+                    finishedAt = "2026-12-16T00:00:01Z",
+                ),
+            )
+        }
     }
 
     @Test

@@ -160,6 +160,8 @@ class AmrMediaServiceTest {
         val mp4 = AmrMediaFixtures.mp4Bytes(1920, 1080, 5)
         withServer({ exchange, req ->
             when {
+                req.method == "GET" && req.path == "/api/v1/media/models" ->
+                    exchange.respondJson(200, AmrMediaFixtures.allKindsBundledJson)
                 req.method == "POST" && req.path == "/api/v1/media/videos/tasks" ->
                     exchange.respondJson(202, """{"task_id":"vid-task","status":"queued"}""")
                 req.method == "GET" && req.path == "/api/v1/media/videos/tasks/vid-task" ->
@@ -238,6 +240,9 @@ class AmrMediaServiceTest {
             assertEquals("youtube", sidecar["platform"])
             assertEquals(true, sidecar["synthetic"])
             assertEquals("vid-task", sidecar["provider_task_id"])
+            assertEquals("loopback", sidecar["provider"])
+            assertEquals("loopback_mock", sidecar["evidence"])
+            assertEquals("loopback", sidecar["source"])
             @Suppress("UNCHECKED_CAST")
             val sidecarRequest = sidecar["request"] as Map<String, Any?>
             assertEquals(5.0, sidecarRequest["duration_seconds"] as Double, 0.0)
@@ -258,6 +263,11 @@ class AmrMediaServiceTest {
             assertEquals(true, mediaMeta.getBoolean("ok"))
             assertEquals(id, mediaMeta.getJSONObject("media").getString("id"))
             assertEquals("video", mediaMeta.getJSONObject("sidecar").getString("kind"))
+            assertEquals("loopback", mediaMeta.getJSONObject("sidecar").getString("provider"))
+            assertEquals("loopback_mock", mediaMeta.getJSONObject("sidecar").getString("evidence"))
+            assertEquals("loopback", mediaMeta.getJSONObject("sidecar").getString("source"))
+            assertFalse(mediaMeta.getJSONObject("sidecar").has("request"))
+            assertFalse(mediaMeta.getJSONObject("media").has("prompt"))
             val imageList = obj(svc.openDesignImageListJson())
             assertEquals(0, imageList.getJSONArray("images").length())
             assertEquals("E_NOT_FOUND", obj(svc.openDesignImageMetaJson(id)).getString("code"))
@@ -304,18 +314,24 @@ class AmrMediaServiceTest {
         var preSubmitKey: String? = null
         var preSubmitStatus: String? = null
         transport.handler = { req ->
-            val ledger = OpenDesignJson.parseObject(File(root, "opendesign-tasks/budget-ledger.json").readText())
-            @Suppress("UNCHECKED_CAST")
-            val entries = ledger["ledger"] as List<Map<String, Any?>>
-            preSubmitKey = entries.last()["idempotency_key"] as String?
-            preSubmitStatus = entries.last()["status"] as String?
-            assertEquals(req.idempotencyKey, preSubmitKey)
-            throw OpenDesignException(OpenDesignCodes.TIMEOUT, "timeout")
+            if (req.method == "GET" && req.url.endsWith(OpenDesignWire.MODELS_QUERY)) {
+                OpenDesignHttpResponse(200, AmrMediaFixtures.allKindsBundledJson.toByteArray())
+            } else {
+                val ledger = OpenDesignJson.parseObject(File(root, "opendesign-tasks/budget-ledger.json").readText())
+                @Suppress("UNCHECKED_CAST")
+                val entries = ledger["ledger"] as List<Map<String, Any?>>
+                preSubmitKey = entries.last()["idempotency_key"] as String?
+                preSubmitStatus = entries.last()["status"] as String?
+                assertEquals(req.idempotencyKey, preSubmitKey)
+                throw OpenDesignException(OpenDesignCodes.TIMEOUT, "timeout")
+            }
         }
         val unknown = obj(svc.openDesignSubmitJson(request))
         assertEquals(false, unknown.getBoolean("ok"))
         assertEquals("E_OUTCOME_UNKNOWN", unknown.getString("code"))
-        assertEquals(1, transport.requests.size)
+        assertEquals(2, transport.requests.size)
+        assertEquals(1, transport.requests.count { it.method == "POST" })
+        assertEquals(1, transport.requests.count { it.method == "GET" && it.url.endsWith(OpenDesignWire.MODELS_QUERY) })
         assertEquals("submitting", preSubmitStatus)
         assertNotNull(preSubmitKey)
         val ledgerAfter = OpenDesignJson.parseObject(File(root, "opendesign-tasks/budget-ledger.json").readText())
@@ -340,7 +356,13 @@ class AmrMediaServiceTest {
         assertTrue(obj(svc.saveSettingsJson("""{"openDesign":{"apiKey":"$key"}}""")).getBoolean("ok"))
         assertTrue(obj(svc.openDesignSaveBudgetJson("""{"budget_usd":1.0}""")).getBoolean("ok"))
         val request = """{"kind":"video","model":"vid-1","prompt":"clip","ratio":"16:9","duration":5,"resolution":"1080p","confirm":true}"""
-        transport.handler = { OpenDesignHttpResponse(503, """{"error":{"code":"api_error"}}""".toByteArray()) }
+        transport.handler = { req ->
+            if (req.method == "GET" && req.url.endsWith(OpenDesignWire.MODELS_QUERY)) {
+                OpenDesignHttpResponse(200, AmrMediaFixtures.allKindsBundledJson.toByteArray())
+            } else {
+                OpenDesignHttpResponse(503, """{"error":{"code":"api_error"}}""".toByteArray())
+            }
+        }
         val failed = obj(svc.openDesignSubmitJson(request))
         assertEquals(false, failed.getBoolean("ok"))
         assertEquals("E_NETWORK", failed.getString("code"))
@@ -349,7 +371,13 @@ class AmrMediaServiceTest {
         var entries = ledger["ledger"] as List<Map<String, Any?>>
         assertEquals("failed", entries.last()["status"])
 
-        transport.handler = { OpenDesignHttpResponse(202, """{"task_id":"vid-next","status":"queued"}""".toByteArray()) }
+        transport.handler = { req ->
+            if (req.method == "GET" && req.url.endsWith(OpenDesignWire.MODELS_QUERY)) {
+                OpenDesignHttpResponse(200, AmrMediaFixtures.allKindsBundledJson.toByteArray())
+            } else {
+                OpenDesignHttpResponse(202, """{"task_id":"vid-next","status":"queued"}""".toByteArray())
+            }
+        }
         val ok = obj(svc.openDesignSubmitJson(request))
         assertEquals(true, ok.getBoolean("ok"))
         assertEquals("vid-next", ok.getString("task_id"))
@@ -359,8 +387,9 @@ class AmrMediaServiceTest {
         assertEquals(listOf("failed", "submitted"), entries.map { it["status"] })
         assertEquals("vid-next", entries.last()["task_id"])
         // Each POST carried a fresh Idempotency-Key.
-        assertEquals(2, transport.requests.size)
-        assertFalse(transport.requests[0].idempotencyKey == transport.requests[1].idempotencyKey)
+        val posts = transport.requests.filter { it.method == "POST" }
+        assertEquals(2, posts.size)
+        assertFalse(posts[0].idempotencyKey == posts[1].idempotencyKey)
     }
 
     @Test
@@ -371,6 +400,8 @@ class AmrMediaServiceTest {
         val glb = AmrMediaFixtures.glbBytes()
         withServer({ exchange, req ->
             when {
+                req.method == "GET" && req.path == "/api/v1/media/models" ->
+                    exchange.respondJson(200, AmrMediaFixtures.allKindsBundledJson)
                 req.method == "POST" && req.path == "/api/v1/media/audio/speech" ->
                     exchange.respondJson(202, """{"task_id":"aud-task","status":"queued"}""")
                 req.method == "GET" && req.path == "/api/v1/media/audio/tasks/aud-task" ->

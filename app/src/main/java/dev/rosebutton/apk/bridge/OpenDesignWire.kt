@@ -146,6 +146,8 @@ data class OpenDesignSidecarInput(
     val startedAt: String,
     val finishedAt: String,
     val evidence: String = "empirically_tested",
+    val provider: String = "amr",
+    val source: String? = null,
     val opdomp: Map<String, Any?> = linkedMapOf("tool" to "rosebuttonapk", "transport" to "native"),
     /** Store kind: one of image|video|audio|asset (3D/world use asset). */
     val kind: String = "image",
@@ -410,6 +412,8 @@ object OpenDesignWire {
             if (key in canonicalFields) continue
             direct[key] = value
         }
+        val mask = optString("mask")?.also { validateAssetIdLike(it, "mask") }
+        val markup = optString("markup")?.also { validateAssetIdLike(it, "markup") }
 
         val request = OpenDesignRequest(
             model = model,
@@ -423,8 +427,8 @@ object OpenDesignWire {
             n = optNumber("n"),
             seed = optNumber("seed"),
             references = referenceSources,
-            mask = optString("mask"),
-            markup = optString("markup"),
+            mask = mask,
+            markup = markup,
             extra = extra,
             directOptions = direct,
             confirm = confirm,
@@ -475,11 +479,14 @@ object OpenDesignWire {
         return request
     }
 
-    private fun validateReferenceString(raw: String) {
-        if (raw.isBlank()) invalid("reference must not be empty")
-        if (raw.length > 512) invalid("reference is too long")
-        if (raw.any { it.isISOControl() }) invalid("reference contains control characters")
-        if (raw.contains('/') && raw.split('/').any { it == ".." }) invalid("reference must not traverse directories")
+    private fun validateReferenceString(raw: String) = validateLocalPath(raw, "reference", 512)
+
+    private fun validateLocalPath(raw: String, name: String, maxLength: Int) {
+        if (raw.isBlank()) invalid("$name must not be empty")
+        if (raw.length > maxLength) invalid("$name is too long")
+        if (raw.any { it.isISOControl() || it.isWhitespace() }) invalid("$name contains invalid characters")
+        val segments = raw.replace('\\', '/').split('/')
+        if (segments.any { it == ".." }) invalid("$name must not traverse directories")
     }
 
     // --------------------------------------------------------------------- build / dry-run
@@ -504,6 +511,8 @@ object OpenDesignWire {
     fun buildForSubmit(catalog: OpenDesignCatalog, requestJson: String?): OpenDesignPrepared {
         val request = parseRequest(requestJson)
         if (!request.confirm) invalid("confirm:true is required for paid submission")
+        val kind = OpenDesignKinds.normalize(request.kind) ?: invalid("unsupported kind")
+        catalog.requireSubmittableModel(request.model, kind)
         return build(catalog, request)
     }
 
@@ -587,7 +596,7 @@ object OpenDesignWire {
             request.referenceVideo != null, request.dubbingVideo != null, request.separateAudio != null,
             request.include.isNotEmpty(), request.operation != null, request.imageAssetIds.isNotEmpty(),
             request.durationSeconds != null, request.generateAudio != null, request.omniReferenceTaskType != null,
-            request.watermark != null, request.videoReferences.isNotEmpty(), request.audioReferences.isNotEmpty(),
+            request.videoReferences.isNotEmpty(), request.audioReferences.isNotEmpty(),
             request.parameters != null,
         )
         val references = if (request.imageReferences.isEmpty()) request.references
@@ -655,6 +664,9 @@ object OpenDesignWire {
             if (value == null) return
             if (wireName in reservedExtra) invalid("use the dedicated request field for $wireName")
             if (options.containsKey(wireName)) invalid("duplicate option $wireName")
+            if (wireName == "output_format" || wireName == "outputFormat") {
+                rejectUnsupportedImageOutputFormat(value)
+            }
             options[wireName] = value
         }
         addOption("quality", request.quality)
@@ -662,6 +674,7 @@ object OpenDesignWire {
         addOption("background", request.background)
         addOption("n", request.n)
         addOption("seed", request.seed)
+        addOption("watermark", request.watermark)
         for ((key, value) in request.directOptions) {
             if (value == null) {
                 if (key in reservedExtra) invalid("use the dedicated request field for $key")
@@ -1280,15 +1293,111 @@ object OpenDesignWire {
         return n
     }
 
-    private fun validateAssetIdLike(raw: String, name: String) {
-        if (raw.isBlank()) invalid("$name must not be empty")
-        if (raw.length > 180) invalid("$name is too long")
-        if (raw.any { it.isISOControl() || it.isWhitespace() }) invalid("$name contains invalid characters")
+    private fun validateAssetIdLike(raw: String, name: String) = validateLocalPath(raw, name, 180)
+
+    private fun rejectUnsupportedImageOutputFormat(value: Any?) {
+        val text = value as? String ?: return
+        val normalized = text.trim().lowercase(Locale.ROOT)
+        if (normalized == "gif" || normalized == "svg") {
+            invalid("unsupported output_format (png, jpeg or webp required)")
+        }
     }
 
     private fun parseRateFromDisplay(display: String?): Double? {
         val match = Regex("\\$([0-9]+(?:\\.[0-9]+)?)").find(display ?: return null) ?: return null
         return match.groupValues[1].toDoubleOrNull()
+    }
+
+    private data class ImagePixelTiers(
+        val upTo: List<Pair<Long, Double>>,
+        val above: Double?,
+    )
+
+    private val imageResolutionPixels = mapOf(
+        "1k" to 1024L * 1024L,
+        "1.5k" to 1536L * 1536L,
+        "2k" to 2048L * 2048L,
+        "3k" to 3072L * 3072L,
+        "4k" to 4096L * 4096L,
+        "8k" to 8192L * 8192L,
+    )
+
+    private fun effectiveImageCount(body: Map<String, Any?>, endpoint: OpenDesignEndpointSchema): Double {
+        val raw = body["n"] ?: endpoint.options["n"]?.takeIf { it.hasDefault }?.defaultValue
+        val number = (raw as? Number)?.toDouble() ?: return 1.0
+        if (!number.isFinite()) return 1.0
+        return number.toLong().coerceAtLeast(1L).toDouble()
+    }
+
+    private fun parsePixelTiers(tiers: List<OpenDesignPriceTier>): ImagePixelTiers? {
+        val upTo = ArrayList<Pair<Long, Double>>()
+        var above: Double? = null
+        var matched = false
+        val upToRegex = Regex("^up\\s+to\\s+([0-9][0-9,_]*)$", RegexOption.IGNORE_CASE)
+        for (tier in tiers) {
+            val label = tier.label.trim()
+            val match = upToRegex.matchEntire(label)
+            if (match != null) {
+                val limit = match.groupValues[1].replace(",", "").replace("_", "").toLongOrNull() ?: continue
+                upTo.add(limit to tier.usd)
+                matched = true
+            } else if (label.equals("above", ignoreCase = true)) {
+                above = tier.usd
+                matched = true
+            }
+        }
+        if (!matched) return null
+        return ImagePixelTiers(upTo.sortedBy { it.first }, above)
+    }
+
+    private fun outputPixels(resolution: String?): Long? {
+        val res = resolution?.trim()?.lowercase(Locale.ROOT) ?: return null
+        val known = imageResolutionPixels[res]
+        if (known != null) return known
+        val match = Regex("^([0-9]+(?:\\.[0-9]+)?)k$").matchEntire(res) ?: return null
+        val edge = match.groupValues[1].toDoubleOrNull()?.times(1024.0) ?: return null
+        if (!edge.isFinite() || edge <= 0.0) return null
+        return (edge * edge).toLong()
+    }
+
+    private fun selectPixelTier(tiers: ImagePixelTiers, pixels: Long): Double? {
+        tiers.upTo.firstOrNull { it.first >= pixels }?.let { return it.second }
+        return tiers.above
+    }
+
+    private fun estimateImageUsd(
+        model: OpenDesignModel,
+        endpoint: OpenDesignEndpointSchema,
+        body: Map<String, Any?>,
+    ): Double? {
+        val n = effectiveImageCount(body, endpoint)
+        if (model.priceTiers.isNotEmpty()) {
+            val quality = (body["quality"] as? String)
+                ?: (endpoint.options["quality"]?.takeIf { it.hasDefault }?.defaultValue as? String)
+            if (quality != null) {
+                model.priceTiers.firstOrNull { it.label.equals(quality, ignoreCase = true) }
+                    ?.let { return it.usd * n }
+            }
+            val output = OpenDesignParse.asMap(body["output"])
+            val resolution = (output?.get("resolution") as? String)
+                ?: (body["size"] as? String)
+                ?: model.defaultPairFor(false)?.resolution
+            if (resolution != null) {
+                model.priceTiers.firstOrNull { it.label.equals(resolution, ignoreCase = true) }
+                    ?.let { return it.usd * n }
+            }
+            val pixelTiers = parsePixelTiers(model.priceTiers)
+            if (pixelTiers != null) {
+                val pixels = outputPixels(resolution)
+                if (pixels != null) {
+                    selectPixelTier(pixelTiers, pixels)?.let { return it * n }
+                }
+            }
+            if (model.priceTiers.size == 1) return model.priceTiers[0].usd * n
+        }
+        val display = model.price ?: return null
+        val fixed = Regex("^\\$([0-9]+(?:\\.[0-9]+)?)\\s*/").find(display.trim()) ?: return null
+        return fixed.groupValues[1].toDoubleOrNull()?.times(n)
     }
 
     private fun estimateUsd(
@@ -1297,26 +1406,7 @@ object OpenDesignWire {
         body: Map<String, Any?>,
         kind: String,
     ): Double? {
-        if (kind == OpenDesignKinds.IMAGE) {
-            if (model.priceTiers.isNotEmpty()) {
-                val quality = (body["quality"] as? String)
-                    ?: (endpoint.options["quality"]?.takeIf { it.hasDefault }?.defaultValue as? String)
-                if (quality != null) {
-                    model.priceTiers.firstOrNull { it.label.equals(quality, ignoreCase = true) }?.let { return it.usd }
-                }
-                val output = OpenDesignParse.asMap(body["output"])
-                val resolution = (output?.get("resolution") as? String)
-                    ?: (body["size"] as? String)
-                    ?: model.defaultPairFor(false)?.resolution
-                if (resolution != null) {
-                    model.priceTiers.firstOrNull { it.label.equals(resolution, ignoreCase = true) }?.let { return it.usd }
-                }
-                if (model.priceTiers.size == 1) return model.priceTiers[0].usd
-            }
-            val display = model.price ?: return null
-            val fixed = Regex("^\\$([0-9]+(?:\\.[0-9]+)?)\\s*/").find(display.trim()) ?: return null
-            return fixed.groupValues[1].toDoubleOrNull()
-        }
+        if (kind == OpenDesignKinds.IMAGE) return estimateImageUsd(model, endpoint, body)
         val unit = model.priceUnit?.lowercase(Locale.ROOT) ?: ""
         val display = model.price
         if (kind == OpenDesignKinds.VIDEO) {
@@ -1662,6 +1752,7 @@ object OpenDesignHashes {
 object OpenDesignSidecar {
     const val SCHEMA_VERSION = 1
     private val SECRET_KEY = Regex("^(?:authorization|proxy-authorization|api[_-]?key|access[_-]?token|token|bearer|secret|key|password|credential|signed[_-]?url|signature)$", RegexOption.IGNORE_CASE)
+    private val safeTokenRegex = Regex("^[a-z][a-z0-9_]{0,31}$")
     private val SECRET_VALUE = Regex("(?:\\bbearer\\s+\\S+|\\bop://|\\bsk-[A-Za-z0-9_-]{16,}|https?://[^\\s]+\\?[^\\s]+)", RegexOption.IGNORE_CASE)
     private val sha256Regex = Regex("^[0-9a-f]{64}$")
     private val isoInstant = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2})$")
@@ -1727,6 +1818,8 @@ object OpenDesignSidecar {
         if (input.durationSeconds != null && (!input.durationSeconds.isFinite() || input.durationSeconds <= 0.0)) {
             invalid("invalid provenance duration")
         }
+        if (!safeTokenRegex.matches(input.provider)) invalid("invalid provenance provider")
+        if (input.source != null && !safeTokenRegex.matches(input.source)) invalid("invalid provenance source")
         val outputName = OpenDesignWire.validateOutputName(input.output.name)
         val sha = input.output.sha256
         if (!sha256Regex.matches(sha)) invalid("invalid provenance sha256")
@@ -1776,7 +1869,7 @@ object OpenDesignSidecar {
             "kind" to input.kind,
             "role" to input.role,
             "platform" to input.platform,
-            "provider" to "amr",
+            "provider" to input.provider,
             "model" to input.model,
             "request" to request,
             "provider_task_id" to input.providerTaskId,
@@ -1787,6 +1880,7 @@ object OpenDesignSidecar {
             "evidence" to input.evidence,
             "opdomp" to input.opdomp,
         )
+        if (input.source != null) record["source"] = input.source
         assertSafeProvenance(record)
         return record
     }

@@ -19,20 +19,74 @@ class InMemoryHistoryBackend(var value: String? = null) : HistoryBackend {
 
 /**
  * Validates, bounds and persists the guarded self-improvement history document
- * (`{schema:"rosebutton.selfimprove.v1",entries:[...]}`). Secret-like keys/values are rejected
- * and the persisted document is capped at 64 KiB with at most 64 newest entries.
+ * (`{schema:"rosebutton.selfimprove.v1",entries:[...]}`). Secret-like keys/values are rejected,
+ * entry schema/coherence is enforced, and the persisted document is capped at 64 KiB with at
+ * most 64 newest entries. Corrupt persisted history fails closed without touching the backend.
  */
 class SelfImproveHistoryStore(private val backend: HistoryBackend) {
     companion object {
         const val SCHEMA = "rosebutton.selfimprove.v1"
         const val MAX_ENTRIES = 64
         const val MAX_BYTES = 64 * 1024
+        private const val CORRUPT_MESSAGE = "history is corrupt"
+        private const val NOISE_MARGIN = 0.05
         private val TARGETS = setOf("color", "pixel", "cover", "palette")
+        private val REASONS = setOf("kept", "no_improvement", "guard_failed")
+        private val ENTRY_KEYS = setOf(
+            "round",
+            "target",
+            "candidate",
+            "baseline_ms",
+            "best_ms",
+            "candidate_ms",
+            "guard_pass",
+            "guard_errors",
+            "kept",
+            "reason",
+            "timestamp",
+        )
+        private val SECRET_KEY = Regex(
+            "^(?:authorization|proxy-authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|" +
+                "id[_-]?token|token|bearer|secret|client[_-]?secret|password|passwd|pwd|credential|" +
+                "private[_-]?key|key|signed[_-]?url|signature|cookie|session)$",
+            RegexOption.IGNORE_CASE,
+        )
+        private val SECRET_KEY_PART = Regex(
+            "(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|bearer|" +
+                "secret|password|passwd|pwd|credential|private[_-]?key|cookie|session)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val SECRET_VALUE = Regex(
+            listOf(
+                "\\bbearer\\s+\\S+",
+                "\\bsk-[A-Za-z0-9_-]{4,}",
+                "\\bgh[pous]_[A-Za-z0-9]{4,}",
+                "\\bgithub_pat_[A-Za-z0-9_]{4,}",
+                "\\bAKIA[0-9A-Z]{6,}\\b",
+                "\\bxox[a-z]?-[A-Za-z0-9-]{4,}",
+                "\\bop://",
+                "https?://[^\\s]+\\?[^\\s]+",
+                "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+                "(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|passwd|pwd|secret|authorization)\\s*[:=]\\s*\\S+",
+            ).joinToString("|"),
+            RegexOption.IGNORE_CASE,
+        )
+    }
+
+    private sealed class LoadResult {
+        class Ok(val entries: List<LinkedHashMap<String, Any?>>) : LoadResult()
+        object Corrupt : LoadResult()
     }
 
     /** Sanitized response shape expected by studio.js and the contract: `{ok:true,history:[...]}`. */
-    fun response(): LinkedHashMap<String, Any?> =
-        Json.obj("ok" to true, "history" to loadEntries())
+    fun response(): LinkedHashMap<String, Any?> = when (val result = loadResult()) {
+        is LoadResult.Ok -> Json.obj("ok" to true, "history" to result.entries)
+        LoadResult.Corrupt -> Json.obj(
+            "ok" to false,
+            "code" to OpenDesignCodes.jsCode(OpenDesignCodes.STORAGE_ERROR),
+            "message" to CORRUPT_MESSAGE,
+        )
+    }
 
     fun responseJson(): String = Json.stringify(response())
 
@@ -44,7 +98,7 @@ class SelfImproveHistoryStore(private val backend: HistoryBackend) {
         }
         try {
             backend.write(document)
-        } catch (_: RuntimeException) {
+        } catch (_: Exception) {
             throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "could not persist history")
         }
         response()
@@ -58,18 +112,27 @@ class SelfImproveHistoryStore(private val backend: HistoryBackend) {
         Json.obj("ok" to false, "code" to "E_INTERNAL", "message" to "internal error")
     }
 
-    fun loadEntries(): List<LinkedHashMap<String, Any?>> {
+    /**
+     * Best-effort read for legacy callers: validated newest entries, or empty when the persisted
+     * document is corrupt. [response]/[responseJson] fail closed instead of returning empty.
+     */
+    fun loadEntries(): List<LinkedHashMap<String, Any?>> = when (val result = loadResult()) {
+        is LoadResult.Ok -> result.entries
+        LoadResult.Corrupt -> emptyList()
+    }
+
+    private fun loadResult(): LoadResult {
         val raw = try {
             backend.read()
-        } catch (_: RuntimeException) {
-            null
-        } ?: return emptyList()
+        } catch (_: Exception) {
+            return LoadResult.Corrupt
+        } ?: return LoadResult.Ok(emptyList())
         return try {
-            parseEntries(raw)
+            LoadResult.Ok(parseEntries(raw))
         } catch (_: OpenDesignException) {
-            emptyList()
+            LoadResult.Corrupt
         } catch (_: Throwable) {
-            emptyList()
+            LoadResult.Corrupt
         }
     }
 
@@ -101,8 +164,16 @@ class SelfImproveHistoryStore(private val backend: HistoryBackend) {
 
     private fun sanitizeEntry(index: Int, raw: Any?): LinkedHashMap<String, Any?> {
         val map = OpenDesignParse.asMap(raw) ?: invalid("history[$index] must be an object")
+        for (key in map.keys) {
+            if (key !in ENTRY_KEYS) invalid("history[$index] contains an unknown field")
+        }
         try {
             OpenDesignSidecar.assertSafeProvenance(map)
+        } catch (_: OpenDesignException) {
+            invalid("history[$index] contains unsafe fields")
+        }
+        try {
+            assertSafeHistoryValue(map)
         } catch (_: OpenDesignException) {
             invalid("history[$index] contains unsafe fields")
         }
@@ -111,7 +182,7 @@ class SelfImproveHistoryStore(private val backend: HistoryBackend) {
         val target = map["target"] as? String ?: invalid("history[$index].target invalid")
         if (target !in TARGETS) invalid("history[$index].target invalid")
         val candidate = map["candidate"] as? String
-        if (candidate == null || candidate.isEmpty()) invalid("history[$index].candidate invalid")
+        if (candidate == null || candidate.isBlank()) invalid("history[$index].candidate invalid")
         val baselineMs = metric("history[$index].baseline_ms", map["baseline_ms"])
         val bestMs = metric("history[$index].best_ms", map["best_ms"])
         val hasCandidateMs = map.containsKey("candidate_ms") && map["candidate_ms"] != null
@@ -123,12 +194,49 @@ class SelfImproveHistoryStore(private val backend: HistoryBackend) {
         for (error in guardErrorsRaw) {
             guardErrors.add(error as? String ?: invalid("history[$index].guard_errors must be an array of strings"))
         }
+        if (guardPass != guardErrors.isEmpty()) {
+            invalid("history[$index].guard_pass inconsistent with guard_errors")
+        }
         val kept = map["kept"] as? Boolean ?: invalid("history[$index].kept must be boolean")
         val reason = map["reason"] as? String ?: invalid("history[$index].reason must be a string")
+        if (reason !in REASONS) invalid("history[$index].reason must be kept, no_improvement or guard_failed")
+        if (guardPass != (reason != "guard_failed")) {
+            invalid("history[$index].guard_pass must match reason $reason")
+        }
+        if (kept != (reason == "kept")) {
+            invalid("history[$index].kept must match reason $reason")
+        }
         val timestamp = map["timestamp"] as? Number ?: invalid("history[$index].timestamp must be a number")
         val timestampDouble = timestamp.toDouble()
         if (!timestampDouble.isFinite() || timestampDouble < 0.0 || isNegativeZero(timestamp)) {
             invalid("history[$index].timestamp must be a finite non-negative number")
+        }
+        val threshold = baselineMs.toDouble() * (1.0 - NOISE_MARGIN)
+        when (reason) {
+            "kept" -> {
+                if (!hasCandidateMs) invalid("history[$index].candidate_ms is required when kept")
+                val candidateDouble = candidateMs!!.toDouble()
+                if (bestMs.toDouble() != candidateDouble) {
+                    invalid("history[$index].best_ms must equal candidate_ms when kept")
+                }
+                if (!(candidateDouble < threshold)) {
+                    invalid("history[$index].kept violates the 5% keep rule")
+                }
+            }
+            "no_improvement" -> {
+                if (!hasCandidateMs) invalid("history[$index].candidate_ms is required for no_improvement")
+                if (bestMs.toDouble() != baselineMs.toDouble()) {
+                    invalid("history[$index].best_ms must equal baseline_ms for no_improvement")
+                }
+                if (!(candidateMs!!.toDouble() >= threshold)) {
+                    invalid("history[$index].no_improvement violates the 5% keep rule")
+                }
+            }
+            "guard_failed" -> {
+                if (bestMs.toDouble() != baselineMs.toDouble()) {
+                    invalid("history[$index].best_ms must equal baseline_ms when guard_failed")
+                }
+            }
         }
         val out = Json.obj(
             "round" to round,
@@ -146,7 +254,24 @@ class SelfImproveHistoryStore(private val backend: HistoryBackend) {
         return out
     }
 
-    private fun metric(label: String, value: Any?): Any {
+    private fun assertSafeHistoryValue(value: Any?) {
+        when (value) {
+            is String -> if (SECRET_VALUE.containsMatchIn(value)) invalid("unsafe history value")
+            is Iterable<*> -> for (item in value) assertSafeHistoryValue(item)
+            is Array<*> -> for (item in value) assertSafeHistoryValue(item)
+            is Map<*, *> -> {
+                for ((k, v) in value) {
+                    val key = k?.toString() ?: ""
+                    if (SECRET_KEY.matches(key) || SECRET_KEY_PART.containsMatchIn(key)) {
+                        invalid("unsafe history field")
+                    }
+                    assertSafeHistoryValue(v)
+                }
+            }
+        }
+    }
+
+    private fun metric(label: String, value: Any?): Number {
         val number = value as? Number ?: invalid("$label must be a positive finite number")
         val d = number.toDouble()
         if (!d.isFinite() || d <= 0.0 || isNegativeZero(number)) invalid("$label must be a positive finite number")

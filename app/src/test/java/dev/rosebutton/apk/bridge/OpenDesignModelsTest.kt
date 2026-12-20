@@ -19,32 +19,56 @@ class OpenDesignModelsTest {
     fun parsesBundledCompactFixture() {
         val catalog = bundled()
         assertEquals("bundled", catalog.source)
-        assertEquals("a6e317579fd78c0b3a377218505957baa072b68eb718721e6eca94ecb46e8b1d", catalog.catalogVersion)
-        assertEquals("2026-12-14T01:14:17.409Z", catalog.generatedAt)
+        assertEquals("44110efe562c18a1dbb11f9e3a6e188ed31930c42282022af9fdecb6e9e8ffe5", catalog.catalogVersion)
+        assertEquals("2026-12-19T00:21:52Z", catalog.generatedAt)
         assertEquals("gpt-image-2.6-flare", catalog.defaultModel)
-        assertEquals(11, catalog.models.size)
-        assertEquals(11, catalog.imageModels().size)
+        assertEquals(28, catalog.models.size)
+        assertEquals(10, catalog.imageModels().size)
         assertEquals(10, catalog.usableModels().size)
+        assertEquals(OpenDesignKinds.ALL, catalog.kinds())
+        assertEquals(8, catalog.kinds().size)
+        assertTrue(catalog.models.all { it.entitled == true })
+        assertTrue(catalog.models.all { it.isSubmittable() })
+        assertEquals(10, catalog.modelsFor(OpenDesignKinds.VIDEO).size)
+        assertEquals(2, catalog.modelsFor(OpenDesignKinds.THREE_D).size)
+        assertEquals(1, catalog.modelsFor(OpenDesignKinds.WORLD).size)
+        assertEquals(2, catalog.modelsFor(OpenDesignKinds.AUDIO_SPEECH).size)
+        assertEquals(1, catalog.modelsFor(OpenDesignKinds.AUDIO_MUSIC).size)
+        assertEquals(1, catalog.modelsFor(OpenDesignKinds.AUDIO_SOUND_EFFECTS).size)
+        assertEquals(1, catalog.modelsFor(OpenDesignKinds.AUDIO_GENERATIONS).size)
+        assertEquals(10, catalog.usableModels(OpenDesignKinds.VIDEO).size)
+        assertEquals(2, catalog.usableModels(OpenDesignKinds.THREE_D).size)
+        assertEquals(1, catalog.usableModels(OpenDesignKinds.WORLD).size)
 
-        val flare = catalog.requireModel("gpt-image-2.6-flare")
+        val flare = catalog.requireSubmittableModel("gpt-image-2.6-flare", OpenDesignKinds.IMAGE)
         assertEquals("GPT Image 2.6 Flare", flare.name)
         assertEquals(true, flare.entitled)
+        assertTrue(flare.isSubmittable())
         assertEquals(listOf("1K", "2K", "3K", "4K"), flare.sizes)
+        assertEquals(listOf("1K", "2K", "3K", "4K"), flare.requireEndpoint(false).sizes)
         assertEquals(OpenDesignOutputPair("1:1", "1K"), flare.defaultPair)
         assertEquals(15, flare.pairsFlat(false).size)
         assertEquals(14, flare.pairsFlat(true).size)
         assertEquals(listOf("1K/4:5"), flare.editPairsOmitted)
-        assertTrue(flare.pairsFlat(false).contains(OpenDesignOutputPair("4:5", "1K")))
-        assertFalse(flare.pairsFlat(true).contains(OpenDesignOutputPair("4:5", "1K")))
-        assertTrue(flare.pairsFlat(false).contains(OpenDesignOutputPair("16:9", "2K")))
-        assertTrue(flare.pairsFlat(false).contains(OpenDesignOutputPair("16:9", "4K")))
+        assertEquals(OpenDesignOutputPair("4:5", "1K"), flare.validateOutputPair(false, "4:5", "1K"))
+        try {
+            flare.validateOutputPair(true, "4:5", "1K")
+            fail("4:5@1K is omitted from flare edits")
+        } catch (e: OpenDesignException) {
+            assertEquals(OpenDesignCodes.INVALID_ARGUMENTS, e.code)
+        }
+        assertEquals(OpenDesignOutputPair("16:9", "2K"), flare.validateOutputPair(false, "16:9", "2K"))
+        assertEquals(OpenDesignOutputPair("16:9", "4K"), flare.validateOutputPair(false, "16:9", "4K"))
         assertEquals(16, flare.maxInputImages)
         assertEquals(31457280L, flare.maxFileBytes)
-        assertEquals("$0.008704–$0.046144 / image", flare.price)
-        assertEquals(0.008704, flare.priceTiers.first { it.label == "low" }.usd, 0.0)
+        assertEquals("$0.025–$0.053 / image", flare.price)
+        assertEquals(0.025, flare.priceTiers.first { it.label == "low" }.usd, 0.0)
+        assertEquals(0.045, flare.priceTiers.first { it.label == "medium" }.usd, 0.0)
+        assertEquals(0.053, flare.priceTiers.first { it.label == "high" }.usd, 0.0)
         assertEquals("enum", flare.options.getValue("quality").type)
         assertEquals(listOf("high", "low", "medium"), flare.options.getValue("quality").enumValues)
         assertEquals("low", flare.options.getValue("quality").defaultValue)
+        assertEquals("integer", flare.options.getValue("n").type)
         assertEquals(1.0, flare.options.getValue("n").minimum!!, 0.0)
         assertEquals(10.0, flare.options.getValue("n").maximum!!, 0.0)
         assertTrue(flare.requireEndpoint(false).maskMarkupSupported.not())
@@ -54,22 +78,27 @@ class OpenDesignModelsTest {
         assertEquals("/images/generations", flare.requireEndpoint(false).route)
         assertEquals("/api/v1/media/images/generations", flare.requireEndpoint(false).fullPath)
         assertEquals("/images/edits", flare.requireEndpoint(true).route)
+        assertEquals("/api/v1/media/images/edits", flare.requireEndpoint(true).fullPath)
 
-        val lite = catalog.findModel("nano-banana-3-lite")
-        assertNotNull(lite)
-        assertEquals(false, lite!!.entitled)
-        assertFalse(lite.isUsable())
-        try {
-            catalog.requireModel("nano-banana-3-lite")
-            fail("public-only model must not be usable from the bundled catalog")
-        } catch (e: OpenDesignException) {
-            assertEquals(OpenDesignCodes.MODEL_NOT_FOUND, e.code)
-        }
+        assertNull(catalog.findModel("nano-banana-3-lite"))
         try {
             catalog.requireModel("does-not-exist")
             fail("unknown model must fail")
         } catch (e: OpenDesignException) {
             assertEquals(OpenDesignCodes.MODEL_NOT_FOUND, e.code)
+        }
+        try {
+            catalog.requireSubmittableModel("does-not-exist")
+            fail("unknown model must fail")
+        } catch (e: OpenDesignException) {
+            assertEquals(OpenDesignCodes.MODEL_NOT_FOUND, e.code)
+        }
+        try {
+            catalog.requireSubmittableModel("hy-3d-3.6", OpenDesignKinds.VIDEO)
+            fail("wrong kind must fail")
+        } catch (e: OpenDesignException) {
+            assertEquals(OpenDesignCodes.MODEL_NOT_FOUND, e.code)
+            assertEquals("model unavailable for video generation in this catalog", e.message)
         }
 
         val nano2 = catalog.requireModel("nano-banana-2")
@@ -81,6 +110,8 @@ class OpenDesignModelsTest {
 
         val flash = catalog.requireModel("seedream-5.0-flash")
         assertFalse(flash.options.containsKey("background"))
+        assertEquals("boolean", flash.options.getValue("watermark").type)
+        assertEquals(false, flash.options.getValue("watermark").defaultValue)
         assertEquals(listOf("opaque", "transparent"), flash.editExtraOptions.getValue("background").enumValues)
         assertEquals("opaque", flash.editExtraOptions.getValue("background").defaultValue)
 
@@ -88,28 +119,79 @@ class OpenDesignModelsTest {
         assertFalse(nano3.options.containsKey("task"))
         assertEquals(listOf("upscale"), nano3.editExtraOptions.getValue("task").enumValues)
         assertEquals(15728640L, nano3.maxFileBytes)
+        assertTrue(nano3.sizes.contains("8K"))
         assertEquals("16:9@2K", catalog.requireModel("gpt-image-2").defaultPair!!.displayLabel)
         assertEquals("1:1@2K", catalog.requireModel("seedream-5.0-pro").defaultPair!!.let { "${it.aspectRatio}@${it.resolution}" })
+
+        val hunyuan = catalog.requireSubmittableModel("hy-3d-3.6", OpenDesignKinds.THREE_D)
+        assertEquals(3, hunyuan.endpoints.size)
+        assertEquals("/api/v1/media/3d/tasks", hunyuan.endpoints[0])
+        assertEquals(10, hunyuan.operations.size)
+        assertEquals("text_to_model", hunyuan.operations.first())
+        assertEquals(31457280L, hunyuan.maxFileBytes)
+        assertEquals(1024, hunyuan.maxPromptLength)
+        assertEquals("$0.8 / task", hunyuan.price)
+        assertEquals("per_task", hunyuan.priceUnit)
+
+        val atlas = catalog.requireSubmittableModel("worldlabs-atlas", OpenDesignKinds.WORLD)
+        assertEquals(3, atlas.endpoints.size)
+        assertEquals("atlasGenerate", atlas.operations.first())
+        assertEquals("$1 / task", atlas.price)
+
+        val seedance = catalog.requireSubmittableModel("doubao-seedance-2-5-260628", OpenDesignKinds.VIDEO)
+        assertEquals(3, seedance.endpoints.size)
+        assertEquals("/api/v1/media/videos/tasks", seedance.endpoints.first())
+        assertEquals(27, seedance.durations.size)
+        assertEquals(5L, seedance.durations.first())
+        assertEquals(30L, seedance.durations.last())
+        assertTrue(seedance.resolutions.contains("1080p"))
+        assertEquals(7, seedance.ratios.size)
+        assertEquals(6, seedance.priceTiers.size)
+        assertEquals("$6.4–$11.7 / 1M tokens", seedance.price)
+        assertEquals("1m_tokens", seedance.priceUnit)
+        assertEquals(1, seedance.maxInputImages)
+
+        val speech = catalog.requireSubmittableModel("byteplus-tts-2", OpenDesignKinds.AUDIO_SPEECH)
+        assertEquals(2, speech.endpoints.size)
+        assertEquals(10, speech.voices.size)
+        assertEquals(1024, speech.maxPromptLength)
+        assertEquals("$0.03 / 1K characters", speech.price)
+        assertEquals("per_1000_characters", speech.priceUnit)
+
+        val seedAudio = catalog.requireSubmittableModel("seed-audio-1.5", OpenDesignKinds.AUDIO_GENERATIONS)
+        assertEquals(4, seedAudio.endpoints.size)
+        assertEquals(4, seedAudio.priceTiers.size)
+        assertEquals("$0.05–$0.9 / minute", seedAudio.price)
+        assertEquals("per_audio_minute", seedAudio.priceUnit)
+        assertEquals(6, seedAudio.modes.size)
     }
 
     @Test
     fun bundledResponseMapMatchesCatalogEnvelope() {
-        val response = bundled().responseMap()
+        val catalog = bundled()
+        val response = catalog.responseMap()
         assertEquals(true, response["ok"])
         assertEquals("bundled", response["source"])
-        assertEquals("a6e317579fd78c0b3a377218505957baa072b68eb718721e6eca94ecb46e8b1d", response["catalog_version"])
-        assertEquals("2026-12-14T01:14:17.409Z", response["generated_at"])
+        assertEquals("44110efe562c18a1dbb11f9e3a6e188ed31930c42282022af9fdecb6e9e8ffe5", response["catalog_version"])
+        assertEquals("2026-12-19T00:21:52Z", response["generated_at"])
         assertEquals("gpt-image-2.6-flare", response["defaultModel"])
         @Suppress("UNCHECKED_CAST")
         val models = response["models"] as List<Map<String, Any?>>
-        assertEquals(11, models.size)
-        assertEquals("gpt-image-2", models[0]["id"])
+        assertEquals(28, models.size)
+        assertEquals("hy-3d-3.6", models[0]["id"])
+        @Suppress("UNCHECKED_CAST")
+        val imageModels = response["imageModels"] as List<Map<String, Any?>>
+        assertEquals(10, imageModels.size)
+        assertEquals(OpenDesignKinds.ALL, response["kinds"])
         @Suppress("UNCHECKED_CAST")
         val flare = models.first { it["id"] == "gpt-image-2.6-flare" } as Map<String, Any?>
         assertEquals(true, flare["entitled"])
         assertEquals("1:1@1K", flare["defaultPair"])
         assertEquals(listOf("1K/4:5"), flare["editPairsOmitted"])
-        val offline = bundled().responseMap(offline = true, warning = "network unavailable")
+        assertEquals("nano-banana-3", catalog.responseMap(defaultModelOverride = "nano-banana-3")["defaultModel"])
+        assertEquals("gpt-image-2.6-flare", catalog.responseMap(defaultModelOverride = "does-not-exist")["defaultModel"])
+        assertEquals("gpt-image-2.6-flare", catalog.responseMap(defaultModelOverride = "")["defaultModel"])
+        val offline = catalog.responseMap(offline = true, warning = "network unavailable")
         assertEquals(true, offline["offline"])
         assertEquals("network unavailable", offline["warning"])
         // The response never embeds an external URL or secret.
@@ -236,6 +318,7 @@ class OpenDesignModelsTest {
         val flare = catalog.requireModel("gpt-image-2.6-flare")
         assertNull(flare.entitled)
         assertTrue(flare.isUsable())
+        assertFalse(flare.isSubmittable())
         assertEquals(2, flare.pairsFlat(false).size)
         assertEquals(1, flare.pairsFlat(true).size)
         assertEquals(OpenDesignOutputPair("1:1", "1K"), flare.defaultPairFor(false))
@@ -247,6 +330,7 @@ class OpenDesignModelsTest {
 
         val disabled = catalog.findModel("disabled-image")!!
         assertFalse(disabled.isUsable())
+        assertFalse(disabled.isSubmittable())
         try {
             catalog.requireModel("disabled-image")
             fail("disabled model must not be usable")
@@ -254,7 +338,26 @@ class OpenDesignModelsTest {
             assertEquals(OpenDesignCodes.MODEL_NOT_FOUND, e.code)
         }
         val publicLite = catalog.requireModel("nano-banana-3-lite")
+        assertNull(publicLite.entitled)
+        assertTrue(publicLite.isUsable())
+        assertFalse(publicLite.isSubmittable())
         assertEquals(listOf("minimal"), publicLite.options.getValue("thinking_level").enumValues)
+        try {
+            catalog.requireSubmittableModel("nano-banana-3-lite")
+            fail("public catalog rows without explicit entitlement must not be submittable")
+        } catch (e: OpenDesignException) {
+            assertEquals(OpenDesignCodes.MODEL_NOT_FOUND, e.code)
+            assertEquals("model unavailable for media generation in this catalog", e.message)
+        }
+        try {
+            catalog.requireSubmittableModel("gpt-image-2.6-flare", "image")
+            fail("public catalog rows without explicit entitlement must not be submittable")
+        } catch (e: OpenDesignException) {
+            assertEquals(OpenDesignCodes.MODEL_NOT_FOUND, e.code)
+            assertEquals("model unavailable for image generation in this catalog", e.message)
+        }
+        assertEquals("gpt-image-2.6-flare", catalog.responseMap(defaultModelOverride = "disabled-image")["defaultModel"])
+        assertEquals("nano-banana-3-lite", catalog.responseMap(defaultModelOverride = "nano-banana-3-lite")["defaultModel"])
 
         // Live schema pair validation: exact pair only; 16:9@2K is published, 16:9@1K is not.
         val pair = flare.validateOutputPair(false, "16:9", "2K")
@@ -340,6 +443,8 @@ class OpenDesignModelsTest {
         val flare = catalog.requireModel("gpt-image-2.6-flare")
         assertEquals("Flare Display", flare.name)
         assertEquals(true, flare.entitled)
+        assertTrue(flare.isSubmittable())
+        assertEquals("gpt-image-2.6-flare", catalog.requireSubmittableModel("gpt-image-2.6-flare", "image").id)
         assertEquals(2, flare.pairsFlat(false).size)
         assertEquals(1, flare.pairsFlat(true).size)
         assertEquals(OpenDesignOutputPair("16:9", "4K"), flare.defaultPairFor(false))

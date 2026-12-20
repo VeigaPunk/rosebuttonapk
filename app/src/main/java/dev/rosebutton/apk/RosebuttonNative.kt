@@ -113,6 +113,10 @@ class RosebuttonNative {
     }
 
     @JavascriptInterface
+    fun openDesignStageReference(base64: String?, name: String?, mime: String?): String =
+        safe { BridgeRuntime.openDesignStageReferenceJson(base64, name, mime) }
+
+    @JavascriptInterface
     fun openDesignOpenExternal(id: String?): String = safe {
         if (id == null) errorJson("E_ARGUMENT", "external id is null")
         else BridgeRuntime.openDesignOpenExternalJson(id)

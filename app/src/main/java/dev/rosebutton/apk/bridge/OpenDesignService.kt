@@ -5,9 +5,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import dev.rosebutton.apk.media.ImageNormalize
@@ -247,15 +250,18 @@ class OpenDesignService(
     private val probeClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val directionCatalogLoader: () -> String? = { null },
     private val mediaOps: MediaComposeOps = DefaultMediaComposeOps,
+    private val stagedReferencesRoot: File? = null,
+    private val motionProbe: () -> LinkedHashMap<String, Any?> = {
+        Json.obj("configured" to true, "ok" to false, "latency_ms" to 0L, "available" to false, "error" to "E_NO_DEVICE")
+    },
 ) {
     private val generatedStore = GeneratedImageStore(generatedRoot)
     private val budget = GenerationBudget(File(taskDir, "budget-ledger.json"))
+    private val stagedReferencesDir: File =
+        stagedReferencesRoot ?: File(generatedRoot.parentFile ?: generatedRoot, "staged-references")
 
     @Volatile
     private var bundledCache: OpenDesignCatalog? = null
-
-    @Volatile
-    private var currentCatalog: OpenDesignCatalog? = null
 
     @Volatile
     private var directionCatalogCache: DirectionCatalog? = null
@@ -277,6 +283,8 @@ class OpenDesignService(
         val durationSeconds: Double? = null,
         val include: List<String> = emptyList(),
         val artifacts: List<String> = emptyList(),
+        /** Captured at submit time: "loopback" for local mocks, "amr" for the live service. */
+        val provenance: String? = null,
     )
 
     // ------------------------------------------------------------------ settings
@@ -306,9 +314,13 @@ class OpenDesignService(
         val result = settingsStore.save(Json.stringify(root))
         if (result["ok"] == false && result["code"] == "E_STORAGE") {
             errorResult("E_SECRET_STORE", "could not persist settings")
+        } else if (result["ok"] == false) {
+            result
         } else {
-            if (result["ok"] != false && budgetValue != null) budget.setBudgetUsd(budgetValue)
-            if (result["ok"] == false) result else settingsResponse()
+            if (budgetValue != null) budget.setBudgetUsd(budgetValue)
+            val response = settingsResponse()
+            if (result.containsKey("secretCleared")) response["secretCleared"] = result["secretCleared"]
+            response
         }
     }
 
@@ -328,14 +340,110 @@ class OpenDesignService(
         return values.hostRelayUrl to values.hostRelayToken
     }
 
+    // ------------------------------------------------------------------ staged references
+
+    fun openDesignStageReferenceJson(base64: String?, name: String?, mime: String?): String = runJson {
+        val normalizedMime = normalizeStagedMime(mime)
+            ?: throw CodedFailure("E_UNSUPPORTED", "mime must be image/png, image/jpeg or image/webp")
+        if (base64 == null || base64.isBlank()) throw CodedFailure("E_ARGUMENT", "base64 is required")
+        validateStagedName(name, normalizedMime)
+        val encoded = base64.trim()
+        if (encoded.length.toLong() > STAGE_MAX_BASE64_CHARS) {
+            throw CodedFailure("E_TOO_LARGE", "reference exceeds 15 MiB")
+        }
+        val bytes = try {
+            Base64.getDecoder().decode(encoded)
+        } catch (_: IllegalArgumentException) {
+            throw CodedFailure("E_ARGUMENT", "invalid base64")
+        }
+        if (bytes.size.toLong() > STAGE_MAX_BYTES) throw CodedFailure("E_TOO_LARGE", "reference exceeds 15 MiB")
+        if (OpenDesignImages.sniffMime(bytes) != normalizedMime) {
+            throw CodedFailure("E_UNSUPPORTED", "reference content does not match declared mime")
+        }
+        val ext = when (normalizedMime) {
+            "image/png" -> "png"
+            "image/jpeg" -> "jpg"
+            else -> "webp"
+        }
+        try {
+            if (!stagedReferencesDir.isDirectory && !stagedReferencesDir.mkdirs() && !stagedReferencesDir.isDirectory) {
+                throw CodedFailure("E_ARGUMENT", "could not stage reference")
+            }
+        } catch (_: SecurityException) {
+            throw CodedFailure("E_ARGUMENT", "could not stage reference")
+        }
+        var stored: File? = null
+        var id: String? = null
+        for (attempt in 0 until 8) {
+            val candidateId = "ref_" + UUID.randomUUID().toString().replace("-", "")
+            val candidate = File(stagedReferencesDir, "$candidateId.$ext")
+            try {
+                Files.write(candidate.toPath(), bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+                stored = candidate
+                id = candidateId
+                break
+            } catch (_: FileAlreadyExistsException) {
+                continue
+            } catch (_: IOException) {
+                throw CodedFailure("E_ARGUMENT", "could not stage reference")
+            }
+        }
+        val file = stored ?: throw CodedFailure("E_ARGUMENT", "could not stage reference")
+        Json.obj(
+            "ok" to true,
+            "id" to id!!,
+            "path" to file.absolutePath,
+            "bytes" to bytes.size.toLong(),
+            "mime" to normalizedMime,
+            "sha256" to OpenDesignHashes.sha256Hex(bytes),
+        )
+    }
+
+    private fun normalizeStagedMime(raw: String?): String? {
+        val cleaned = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+        return when (cleaned) {
+            "image/png" -> "image/png"
+            "image/jpeg" -> "image/jpeg"
+            "image/webp" -> "image/webp"
+            else -> null
+        }
+    }
+
+    private fun validateStagedName(name: String?, mime: String) {
+        if (name == null) return
+        if (name.isBlank() || name.length > STAGE_MAX_NAME) throw CodedFailure("E_ARGUMENT", "invalid name")
+        if (name.any { it.isISOControl() }) throw CodedFailure("E_ARGUMENT", "invalid name")
+        // The stored path uses a generated id and the extension derived from the validated mime;
+        // the client basename is validated for traversal/control characters and extension agreement,
+        // but is never trusted as a path.
+        if (name == "." || name == ".." || name.contains("..") || name.contains('/') || name.contains('\\')) {
+            throw CodedFailure("E_ARGUMENT", "invalid name")
+        }
+        val dot = name.lastIndexOf('.')
+        if (dot >= 0) {
+            val ext = name.substring(dot + 1).lowercase(Locale.ROOT)
+            val matches = ext == when (mime) {
+                "image/png" -> "png"
+                "image/jpeg" -> "jpg"
+                else -> "webp"
+            } || (mime == "image/jpeg" && ext == "jpeg")
+            if (!matches) throw CodedFailure("E_ARGUMENT", "name extension does not match mime")
+        }
+    }
+
     // ------------------------------------------------------------------ catalog / dry-run / submit / task
 
     fun openDesignCatalogJson(refresh: Boolean): String = runJson {
         val bundled = bundledCatalog()
+        val configured = configuredModel()
         if (!refresh) {
-            bundled.responseMap()
+            bundled.responseMap(defaultModelOverride = defaultModelOverride(bundled, configured))
         } else if (!networkEnabled) {
-            bundled.responseMap(offline = true, warning = "catalog refresh unavailable offline")
+            bundled.responseMap(
+                offline = true,
+                warning = "catalog refresh unavailable offline",
+                defaultModelOverride = defaultModelOverride(bundled, configured),
+            )
         } else {
             try {
                 val transport = transportFactory(OpenDesignUrls.DEFAULT_MEDIA_BASE_URL, null)
@@ -348,19 +456,28 @@ class OpenDesignService(
                     now = { safeNowIso() },
                 )
                 val live = client.fetchPublicCatalog()
-                currentCatalog = live
-                live.responseMap()
+                // Browsing catalog only: it is anonymous and never becomes validation authority.
+                live.responseMap(defaultModelOverride = defaultModelOverride(live, configured))
             } catch (e: OpenDesignException) {
-                bundled.responseMap(offline = true, warning = "catalog refresh failed: ${OpenDesignCodes.jsCode(e.code)}")
+                bundled.responseMap(
+                    offline = true,
+                    warning = "catalog refresh failed: ${OpenDesignCodes.jsCode(e.code)}",
+                    defaultModelOverride = defaultModelOverride(bundled, configured),
+                )
             } catch (_: Throwable) {
-                bundled.responseMap(offline = true, warning = "catalog refresh failed: E_NETWORK")
+                bundled.responseMap(
+                    offline = true,
+                    warning = "catalog refresh failed: E_NETWORK",
+                    defaultModelOverride = defaultModelOverride(bundled, configured),
+                )
             }
         }
     }
 
     fun openDesignDryRunJson(requestJson: String?): String = runJson {
-        val request = parseServiceRequest(requestJson, requireConfirm = false)
         val catalog = catalogForRequest()
+        val settings = settingsStore.load()
+        val request = parseServiceRequest(requestJson, requireConfirm = false, catalog = catalog, settings = settings)
         val prepared = OpenDesignWire.build(catalog, request)
         Json.obj(
             "ok" to true,
@@ -376,11 +493,15 @@ class OpenDesignService(
     }
 
     fun openDesignSubmitJson(requestJson: String?): String = runJson {
-        val request = parseServiceRequest(requestJson, requireConfirm = true)
-        val catalog = catalogForRequest()
-        val prepared = OpenDesignWire.build(catalog, request)
         val values = settingsStore.load()
         val key = values.openDesignApiKey
+        val initialCatalog = catalogForRequest()
+        val initialRequest = parseServiceRequest(
+            requestJson,
+            requireConfirm = true,
+            catalog = initialCatalog,
+            settings = values,
+        )
         if (key.isEmpty()) {
             throw OpenDesignException(OpenDesignCodes.NO_CREDENTIAL, "API key is not configured")
         }
@@ -388,7 +509,18 @@ class OpenDesignService(
             throw OpenDesignException(OpenDesignCodes.NETWORK_ERROR, "network unavailable")
         }
         budget.assertNoOutcomeUnknown()
-        budget.checkSubmit(prepared.kind, prepared.estimatedUsd)
+        // Best-effort early estimate keeps budget refusals request-free; a live-only model or
+        // option must not be rejected against the bundled snapshot before the entitled catalog
+        // is consulted. The keyed entitled catalog is the sole validation authority for submit.
+        val initialModel = initialCatalog.findModel(initialRequest.model, initialRequest.kind)
+        if (initialModel != null && initialModel.isSubmittable()) {
+            val early = try {
+                OpenDesignWire.build(initialCatalog, initialRequest)
+            } catch (_: OpenDesignException) {
+                null
+            }
+            if (early != null) budget.checkSubmit(early.kind, early.estimatedUsd)
+        }
         val transport = transportFactory(values.openDesignBaseUrl, key)
         val client = OpenDesignClient(
             transport = transport,
@@ -397,6 +529,19 @@ class OpenDesignService(
             sleeper = pollSleeper,
             now = { safeNowIso() },
         )
+        // Fail closed: an entitled catalog is required for paid submission; never fall back to a
+        // stale bundled snapshot or an anonymous public catalog when the keyed fetch fails.
+        val catalog = client.fetchEntitledCatalog()
+        val request = parseServiceRequest(
+            requestJson,
+            requireConfirm = true,
+            catalog = catalog,
+            settings = values,
+        )
+        catalog.requireSubmittableModel(request.model, request.kind)
+        val prepared = OpenDesignWire.build(catalog, request)
+        budget.assertNoOutcomeUnknown()
+        budget.checkSubmit(prepared.kind, prepared.estimatedUsd)
         val idempotencyKey = UUID.randomUUID().toString()
         budget.beginSubmit(prepared.kind, prepared.model, prepared.estimatedUsd, idempotencyKey)
         val result = try {
@@ -424,6 +569,7 @@ class OpenDesignService(
             durationSeconds = durationAsDouble(request.durationSeconds)
                 ?: ((request.musicLengthMs as? Number)?.toDouble()?.div(1000.0)),
             include = request.include,
+            provenance = provenanceToken(values.openDesignBaseUrl),
         )
         runCatching { saveTaskRecord(record) }
         Json.obj(
@@ -537,7 +683,93 @@ class OpenDesignService(
         }
         val stored = generatedStore.find(id)
             ?: throw CodedFailure("E_NOT_FOUND", "generated media not found")
-        Json.obj("ok" to true, "media" to generatedStore.metaMap(stored), "sidecar" to stored.sidecar)
+        Json.obj(
+            "ok" to true,
+            "media" to whitelistMediaMeta(generatedStore.metaMap(stored)),
+            "sidecar" to whitelistSidecarMeta(stored.sidecar),
+        )
+    }
+
+    private fun whitelistMediaMeta(raw: Map<String, Any?>): LinkedHashMap<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        for (key in MEDIA_META_KEYS) {
+            if (!raw.containsKey(key)) continue
+            val value = raw[key]
+            when (value) {
+                null -> out[key] = null
+                is String -> if (value.length <= 512 && !UNSAFE_PROVENANCE.containsMatchIn(value)) out[key] = value
+                is Number -> if (value.toDouble().isFinite()) out[key] = value
+                is Boolean -> out[key] = value
+            }
+        }
+        return out
+    }
+
+    private fun whitelistSidecarMeta(raw: Map<String, Any?>): LinkedHashMap<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        for (key in SIDECAR_META_KEYS) {
+            if (!raw.containsKey(key)) continue
+            val value = raw[key]
+            when (key) {
+                "schema_version" -> OpenDesignParse.asInt(value)?.let { out[key] = it }
+                "synthetic" -> if (value is Boolean) out[key] = value
+                "output" -> {
+                    val output = OpenDesignParse.asMap(value) ?: continue
+                    out[key] = whitelistSidecarOutput(output)
+                }
+                "opdomp" -> {
+                    val opdomp = OpenDesignParse.asMap(value) ?: continue
+                    out[key] = sanitizeSidecarOpdomp(opdomp)
+                }
+                else -> when (value) {
+                    null -> if (key in SIDECAR_NULLABLE_KEYS) out[key] = null
+                    is String -> if (value.length <= 256 && !UNSAFE_PROVENANCE.containsMatchIn(value)) out[key] = value
+                }
+            }
+        }
+        return out
+    }
+
+    private fun whitelistSidecarOutput(raw: Map<String, Any?>): LinkedHashMap<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        for (key in SIDECAR_OUTPUT_KEYS) {
+            if (!raw.containsKey(key)) continue
+            val value = raw[key]
+            when (key) {
+                "name" -> if (value is String && SAFE_OUTPUT_NAME.matches(value)) out[key] = value
+                "sha256" -> if (value is String && SHA256_HEX.matches(value)) out[key] = value
+                "postprocess" -> {
+                    val list = value as? List<*> ?: continue
+                    if (list.size > 16) continue
+                    val items = ArrayList<String>(list.size)
+                    var valid = true
+                    for (item in list) {
+                        val text = item as? String
+                        if (text == null || !SAFE_POSTPROCESS.matches(text)) {
+                            valid = false
+                            break
+                        }
+                        items.add(text)
+                    }
+                    if (valid) out[key] = items
+                }
+                else -> when (value) {
+                    null -> out[key] = null
+                    is Number -> if (value.toDouble().isFinite()) out[key] = value
+                }
+            }
+        }
+        return out
+    }
+
+    private fun sanitizeSidecarOpdomp(value: Map<*, *>): LinkedHashMap<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        for ((rawKey, rawValue) in value) {
+            val key = rawKey as? String ?: continue
+            if (key !in OPDOMP_META_KEYS) continue
+            if (rawValue is String && SAFE_PROVENANCE_TOKEN.matches(rawValue)) out[key] = rawValue
+        }
+        return out
     }
 
     fun openDesignExportMediaJson(id: String?, action: String?): String = runJson {
@@ -859,6 +1091,10 @@ class OpenDesignService(
                 height = info.height,
                 postprocess = postprocess,
             )
+            val provenance = sidecarProvenance()
+            val provider = existingProvenance(source, "provider", provenance.provider)
+            val evidence = existingProvenance(source, "evidence", provenance.evidence)
+            val sourceName = existingProvenance(source, "source", provenance.source)
             val input = OpenDesignSidecarInput(
                 model = model,
                 prompt = sourcePrompt.ifBlank { "generated cover from clip" },
@@ -868,6 +1104,9 @@ class OpenDesignService(
                 providerTaskId = providerTaskId,
                 startedAt = startedAt,
                 finishedAt = finishedAt,
+                provider = provider,
+                evidence = evidence,
+                source = sourceName,
                 kind = "image",
             )
             val record = try {
@@ -1167,6 +1406,18 @@ class OpenDesignService(
             Json.obj("configured" to true, "ok" to false, "latency_ms" to 0L, "error" to "E_NETWORK")
         }
 
+        services["motion"] = try {
+            sanitizeServiceEntry(motionProbe())
+        } catch (_: Throwable) {
+            Json.obj(
+                "configured" to true,
+                "ok" to false,
+                "latency_ms" to 0L,
+                "available" to false,
+                "error" to "E_NO_DEVICE",
+            )
+        }
+
         Json.obj("ok" to true, "checked_at" to safeNowIso(), "services" to services)
     }
 
@@ -1217,13 +1468,65 @@ class OpenDesignService(
         return OpenDesignJson.stringify(out)
     }
 
-    private fun parseServiceRequest(requestJson: String?, requireConfirm: Boolean): OpenDesignRequest {
+    private fun parseServiceRequest(
+        requestJson: String?,
+        requireConfirm: Boolean,
+        catalog: OpenDesignCatalog? = null,
+        settings: SettingsValues? = null,
+    ): OpenDesignRequest {
         val normalized = normalizeRequest(requestJson)
-        val request = OpenDesignWire.parseRequest(normalized)
+        val withDefaults = injectRequestDefaults(normalized, catalog, settings)
+        val request = OpenDesignWire.parseRequest(withDefaults)
         if (requireConfirm && !request.confirm) {
             invalid("confirm:true is required for paid submission")
         }
         return request
+    }
+
+    private fun injectRequestDefaults(
+        normalizedJson: String,
+        catalog: OpenDesignCatalog?,
+        settings: SettingsValues? = null,
+    ): String {
+        val out = try {
+            OpenDesignJson.parseObject(normalizedJson)
+        } catch (_: OpenDesignJson.ParseException) {
+            return normalizedJson
+        }
+        var changed = false
+        val rawModel = out["model"]
+        val modelMissing = rawModel == null || (rawModel is String && rawModel.isBlank())
+        if (modelMissing) {
+            val configured = configuredModel(settings)
+            if (configured != null) {
+                out["model"] = configured
+                changed = true
+            }
+        }
+        val kindOmitted = !out.containsKey("kind") || out["kind"] == null
+        if (kindOmitted && catalog != null) {
+            val modelId = (out["model"] as? String)?.trim()
+            if (!modelId.isNullOrEmpty()) {
+                val kind = catalog.findModel(modelId)?.kind
+                if (kind != null && kind != OpenDesignKinds.IMAGE) {
+                    out["kind"] = kind
+                    changed = true
+                }
+            }
+        }
+        return if (changed) OpenDesignJson.stringify(out) else normalizedJson
+    }
+
+    private fun configuredModel(settings: SettingsValues? = null): String? = try {
+        (settings ?: settingsStore.load()).openDesignModel.takeIf { it.isNotBlank() }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun defaultModelOverride(catalog: OpenDesignCatalog, configured: String?): String? {
+        if (configured.isNullOrBlank()) return null
+        val model = catalog.findModel(configured) ?: return null
+        return if (model.isUsable()) configured else null
     }
 
     // ------------------------------------------------------------------ helpers: catalogs
@@ -1244,7 +1547,7 @@ class OpenDesignService(
         return parsed
     }
 
-    private fun catalogForRequest(): OpenDesignCatalog = currentCatalog ?: bundledCatalog()
+    private fun catalogForRequest(): OpenDesignCatalog = bundledCatalog()
 
     // ------------------------------------------------------------------ helpers: task metadata
 
@@ -1275,6 +1578,7 @@ class OpenDesignService(
             "image_ids" to record.imageIds,
             "include" to record.include,
             "artifacts" to record.artifacts,
+            "provenance" to record.provenance,
         )
         writeAtomic(taskFile(record.taskId), Json.stringify(map))
     }
@@ -1304,6 +1608,7 @@ class OpenDesignService(
                 durationSeconds = OpenDesignParse.asDouble(map["duration_seconds"]),
                 include = OpenDesignParse.stringList(map["include"]) ?: emptyList(),
                 artifacts = OpenDesignParse.stringList(map["artifacts"]) ?: emptyList(),
+                provenance = OpenDesignParse.asString(map["provenance"]),
             )
         } catch (_: Throwable) {
             null
@@ -1432,6 +1737,7 @@ class OpenDesignService(
             durationSeconds = effectiveRecord.durationSeconds,
             include = effectiveRecord.include,
             artifacts = task.artifacts,
+            provenance = effectiveRecord.provenance,
         )
         runCatching { saveTaskRecord(completed) }
         val out = Json.obj(
@@ -1580,57 +1886,94 @@ class OpenDesignService(
         val finishedAt = safeNowIso()
         val role = record?.role ?: defaultRole(record?.kind ?: OpenDesignKinds.IMAGE)
         val requestDuration = record?.durationSeconds ?: (body["duration"] as? Number)?.toDouble()
-        val output = OpenDesignSidecarOutput(
-            name = outputName,
-            sha256 = result.sha256,
-            bytes = result.bytes,
-            width = info.width,
-            height = info.height,
-            durationSeconds = info.durationSeconds,
-            postprocess = emptyList(),
-        )
-        val input = OpenDesignSidecarInput(
-            model = model,
-            prompt = prompt,
-            output = output,
-            role = role,
-            platform = record?.platform,
-            negativePrompt = body["negative_prompt"] as? String,
-            seed = seed,
-            references = emptyList(),
-            aspectRatio = aspect,
-            resolution = resolution,
-            quality = body["quality"] as? String,
-            outputFormat = body["output_format"] as? String,
-            background = body["background"] as? String,
-            parameters = if (params.isEmpty()) null else params,
-            providerTaskId = taskId,
-            startedAt = startedAt,
-            finishedAt = finishedAt,
-            kind = storeKind,
-            durationSeconds = requestDuration,
-        )
-        return try {
-            OpenDesignSidecar.build(input)
-        } catch (_: OpenDesignException) {
-            OpenDesignSidecar.build(
-                OpenDesignSidecarInput(
-                    model = model,
-                    prompt = if (storeKind == "image") "generated image (provenance redacted)" else "",
-                    output = output,
-                    role = role,
-                    platform = record?.platform,
-                    references = emptyList(),
-                    aspectRatio = aspect,
-                    resolution = resolution,
-                    providerTaskId = taskId,
-                    startedAt = startedAt,
-                    finishedAt = finishedAt,
-                    kind = storeKind,
-                    durationSeconds = requestDuration,
-                ),
+            val output = OpenDesignSidecarOutput(
+                name = outputName,
+                sha256 = result.sha256,
+                bytes = result.bytes,
+                width = info.width,
+                height = info.height,
+                durationSeconds = info.durationSeconds,
+                postprocess = emptyList(),
             )
+            val provenance = sidecarProvenance(record?.provenance)
+            val input = OpenDesignSidecarInput(
+                model = model,
+                prompt = prompt,
+                output = output,
+                role = role,
+                platform = record?.platform,
+                negativePrompt = body["negative_prompt"] as? String,
+                seed = seed,
+                references = emptyList(),
+                aspectRatio = aspect,
+                resolution = resolution,
+                quality = body["quality"] as? String,
+                outputFormat = body["output_format"] as? String,
+                background = body["background"] as? String,
+                parameters = if (params.isEmpty()) null else params,
+                providerTaskId = taskId,
+                startedAt = startedAt,
+                finishedAt = finishedAt,
+                provider = provenance.provider,
+                evidence = provenance.evidence,
+                source = provenance.source,
+                kind = storeKind,
+                durationSeconds = requestDuration,
+            )
+            return try {
+                OpenDesignSidecar.build(input)
+            } catch (_: OpenDesignException) {
+                OpenDesignSidecar.build(
+                    OpenDesignSidecarInput(
+                        model = model,
+                        prompt = if (storeKind == "image") "generated image (provenance redacted)" else "",
+                        output = output,
+                        role = role,
+                        platform = record?.platform,
+                        references = emptyList(),
+                        aspectRatio = aspect,
+                        resolution = resolution,
+                        providerTaskId = taskId,
+                        startedAt = startedAt,
+                        finishedAt = finishedAt,
+                        provider = provenance.provider,
+                        evidence = provenance.evidence,
+                        source = provenance.source,
+                        kind = storeKind,
+                        durationSeconds = requestDuration,
+                    ),
+                )
+            }
         }
+
+        private data class SidecarProvenance(val provider: String, val evidence: String, val source: String)
+
+        private fun sidecarProvenance(recordProvenance: String? = null): SidecarProvenance {
+            val source = recordProvenance ?: provenanceToken(
+                try {
+                    settingsStore.load().openDesignBaseUrl
+                } catch (_: Throwable) {
+                    ""
+                },
+            )
+            return if (source == "loopback") SidecarProvenance("loopback", "loopback_mock", "loopback")
+            else SidecarProvenance("amr", "empirically_tested", "amr")
+        }
+
+        private fun existingProvenance(
+            raw: Map<String, Any?>,
+            key: String,
+            fallback: String,
+        ): String {
+            val value = (raw[key] as? String)?.trim()
+            return if (value != null && PROVENANCE_TOKEN.matches(value)) value else fallback
+        }
+
+    private fun provenanceToken(baseUrl: String): String = try {
+        val host = OpenDesignUrls.normalizeHost(URI(baseUrl).host) ?: ""
+        if (OpenDesignUrls.isLoopbackHost(host)) "loopback" else "amr"
+    } catch (_: Throwable) {
+        "amr"
     }
 
     private fun defaultRole(kind: String): String = when (kind) {
@@ -1758,6 +2101,8 @@ class OpenDesignService(
         val out = LinkedHashMap<String, Any?>()
         out["configured"] = raw["configured"] == true
         out["ok"] = raw["ok"] == true
+        val available = raw["available"]
+        if (available is Boolean) out["available"] = available
         val status = raw["status"]
         if (status is Number || status is String) out["status"] = status
         val latency = raw["latency_ms"]
@@ -1794,12 +2139,17 @@ class OpenDesignService(
 
     private fun safeMessage(e: OpenDesignException): String {
         val message = e.message ?: "request failed"
-        val key = try {
-            settingsStore.load().openDesignApiKey
+        val values = try {
+            settingsStore.load()
         } catch (_: Throwable) {
-            ""
+            null
         }
-        return if (key.isNotEmpty() && message.contains(key)) "request failed" else message
+        val key = values?.openDesignApiKey ?: ""
+        val token = values?.hostRelayToken ?: ""
+        if ((key.isNotEmpty() && message.contains(key)) || (token.isNotEmpty() && message.contains(token))) {
+            return "request failed"
+        }
+        return message
     }
 
     private fun failFrom(e: OpenDesignException): LinkedHashMap<String, Any?> =
@@ -1842,6 +2192,30 @@ class OpenDesignService(
 
     companion object {
         private const val PROBE_MAX_BYTES = 4L * 1024 * 1024
+        private const val STAGE_MAX_BYTES = 15L * 1024 * 1024
+        private const val STAGE_MAX_BASE64_CHARS = 4L * ((STAGE_MAX_BYTES + 2L) / 3L)
+        private const val STAGE_MAX_NAME = 160
+        private val MEDIA_META_KEYS = listOf(
+            "id", "kind", "created_at", "model", "mime", "bytes", "sha256", "width", "height",
+            "duration_seconds", "url",
+        )
+        private val SIDECAR_META_KEYS = listOf(
+            "schema_version", "kind", "role", "platform", "provider", "source", "model",
+            "provider_task_id", "output", "synthetic", "started_at", "finished_at", "evidence", "opdomp",
+        )
+        private val SIDECAR_OUTPUT_KEYS = listOf(
+            "name", "sha256", "bytes", "width", "height", "duration_seconds", "postprocess",
+        )
+        private val SIDECAR_NULLABLE_KEYS = setOf("platform", "source", "provider_task_id", "role")
+        private val OPDOMP_META_KEYS = setOf("tool", "transport", "source")
+        private val SAFE_OUTPUT_NAME = Regex("^[A-Za-z0-9._-]{1,80}$")
+        private val SAFE_POSTPROCESS = Regex("^[A-Za-z0-9._:-]{1,80}$")
+        private val SAFE_PROVENANCE_TOKEN = Regex("^[A-Za-z0-9._:-]{1,64}$")
+        private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
+        private val PROVENANCE_TOKEN = Regex("^[a-z][a-z0-9_]{0,31}$")
+        private val UNSAFE_PROVENANCE = Regex(
+            "(?i)(signature=|token=|bearer\\s|sk-[A-Za-z0-9_-]{16,}|https?://[^\\s]+\\?)",
+        )
         private val subtitleFiles = setOf(
             "subtitles.srt", "subtitles.jsonl", "subtitles_source.srt", "subtitles_source.jsonl",
         )
@@ -1857,6 +2231,9 @@ class OpenDesignService(
         fun inMemory(
             loopbackProbe: () -> LinkedHashMap<String, Any?>,
             directionCatalogLoader: () -> String? = { null },
+            motionProbe: () -> LinkedHashMap<String, Any?> = {
+                Json.obj("configured" to true, "ok" to false, "latency_ms" to 0L, "available" to false, "error" to "E_NO_DEVICE")
+            },
         ): OpenDesignService = OpenDesignService(
             settingsStore = SettingsStore(InMemorySettingsBackend()),
             bundledCatalogLoader = { classpathBundledCatalog() },
@@ -1866,6 +2243,7 @@ class OpenDesignService(
             networkEnabled = false,
             loopbackProbe = loopbackProbe,
             directionCatalogLoader = directionCatalogLoader,
+            motionProbe = motionProbe,
         )
     }
 }

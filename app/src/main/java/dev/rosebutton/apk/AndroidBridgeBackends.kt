@@ -12,7 +12,6 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import android.util.Log
 import dev.rosebutton.apk.bridge.ExternalOpenOps
 import dev.rosebutton.apk.bridge.HistoryBackend
@@ -22,8 +21,11 @@ import dev.rosebutton.apk.bridge.SettingsSecret
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -31,8 +33,11 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * App-private settings backing store: non-secret values in MODE_PRIVATE SharedPreferences and
- * secrets encrypted with a non-exportable AndroidKeyStore AES-256-GCM key (`v1:<base64(iv||ct)>`).
- * Secrets are never logged, returned or stored in plaintext; write failures fail closed.
+ * secrets encrypted with a non-exportable AndroidKeyStore AES-256-GCM key. New ciphertext uses the
+ * versioned `v2:<base64(iv||ct)>` envelope with the secret's preference key bound as GCM AAD;
+ * legacy `v1:<base64(iv||ct)>` (no AAD) remains readable for backward compatibility. Reads and
+ * decryption never create a keystore key (an absent key reads as absent); only encryption may
+ * create one. Secrets are never logged, returned or stored in plaintext; write failures fail closed.
  */
 class AndroidSettingsBackend(context: Context) : SettingsBackend {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -49,9 +54,9 @@ class AndroidSettingsBackend(context: Context) : SettingsBackend {
 
     @Synchronized
     override fun readSecret(secret: SettingsSecret): String? {
-        val stored = prefs.getString(secretKey(secret), null) ?: return null
+        val stored = prefs.getString(SettingsSecretEnvelope.secretKey(secret), null) ?: return null
         return try {
-            decrypt(stored)
+            decrypt(secret, stored)
         } catch (_: Throwable) {
             Log.w("Rosebutton", "settings secret unreadable")
             null
@@ -60,13 +65,13 @@ class AndroidSettingsBackend(context: Context) : SettingsBackend {
 
     @Synchronized
     override fun writeSecret(secret: SettingsSecret, value: String?) {
-        val key = secretKey(secret)
+        val key = SettingsSecretEnvelope.secretKey(secret)
         val editor = prefs.edit()
         if (value == null) {
             editor.remove(key)
         } else {
             val encrypted = try {
-                encrypt(value)
+                encrypt(secret, value)
             } catch (_: Throwable) {
                 throw IllegalStateException("secret store unavailable")
             }
@@ -75,12 +80,14 @@ class AndroidSettingsBackend(context: Context) : SettingsBackend {
         if (!editor.commit()) throw IllegalStateException("secret commit failed")
     }
 
-    private fun secretKey(secret: SettingsSecret): String = "secret." + secret.name
+    /** Existing keystore key only; never generates material on a read/decrypt path. */
+    private fun loadKey(): SecretKey? {
+        val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+        return keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+    }
 
     private fun loadOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null)
-        if (existing is SecretKey) return existing
+        loadKey()?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -96,40 +103,98 @@ class AndroidSettingsBackend(context: Context) : SettingsBackend {
         return generator.generateKey()
     }
 
-    private fun encrypt(plaintext: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, loadOrCreateKey())
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        val combined = ByteArray(iv.size + ciphertext.size)
-        iv.copyInto(combined, 0)
-        ciphertext.copyInto(combined, iv.size)
-        return PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-    }
+    private fun encrypt(secret: SettingsSecret, plaintext: String): String =
+        SettingsSecretCrypto.encrypt(loadOrCreateKey(), secret, plaintext)
 
-    private fun decrypt(stored: String): String? {
-        if (!stored.startsWith(PREFIX)) return null
-        val raw = try {
-            Base64.decode(stored.substring(PREFIX.length), Base64.NO_WRAP)
-        } catch (_: Throwable) {
-            return null
-        }
-        if (raw.size <= IV_BYTES) return null
-        val iv = raw.copyOfRange(0, IV_BYTES)
-        val ciphertext = raw.copyOfRange(IV_BYTES, raw.size)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, loadOrCreateKey(), GCMParameterSpec(128, iv))
-        val plain = cipher.doFinal(ciphertext)
-        return String(plain, Charsets.UTF_8)
+    private fun decrypt(secret: SettingsSecret, stored: String): String? {
+        val key = loadKey() ?: return null
+        return SettingsSecretCrypto.decrypt(key, secret, stored)
     }
 
     companion object {
         private const val PREFS_NAME = "rosebutton.settings"
         private const val KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "rosebutton.settings.v1"
-        private const val TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val PREFIX = "v1:"
-        private const val IV_BYTES = 12
+    }
+}
+
+/**
+ * Pure secret-envelope helpers shared by [AndroidSettingsBackend] and JVM tests.
+ * `v1:` carries `base64(iv||ct)` without AAD (legacy); `v2:` carries `base64(iv||ct)` whose GCM
+ * AAD is the secret's preference key (`secret.<name>`).
+ */
+internal object SettingsSecretEnvelope {
+    const val VERSION_V1 = 1
+    const val VERSION_V2 = 2
+    const val IV_BYTES = 12
+    private const val PREFIX_V1 = "v1:"
+    private const val PREFIX_V2 = "v2:"
+
+    class Decoded(val version: Int, val payload: ByteArray)
+
+    fun secretKey(secret: SettingsSecret): String = "secret." + secret.name
+
+    fun aad(secret: SettingsSecret): ByteArray = secretKey(secret).toByteArray(Charsets.UTF_8)
+
+    fun formatVersioned(version: Int, payload: ByteArray): String = when (version) {
+        VERSION_V1 -> PREFIX_V1 + Base64.getEncoder().encodeToString(payload)
+        VERSION_V2 -> PREFIX_V2 + Base64.getEncoder().encodeToString(payload)
+        else -> throw IllegalArgumentException("unknown secret envelope version")
+    }
+
+    fun decode(stored: String): Decoded? {
+        val version: Int
+        val prefix: String
+        when {
+            stored.startsWith(PREFIX_V2) -> {
+                version = VERSION_V2
+                prefix = PREFIX_V2
+            }
+            stored.startsWith(PREFIX_V1) -> {
+                version = VERSION_V1
+                prefix = PREFIX_V1
+            }
+            else -> return null
+        }
+        val raw = try {
+            Base64.getDecoder().decode(stored.substring(prefix.length))
+        } catch (_: Throwable) {
+            return null
+        }
+        if (raw.size <= IV_BYTES) return null
+        return Decoded(version, raw)
+    }
+}
+
+/** Pure AES-256-GCM secret envelope crypto (key provenance stays in [AndroidSettingsBackend]). */
+internal object SettingsSecretCrypto {
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val TAG_BITS = 128
+
+    fun encrypt(key: SecretKey, secret: SettingsSecret, plaintext: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(SettingsSecretEnvelope.aad(secret))
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + ciphertext.size)
+        iv.copyInto(combined, 0)
+        ciphertext.copyInto(combined, iv.size)
+        return SettingsSecretEnvelope.formatVersioned(SettingsSecretEnvelope.VERSION_V2, combined)
+    }
+
+    fun decrypt(key: SecretKey, secret: SettingsSecret, stored: String): String? {
+        val decoded = SettingsSecretEnvelope.decode(stored) ?: return null
+        val raw = decoded.payload
+        val iv = raw.copyOfRange(0, SettingsSecretEnvelope.IV_BYTES)
+        val ciphertext = raw.copyOfRange(SettingsSecretEnvelope.IV_BYTES, raw.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+        if (decoded.version == SettingsSecretEnvelope.VERSION_V2) {
+            cipher.updateAAD(SettingsSecretEnvelope.aad(secret))
+        }
+        val plain = cipher.doFinal(ciphertext)
+        return String(plain, Charsets.UTF_8)
     }
 }
 
@@ -168,39 +233,112 @@ fun exportCollectionForMime(mime: String): ExportMediaCollection = when (mime.su
     else -> ExportMediaCollection.DOWNLOAD
 }
 
+/** MediaStore MIME used for both the inserted row and the ACTION_SEND intent type. */
+internal fun storeMimeFor(mime: String): String = when (mime.trim().lowercase()) {
+    "audio/wav" -> "audio/x-wav"
+    else -> mime
+}
+
+private fun splitExportDisplayName(original: String): Pair<String, String> {
+    val dot = original.lastIndexOf('.')
+    return if (dot > 0) original.substring(0, dot) to original.substring(dot) else original to ""
+}
+
+internal fun suffixedExportDisplayName(original: String, index: Int): String {
+    val (stem, ext) = splitExportDisplayName(original)
+    return "$stem-$index$ext"
+}
+
+/** Returns [original] when free, otherwise `stem-1.ext`, `stem-2.ext`, ... until `exists` is false. */
+internal fun uniqueExportDisplayName(original: String, exists: (String) -> Boolean): String {
+    if (!exists(original)) return original
+    var index = 1
+    while (true) {
+        val candidate = suffixedExportDisplayName(original, index)
+        if (!exists(candidate)) return candidate
+        index++
+    }
+}
+
+/** Resolves a unique display name from queried names; a failed query (null) falls back to suffixing. */
+internal fun resolveUniqueExportDisplayName(original: String, existing: Set<String>?): String =
+    if (existing == null) suffixedExportDisplayName(original, 1)
+    else uniqueExportDisplayName(original) { it in existing }
+
+/** Atomic pending/launching/timed-out arbitration shared by the chooser launch path. */
+internal object ShareLaunchGate {
+    const val PENDING = 0
+    const val LAUNCHING = 1
+    const val LAUNCHED = 2
+    const val TIMED_OUT = 3
+
+    /**
+     * Waits up to [timeoutMs] for a posted chooser launch. A timeout only wins while the launch is
+     * still [PENDING]; if the UI thread already claimed [LAUNCHING], wait briefly for its outcome
+     * instead of reporting failure and letting the caller delete a row the chooser is using.
+     */
+    fun awaitOutcome(
+        state: AtomicInteger,
+        latch: CountDownLatch,
+        failure: AtomicReference<Throwable?>,
+        timeoutMs: Long = 3000L,
+    ): Throwable? {
+        val finished = try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (finished) return failure.get()
+        if (state.compareAndSet(PENDING, TIMED_OUT)) {
+            latch.countDown()
+            return failure.get() ?: IllegalStateException("share intent timeout")
+        }
+        // The launch won the race; give startActivity a bounded grace period and do not report a
+        // failure while it is in flight.
+        val completed = try {
+            latch.await(1000L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        return if (completed) failure.get() else null
+    }
+}
+
+/** Injectable MediaStore/share boundary for [AndroidImageExportOps] (JVM tests use a fake). */
+internal interface ExportPlatform {
+    fun uniqueDisplayName(original: String, collection: ExportMediaCollection, relativePath: String): String
+    fun insertPending(file: File, displayName: String, mime: String, collection: ExportMediaCollection, relativePath: String): String
+    fun delete(handle: String)
+    /** Launches the share chooser; returns null on success or the failure (exception/timeout). */
+    fun launchShare(mediaHandle: String, mime: String): Throwable?
+}
+
 /** MediaStore save/share implementation (API 29+, no storage permissions). */
-class AndroidImageExportOps(private val context: Context) : ImageExportOps {
-    private val resolver get() = context.applicationContext.contentResolver
-
-    private fun collectionFor(collection: ExportMediaCollection): Uri = when (collection) {
-        ExportMediaCollection.IMAGE -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        ExportMediaCollection.VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        ExportMediaCollection.AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        ExportMediaCollection.DOWNLOAD -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-    }
-
-    private fun storeMimeFor(mime: String): String = when (mime.trim().lowercase()) {
-        "audio/wav" -> "audio/x-wav"
-        else -> mime
-    }
+class AndroidImageExportOps internal constructor(private val platform: ExportPlatform) : ImageExportOps {
+    constructor(context: Context) : this(AndroidExportPlatform(context))
 
     override fun save(id: String, file: File, sidecarFile: File, mime: String): LinkedHashMap<String, Any?> {
         return try {
             val target = exportCollectionForMime(mime)
-            val mediaUri = insertPending(file, storeMimeFor(mime), collectionFor(target), target.relativePath)
-            val sidecarUri = try {
-                insertPending(
-                    sidecarFile, "application/json", MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            val storedMime = storeMimeFor(mime)
+            val mediaName = platform.uniqueDisplayName(file.name, target, target.relativePath)
+            val mediaHandle = platform.insertPending(file, mediaName, storedMime, target, target.relativePath)
+            val sidecarName = mediaName + ".generation.json"
+            val sidecarHandle = try {
+                platform.insertPending(
+                    sidecarFile, sidecarName, "application/json", ExportMediaCollection.DOWNLOAD,
                     Environment.DIRECTORY_DOWNLOADS + "/rosebutton",
                 )
             } catch (t: Throwable) {
-                runCatching { resolver.delete(mediaUri, null, null) }
+                runCatching { platform.delete(mediaHandle) }
                 throw t
             }
             mapOf(
                 "ok" to true,
-                "uri" to mediaUri.toString(),
-                "sidecar_uri" to sidecarUri.toString(),
+                "uri" to mediaHandle,
+                "sidecar_uri" to sidecarHandle,
             )
         } catch (_: Throwable) {
             mapOf("ok" to false, "code" to "E_EXPORT", "message" to "could not save media")
@@ -209,11 +347,103 @@ class AndroidImageExportOps(private val context: Context) : ImageExportOps {
 
     override fun share(id: String, file: File, sidecarFile: File, mime: String): LinkedHashMap<String, Any?> {
         val target = exportCollectionForMime(mime)
-        val mediaUri = try {
-            insertPending(file, storeMimeFor(mime), collectionFor(target), target.relativePath)
+        val storedMime = storeMimeFor(mime)
+        val mediaHandle = try {
+            val mediaName = platform.uniqueDisplayName(file.name, target, target.relativePath)
+            platform.insertPending(file, mediaName, storedMime, target, target.relativePath)
         } catch (_: Throwable) {
             return mapOf("ok" to false, "code" to "E_SHARE", "message" to "could not prepare media for sharing").toLinkedMap()
         }
+        val failure = try {
+            platform.launchShare(mediaHandle, storedMime)
+        } catch (t: Throwable) {
+            t
+        }
+        if (failure != null) {
+            runCatching { platform.delete(mediaHandle) }
+            Log.w("Rosebutton", "share chooser failed: ${failure.javaClass.simpleName}")
+            return mapOf("ok" to false, "code" to "E_SHARE", "message" to "could not open share sheet").toLinkedMap()
+        }
+        return mapOf("ok" to true, "shared" to true).toLinkedMap()
+    }
+
+    private fun Map<String, Any?>.toLinkedMap(): LinkedHashMap<String, Any?> = LinkedHashMap(this)
+}
+
+private class AndroidExportPlatform(context: Context) : ExportPlatform {
+    private val appContext = context.applicationContext
+    private val resolver get() = appContext.contentResolver
+
+    private fun collectionUri(collection: ExportMediaCollection): Uri = when (collection) {
+        ExportMediaCollection.IMAGE -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        ExportMediaCollection.VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        ExportMediaCollection.AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        ExportMediaCollection.DOWNLOAD -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    }
+
+    override fun uniqueDisplayName(original: String, collection: ExportMediaCollection, relativePath: String): String {
+        val existing = try {
+            queryDisplayNames(collection, relativePath)
+        } catch (_: Throwable) {
+            null
+        }
+        return resolveUniqueExportDisplayName(original, existing)
+    }
+
+    private fun queryDisplayNames(collection: ExportMediaCollection, relativePath: String): Set<String>? {
+        val normalized = relativePath.trimEnd('/')
+        val cursor = resolver.query(
+            collectionUri(collection),
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?)",
+            arrayOf(normalized, "$normalized/"),
+            null,
+        ) ?: return null
+        val names = HashSet<String>()
+        cursor.use {
+            val index = it.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            if (index < 0) return null
+            while (it.moveToNext()) {
+                it.getString(index)?.let(names::add)
+            }
+        }
+        return names
+    }
+
+    override fun insertPending(
+        file: File,
+        displayName: String,
+        mime: String,
+        collection: ExportMediaCollection,
+        relativePath: String,
+    ): String {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collectionUri(collection), values) ?: throw IOException("insert failed")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                out.flush()
+            } ?: throw IOException("openOutputStream failed")
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+            return uri.toString()
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    }
+
+    override fun delete(handle: String) {
+        runCatching { resolver.delete(Uri.parse(handle), null, null) }
+    }
+
+    override fun launchShare(mediaHandle: String, mime: String): Throwable? {
+        val mediaUri = Uri.parse(mediaHandle)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, mediaUri)
@@ -224,63 +454,44 @@ class AndroidImageExportOps(private val context: Context) : ImageExportOps {
             clipData = send.clipData
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        var failure: Throwable? = null
+        val failure = AtomicReference<Throwable?>(null)
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            failure = try {
-                context.applicationContext.startActivity(chooser)
-                null
+            try {
+                appContext.startActivity(chooser)
             } catch (t: Throwable) {
-                t
+                failure.set(t)
             }
         } else {
+            val state = AtomicInteger(ShareLaunchGate.PENDING)
             val latch = CountDownLatch(1)
-            Handler(Looper.getMainLooper()).post {
+            val launch = Runnable {
+                if (!state.compareAndSet(ShareLaunchGate.PENDING, ShareLaunchGate.LAUNCHING)) {
+                    // Timed out before the UI thread could claim the launch; do not start it.
+                    latch.countDown()
+                    return@Runnable
+                }
                 try {
-                    context.applicationContext.startActivity(chooser)
+                    appContext.startActivity(chooser)
+                    state.set(ShareLaunchGate.LAUNCHED)
                 } catch (t: Throwable) {
-                    failure = t
+                    failure.set(t)
+                    state.set(ShareLaunchGate.LAUNCHED)
                 } finally {
                     latch.countDown()
                 }
             }
-            val finished = try {
-                latch.await(3, TimeUnit.SECONDS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                false
+            try {
+                Handler(Looper.getMainLooper()).post(launch)
+            } catch (t: Throwable) {
+                if (state.compareAndSet(ShareLaunchGate.PENDING, ShareLaunchGate.TIMED_OUT)) {
+                    failure.set(t)
+                    latch.countDown()
+                }
             }
-            if (!finished && failure == null) failure = IllegalStateException("share intent timeout")
+            return ShareLaunchGate.awaitOutcome(state, latch, failure)
         }
-        if (failure != null) {
-            Log.w("Rosebutton", "share chooser failed: ${failure!!.javaClass.simpleName}")
-            return mapOf("ok" to false, "code" to "E_SHARE", "message" to "could not open share sheet").toLinkedMap()
-        }
-        return mapOf("ok" to true, "shared" to true).toLinkedMap()
+        return failure.get()
     }
-
-    private fun insertPending(file: File, mime: String, collection: Uri, relativePath: String): Uri {
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(collection, values) ?: throw IOException("insert failed")
-        try {
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
-                out.flush()
-            } ?: throw IOException("openOutputStream failed")
-            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-            resolver.update(uri, done, null, null)
-            return uri
-        } catch (t: Throwable) {
-            runCatching { resolver.delete(uri, null, null) }
-            throw t
-        }
-    }
-
-    private fun Map<String, Any?>.toLinkedMap(): LinkedHashMap<String, Any?> = LinkedHashMap(this)
 }
 
 /** System-browser ACTION_VIEW for the allowlisted external ids (never loads remote pages in WebView). */

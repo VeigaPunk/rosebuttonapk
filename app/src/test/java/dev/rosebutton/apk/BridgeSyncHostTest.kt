@@ -1,5 +1,8 @@
 package dev.rosebutton.apk
 
+import dev.rosebutton.apk.bridge.Fixtures
+import dev.rosebutton.apk.bridge.Hex
+import dev.rosebutton.apk.bridge.InputDecoder
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -85,6 +88,111 @@ class BridgeSyncHostTest {
     @Before
     fun setUp() {
         BridgeRuntime.resetForTests()
+    }
+
+    private fun motionComponentAvailable(): Boolean {
+        val components = JSONObject(BridgeRuntime.componentsJson()).getJSONArray("components")
+        for (i in 0 until components.length()) {
+            val component = components.getJSONObject(i)
+            if (component.getString("id") == "motion") return component.getBoolean("available")
+        }
+        error("motion component missing")
+    }
+
+    private fun motionProbe(): JSONObject =
+        JSONObject(BridgeRuntime.probeServicesJson()).getJSONObject("services").getJSONObject("motion")
+
+    @Test
+    fun statusReportsBridgeVersionAndNonEmptyAppVersion() {
+        val status = JSONObject(BridgeRuntime.statusJson())
+        assertEquals("0.1.0", status.getString("version"))
+        assertTrue(status.getString("appVersion").isNotBlank())
+    }
+
+    @Test
+    fun motionAvailabilityTracksImuFramesAndUsbDisconnect() {
+        assertFalse(motionComponentAvailable())
+        val idle = motionProbe()
+        assertEquals(true, idle.getBoolean("configured"))
+        assertEquals(false, idle.getBoolean("ok"))
+        assertEquals(false, idle.getBoolean("available"))
+        assertEquals(0, idle.getInt("status"))
+        assertEquals(0L, idle.getLong("latency_ms"))
+        assertEquals("E_NO_DEVICE", idle.getString("error"))
+
+        for (line in Fixtures.lines("rest.hex").take(3)) {
+            val result = JSONObject(BridgeRuntime.feedFrameJson(Hex.encode(line)))
+            assertEquals(true, result.getBoolean("ok"))
+        }
+        assertTrue(motionComponentAvailable())
+        val live = motionProbe()
+        assertEquals(true, live.getBoolean("ok"))
+        assertEquals(true, live.getBoolean("available"))
+        assertEquals(200, live.getInt("status"))
+        assertTrue(live.isNull("error"))
+
+        BridgeRuntime.onUsbDisconnected()
+        assertFalse(motionComponentAvailable())
+        val cleared = motionProbe()
+        assertEquals(false, cleared.getBoolean("ok"))
+        assertEquals(false, cleared.getBoolean("available"))
+        assertEquals(0, cleared.getInt("status"))
+        assertEquals("E_NO_DEVICE", cleared.getString("error"))
+    }
+
+    @Test
+    fun calibrationRebuildsStateInputFromReplayedFramesAndClearsOnDisconnect() {
+        val wires = Fixtures.lines("rest.hex").take(6)
+        for (wire in wires) {
+            val result = JSONObject(BridgeRuntime.feedFrameJson(Hex.encode(wire)))
+            assertEquals(true, result.getBoolean("ok"))
+        }
+        val before = JSONObject(BridgeRuntime.stateJson()).getJSONObject("input")
+        assertFalse(before.getJSONObject("fields").has("gyro_x.calibrated_kernel_dps"))
+        assertFalse(before.getJSONObject("controls").has("imu.gyro.x.calibrated"))
+
+        val calHex = Fixtures.read("calibration.hex").trim()
+        assertEquals(true, JSONObject(BridgeRuntime.calibrationJson(calHex)).getBoolean("ok"))
+        val state = JSONObject(BridgeRuntime.stateJson())
+        val after = state.getJSONObject("input")
+        assertFalse(before.toString() == after.toString())
+        assertEquals(before.getJSONObject("raw").toString(), after.getJSONObject("raw").toString())
+        val calibration = InputDecoder.parseCalibration(Hex.parse(calHex)!!)!!
+        val expected = InputDecoder.decodeWire(wires.last(), InputDecoder.PID_DUALSENSE, calibration)!!
+        val expectedCal = expected.calibrated(calibration)
+        val axes = listOf("x", "y", "z")
+        val afterFields = after.getJSONObject("fields")
+        val afterControls = after.getJSONObject("controls")
+        for (i in 0..2) {
+            val axis = axes[i]
+            assertEquals(
+                expectedCal.gyroKernelDps[i],
+                afterFields.getDouble("gyro_$axis.calibrated_kernel_dps"),
+                1e-12,
+            )
+            assertEquals(
+                expectedCal.accelG[i],
+                afterFields.getDouble("accel_$axis.calibrated_g"),
+                1e-12,
+            )
+            assertEquals(
+                expectedCal.gyroKernelDps[i],
+                afterControls.getDouble("imu.gyro.$axis.calibrated"),
+                1e-12,
+            )
+        }
+
+        BridgeRuntime.onUsbDisconnected()
+        val disconnected = JSONObject(BridgeRuntime.stateJson())
+        assertTrue(disconnected.isNull("input"))
+        assertTrue(disconnected.isNull("physics"))
+        assertTrue(disconnected.isNull("spatial"))
+
+        // Refreshing the ring and failing calibration must not expose calibrated input either.
+        for (wire in wires) BridgeRuntime.feedFrameJson(Hex.encode(wire))
+        assertEquals(true, JSONObject(BridgeRuntime.calibrationJson(calHex)).getBoolean("ok"))
+        BridgeRuntime.noteCalibrationFailure("feature report 0x05 read failed")
+        assertTrue(JSONObject(BridgeRuntime.stateJson()).isNull("input"))
     }
 
     @After

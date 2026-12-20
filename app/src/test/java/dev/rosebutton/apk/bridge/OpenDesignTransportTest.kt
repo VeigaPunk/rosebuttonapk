@@ -185,9 +185,30 @@ class OpenDesignTransportTest {
             "https://example.com/%2e%2e/b",
             "https://example.com/a b",
             "//example.com/x",
+            "https://example.com/..%2fetc",
+            "https://example.com/%2e%2e%2fetc",
+            "https://example.com/%2e%2e%5cetc",
+            "https://example.com/%252e%252e%252fetc",
+            "https://example.com/%2e%2e/evil",
         )) {
             expectError(OpenDesignCodes.INVALID_ARGUMENTS) { OpenDesignUrls.validateBaseUrl(bad) }
         }
+        for (badPath in listOf(
+            "/..%2fetc",
+            "/%2e%2e%2fetc",
+            "/%2e%2e%5cetc",
+            "/%252e%252e%252fetc",
+            "/%2e%2e/evil",
+            "/%25252e%25252e%25252fetc",
+        )) {
+            expectError(OpenDesignCodes.INVALID_ARGUMENTS) {
+                OpenDesignUrls.validateRequestUrl("https://storage.example$badPath?sig=1")
+            }
+        }
+        assertEquals(
+            "https://storage.example/a%20b/c.png?sig=1",
+            OpenDesignUrls.validateRequestUrl("https://storage.example/a%20b/c.png?sig=1"),
+        )
         assertEquals(
             "https://storage.example/asset.png?sig=abc&expires=1",
             OpenDesignUrls.validateRequestUrl("https://storage.example/asset.png?sig=abc&expires=1"),
