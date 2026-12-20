@@ -3402,14 +3402,29 @@ else
         SP_CX="$(printf '%s' "$SP_RECT" | awk '{print $1}')"
         SP_CY="$(printf '%s' "$SP_RECT" | awk '{print $2}')"
         if printf '%s' "$SP_CX" | grep -Eq '^[0-9]+$' && printf '%s' "$SP_CY" | grep -Eq '^[0-9]+$'; then
-          while IFS= read -r sp_line; do
-            sp_line="$(printf '%s' "$sp_line" | tr -d '\r\n[:space:]')"
-            [ -z "$sp_line" ] && continue
-            printf '%s' "$sp_line" > "$WORK_DIR/sp-fresh-body.txt"
-            http_post /frame "$WORK_DIR/sp-fresh-body.txt" "$WORK_DIR/sp-fresh.json" application/json
-            [ "$HTTP_CODE" = "200" ] && SP_FRAMES=$((SP_FRAMES + 1))
-          done < <(tail -n 24 "$FIXTURE" 2>/dev/null | sed '/^[[:space:]]*$/d')
+          # Keep feeding fresh reports in a background loop while the probe runs: posting a batch
+          # then tapping can exceed Spatial.STALE_AFTER_MS (1000 ms) under emulator adb latency,
+          # which returns E_STALE/E_NO_DATA (and no window_ms badge).
+          : > "$WORK_DIR/sp-feed-count"
+          (
+            for _feed in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              while IFS= read -r sp_line; do
+                sp_line="$(printf '%s' "$sp_line" | tr -d '\r\n[:space:]')"
+                [ -z "$sp_line" ] && continue
+                printf '%s' "$sp_line" > "$WORK_DIR/sp-feed-body.txt"
+                http_post /frame "$WORK_DIR/sp-feed-body.txt" "$WORK_DIR/sp-feed.json" application/json
+                [ "$HTTP_CODE" = "200" ] && printf '.' >> "$WORK_DIR/sp-feed-count"
+              done < <(tail -n 6 "$FIXTURE" 2>/dev/null | sed '/^[[:space:]]*$/d')
+            done
+          ) &
+          SP_FEED_PID=$!
+          sleep 0.15
           rom_timeout 20 shell input tap "$SP_CX" "$SP_CY" >/dev/null 2>&1 || true
+          sleep 0.3
+          kill "$SP_FEED_PID" 2>/dev/null || true
+          wait "$SP_FEED_PID" 2>/dev/null || true
+          SP_FRAMES="$(wc -c < "$WORK_DIR/sp-feed-count" 2>/dev/null | tr -d '[:space:]')"
+          [ -n "$SP_FRAMES" ] || SP_FRAMES=0
           SP_TAPPED=1
         fi
       fi

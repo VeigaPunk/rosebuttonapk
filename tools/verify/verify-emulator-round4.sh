@@ -843,6 +843,18 @@ try {
         chooser=1; chooser_line="$resumed (SEND target ${_share_pkg})"; break
       fi
     done
+    if [ "$chooser" -ne 1 ] && [ -n "$resumed" ] \
+      && ! printf '%s' "$resumed" | grep -q 'dev\.rosebutton\.apk' \
+      && ! printf '%s' "$resumed" | grep -Eqi 'nexuslauncher|launcher3|com\.android\.systemui'; then
+      # The bare ROM auto-launches its single image SEND handler (e.g.
+      # com.android.printspooler/.ui.PrintActivity), which cmd package query-activities does
+      # not enumerate; any external activity that took over from the app counts, and BACK
+      # must still resume the app below.
+      ext_act="$(printf '%s' "$resumed" | grep -oE '[A-Za-z0-9_.]+/\.[A-Za-z0-9_.$]+' | head -n 1)"
+      if [ -n "$ext_act" ]; then
+        chooser=1; chooser_line="$resumed (external activity ${ext_act})"
+      fi
+    fi
     [ "$chooser" -eq 1 ] && break
     if ! ui_dump_to "$out"; then continue; fi
     if validator uihas "$out" "Share media" "Complete action using" "No apps can perform this action" "Open with" >/dev/null 2>&1; then
