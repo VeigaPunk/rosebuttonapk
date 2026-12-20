@@ -57,6 +57,10 @@
       </div>
     </div>
     <p class="hint" id="gen-model-meta" data-testid="gen-model-meta"></p>
+    <div class="row-wrap">
+      <button type="button" id="gen-catalog-refresh" data-testid="gen-catalog-refresh">Refresh catalog</button>
+      <span class="hint" id="gen-catalog-note" data-testid="gen-catalog-note"></span>
+    </div>
     <div class="field">
       <label for="gen-prompt">Prompt</label>
       <textarea id="gen-prompt" data-testid="gen-prompt" rows="3" placeholder="Describe the cover, clip, audio bed or asset&hellip;" spellcheck="false" autocomplete="off"></textarea>
@@ -70,6 +74,31 @@
         <div class="field">
           <label for="gen-aspect">Image aspect ratio</label>
           <select id="gen-aspect" data-testid="gen-aspect"></select>
+        </div>
+      </div>
+      <div id="gen-edit-fields" class="edit-panel" data-kind="image" data-testid="gen-edit-fields" hidden>
+        <label class="check-label" for="gen-edit-toggle">
+          <input type="checkbox" id="gen-edit-toggle" data-testid="gen-edit-toggle">
+          <span>Edit / upscale existing image</span>
+        </label>
+        <div id="gen-edit-panel" data-testid="gen-edit-panel" hidden>
+          <div class="row-wrap">
+            <label class="btn file-btn">Add reference image&hellip;
+              <input class="sr-only" id="gen-ref-file" data-testid="gen-ref-file" type="file" accept="image/png,image/jpeg,image/webp">
+            </label>
+            <label class="btn file-btn" id="gen-mask-label" data-testid="gen-mask-label" hidden>Add mask&hellip;
+              <input class="sr-only" id="gen-mask-file" data-testid="gen-mask-file" type="file" accept="image/png,image/jpeg,image/webp">
+            </label>
+            <label class="btn file-btn" id="gen-markup-label" data-testid="gen-markup-label" hidden>Add markup&hellip;
+              <input class="sr-only" id="gen-markup-file" data-testid="gen-markup-file" type="file" accept="image/png,image/jpeg,image/webp">
+            </label>
+          </div>
+          <div class="field narrow" id="gen-task-field" data-testid="gen-task-field" hidden>
+            <label for="gen-task">Edit task</label>
+            <select id="gen-task" data-testid="gen-task"></select>
+          </div>
+          <p class="hint" id="gen-edit-hint" data-testid="gen-edit-hint">Staged references upload before submit; the dry run shows the exact /images/edits route and body.</p>
+          <div id="gen-ref-list" class="output-stack" data-testid="gen-ref-list"></div>
         </div>
       </div>
       <div class="controls" id="gen-video-fields" data-kind="video" hidden>
@@ -113,7 +142,7 @@
       <button type="button" class="primary" id="gen-generate" data-testid="gen-generate" disabled>Generate (paid)</button>
     </div>
     <div id="gen-dryrun-output" class="output-stack" data-testid="gen-dryrun-output"></div>
-    <div id="gen-task" class="task-panel output-stack" data-testid="gen-task" hidden></div>
+    <div id="gen-task-panel" class="task-panel output-stack" data-testid="gen-task-panel" hidden></div>
     <div id="gen-results" class="results-stack" data-testid="gen-results"></div>
     <div id="gen-output" class="output-stack" data-testid="gen-output"></div>
   </section>
@@ -204,10 +233,11 @@
 
   <section id="section-self-improve" class="card" data-testid="section-self-improve" aria-labelledby="heading-self-improve">
     <h2 id="heading-self-improve">Self-improvement</h2>
-    <p class="hint">Runs the guarded cover-grid and palette-extract strategies from <code>../self-improve/engine.mjs</code> against a small bundled 16&times;16 cover fixture. Palette parsing reuses the rosebuttonxxt color core and PNG decoder; no network, no dynamic code loading.</p>
+    <p class="hint">Runs all six frozen strategies (color-memo, pixel cache/slice/sextet, cover-grid, palette-extract) from <code>../self-improve/engine.mjs</code> against a bundled 16&times;16 cover/pixel fixture and the committed color golden pin. History persists via native <code>selfImproveHistory</code>/<code>saveSelfImproveHistory</code> with a localStorage fallback; no network.</p>
     <div class="meta-row">
       <span class="badge" id="si-engine" data-testid="si-engine">engine: loading</span>
       <span class="badge" id="si-fixture" data-testid="si-fixture">fixture: loading</span>
+      <span class="badge" id="si-storage" data-testid="si-storage">history storage: &mdash;</span>
     </div>
     <div id="si-strategies" class="output-stack" data-testid="si-strategies"></div>
     <div id="si-palette" class="palette-grid" data-testid="si-palette"></div>
@@ -215,7 +245,7 @@
     <div class="controls">
       <div class="field narrow">
         <label for="si-rounds">Rounds (1..6)</label>
-        <input id="si-rounds" data-testid="si-rounds" type="number" inputmode="numeric" min="1" max="6" step="1" value="3">
+        <input id="si-rounds" data-testid="si-rounds" type="number" inputmode="numeric" min="1" max="6" step="1" value="6">
       </div>
       <div class="field narrow">
         <label for="si-iterations">Iterations (1..256)</label>
@@ -229,6 +259,8 @@
     <div id="si-selftest" class="output-stack" data-testid="si-selftest"></div>
     <div id="si-summary" class="output-stack" data-testid="si-summary"></div>
     <div id="si-rounds-list" class="output-stack" data-testid="si-rounds-list"></div>
+    <h3>History</h3>
+    <div id="si-history" class="output-stack" data-testid="si-history"></div>
   </section>
 </main>
 <p class="sr-only" id="direction-announce" aria-live="polite" aria-atomic="true"></p>

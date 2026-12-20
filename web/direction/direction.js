@@ -7,10 +7,25 @@ import bundledPlatforms from "./platforms-data.js";
 import bundledModels from "../studio/models-data.js";
 import { parseColor, formatAll, fromRgba8 } from "../rosebuttonxxt/src/color/index.js";
 import { decodePngStraight } from "../rosebuttonxxt/xxt-png.mjs";
-import * as selfImproveEngine from "../self-improve/engine.mjs";
 
 const COLOR_CORE = Object.freeze({ parseColor, formatAll, fromRgba8 });
 const POLL_INTERVAL_MS = 1500;
+// Committed color golden pin: tools/selfimprove/fixtures/color-golden.json digest
+// (node tools/selfimprove/gen-golden.mjs --check) over the corpus rgba8 entries in
+// tools/selfimprove/fixtures/color-guard-corpus.json. The engine's built-in color texts
+// already match the committed corpus, so passing rgba8 + the pin verifies the baseline.
+const COLOR_GOLDEN_SHA256 = "94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35";
+const COLOR_GOLDEN_RGBA8 = Object.freeze([
+  [255, 0, 0, 255],
+  [0, 128, 255, 128],
+  [-20, 300, 12.5, 0],
+  [0, 0, 0, 0],
+  [255, 255, 255, 1],
+]);
+const HISTORY_STORAGE_KEY = "rosebutton.direction.selfimprove.history.v1";
+const HISTORY_LIMIT = 64;
+const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
+const ALLOWED_OUTPUT_FORMATS = Object.freeze(["png", "jpeg", "webp"]);
 const GENERATED_PREFIX = "/opendesign/generated/";
 const ROLES = Object.freeze(["cover", "clip", "music_cover", "music_wrap", "audio"]);
 const ROLE_LABELS = Object.freeze({
@@ -60,7 +75,7 @@ const KIND_ALIASES = Object.freeze({
   "world-generations": "world_generations",
 });
 const RESERVED_OPTION_KEYS = new Set([
-  "model", "prompt", "output", "size", "images", "mask_asset_id", "markup_asset_id",
+  "model", "prompt", "output", "size", "images", "mask_asset_id", "markup_asset_id", "task",
 ]);
 const COVER_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAm0lEQVR42u3QQQbEMBhH8e92XZZQuhhCCDlL+Z9mGIa5RQkhZPvd4s2+JSfo4i1+22e8Dqa9l2lGPJj2WaYZ6WDad5lm5INpv2WaPQ+wtTqhOlt19upcHU+RTpFPUU7dbGtzQnO25uzNuTpWkarIVZSqm23tTujO1p29O1fHJlITuYnSdLOtwwnD2YazD+fq2EXqIndRum5+Hog/K1bwXw3uQXUAAAAASUVORK5CYII=";
 
@@ -84,13 +99,18 @@ const state = {
   snapshot: null,
   spatial: null,
   engine: null,
-  engineError: null,
   selfTestRunning: false,
   runningSelfImprove: false,
   coverFixture: null,
   coverBytes: null,
+  pixelFixture: null,
   palette: [],
-  paletteColorRows: null,
+  settings: null,
+  stagedRefs: [],
+  stagedMask: null,
+  stagedMarkup: null,
+  history: [],
+  historyStorage: "localStorage",
 };
 
 // ---------------------------------------------------------------------------
@@ -611,6 +631,18 @@ function normalizeOptionSpec(prop) {
   return null;
 }
 
+function filterOptionSpec(key, spec) {
+  if (!spec) return null;
+  if (key === "output_format" && Array.isArray(spec.enum)) {
+    const values = spec.enum.filter((v) => typeof v === "string" && ALLOWED_OUTPUT_FORMATS.includes(v));
+    if (!values.length) return null;
+    const next = { enum: values };
+    if (spec.default !== undefined && values.includes(spec.default)) next.default = spec.default;
+    return next;
+  }
+  return spec;
+}
+
 function normalizePairsMap(value) {
   const out = {};
   if (!value || typeof value !== "object") return out;
@@ -656,10 +688,20 @@ function normalizeModel(raw) {
   const options = {};
   if (raw.options && typeof raw.options === "object") {
     for (const [key, prop] of Object.entries(raw.options)) {
-      const spec = normalizeOptionSpec(prop);
+      const spec = filterOptionSpec(key, normalizeOptionSpec(prop));
       if (spec) options[key] = spec;
     }
   }
+  const editExtraOptions = {};
+  if (raw.editExtraOptions && typeof raw.editExtraOptions === "object") {
+    for (const [key, prop] of Object.entries(raw.editExtraOptions)) {
+      const spec = normalizeOptionSpec(prop);
+      if (spec) editExtraOptions[key] = spec;
+    }
+  }
+  const editPairsOmitted = Array.isArray(raw.editPairsOmitted)
+    ? raw.editPairsOmitted.filter((v) => typeof v === "string")
+    : [];
   const durationsRaw = Array.isArray(raw.durations)
     ? raw.durations
     : (Array.isArray(caps.durations) ? caps.durations : (Array.isArray(caps.durations?.values) ? caps.durations.values : []));
@@ -689,6 +731,8 @@ function normalizeModel(raw) {
     pairs,
     defaultPair,
     options,
+    editExtraOptions,
+    editPairsOmitted,
     voices,
     operations,
     durations: durationsRaw,
@@ -726,11 +770,27 @@ function normalizeCatalogModels(rawList) {
   return models;
 }
 
-async function loadCatalog() {
+async function loadSettings() {
+  const res = await callNative("settings");
+  if (res && res.ok !== false && typeof res === "object") {
+    state.settings = res;
+  } else {
+    state.settings = null;
+  }
+  if (state.models) {
+    const preferred = state.settings?.openDesign?.model;
+    if (typeof preferred === "string" && preferred) {
+      const models = modelsForSelectedKind();
+      if (models.some((m) => m.id === preferred && m.entitled)) populateModelSelect(preferred);
+    }
+  }
+}
+
+async function loadCatalog(refresh = false) {
   let models = null;
   let source = "bundled-local";
   let note = "";
-  const res = await callNative("openDesignCatalog", false);
+  const res = await callNative("openDesignCatalog", Boolean(refresh));
   if (res && res.ok !== false && Array.isArray(res.models)) {
     const normalized = normalizeCatalogModels(res.models);
     if (normalized.length) {
@@ -741,7 +801,9 @@ async function loadCatalog() {
   }
   if (!models) {
     models = bundledModelCatalog();
-    if (res && res.code !== "E_NATIVE_METHOD" && res.code !== "E_NATIVE_UNAVAILABLE") {
+    if (refresh && res && res.ok === false) {
+      note = `catalog refresh failed (${errorText(res)}); using bundled models.json`;
+    } else if (res && res.code !== "E_NATIVE_METHOD" && res.code !== "E_NATIVE_UNAVAILABLE") {
       note = `native openDesignCatalog unavailable (${errorText(res)}); using bundled models.json`;
     } else {
       note = "using bundled models.json";
@@ -754,6 +816,8 @@ async function loadCatalog() {
   }
   state.models = { models, byKind, source, note };
   state.catalogNote = note;
+  const catalogNote = $("gen-catalog-note");
+  if (catalogNote) catalogNote.textContent = `${source}${note ? ` · ${note}` : ""}`;
   populateKindSelect();
   if (state.plan) applyPlanToForm(state.plan);
 }
@@ -813,7 +877,10 @@ function populateModelSelect(preferredId) {
       disabled: !model.entitled,
     }));
   }
+  const settingsModel = state.settings?.openDesign?.model;
   const wanted = models.find((m) => m.id === previous && m.entitled)
+    || models.find((m) => m.id === settingsModel && m.entitled)
+    || models.find((m) => m.id === bundledModels?.defaultModel && m.entitled)
     || models.find((m) => m.entitled)
     || models[0];
   select.value = wanted ? wanted.id : "";
@@ -1025,6 +1092,152 @@ function readOptionValue(key, spec) {
   return { ok: true, value: raw };
 }
 
+function sniffImageMime(bytes) {
+  if (!bytes || bytes.length < 3) return "";
+  if (bytes.length >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return "image/png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return "image/webp";
+  return "";
+}
+
+function editModeOn() {
+  return Boolean($("gen-edit-toggle")?.checked);
+}
+
+function updateEditControls(model) {
+  const kind = model ? model.kind : "";
+  const isImage = kind === "image";
+  showKindBlock("gen-edit-fields", isImage);
+  const active = isImage && editModeOn();
+  const panel = $("gen-edit-panel");
+  if (panel) panel.hidden = !active;
+  const extras = model && model.editExtraOptions && typeof model.editExtraOptions === "object"
+    ? model.editExtraOptions
+    : {};
+  const maskLabel = $("gen-mask-label");
+  if (maskLabel) maskLabel.hidden = !(active && Object.prototype.hasOwnProperty.call(extras, "mask_asset_id"));
+  const markupLabel = $("gen-markup-label");
+  if (markupLabel) markupLabel.hidden = !(active && Object.prototype.hasOwnProperty.call(extras, "markup_asset_id"));
+  const taskField = $("gen-task-field");
+  const taskSelect = $("gen-task");
+  const taskSpec = extras.task;
+  const taskValues = taskSpec && Array.isArray(taskSpec.enum)
+    ? taskSpec.enum.filter((v) => typeof v === "string" || typeof v === "number")
+    : [];
+  if (taskField) taskField.hidden = !(active && Boolean(taskSpec) && taskValues.length > 0);
+  if (taskSelect) {
+    const previous = taskSelect.value;
+    clear(taskSelect);
+    if (taskValues.length) {
+      taskSelect.appendChild(el("option", { value: "", text: "(none)" }));
+      for (const value of taskValues) {
+        taskSelect.appendChild(el("option", { value: String(value), text: String(value) }));
+      }
+      const def = taskSpec && typeof taskSpec.default === "string" && taskValues.map(String).includes(taskSpec.default)
+        ? taskSpec.default
+        : String(taskValues[0]);
+      taskSelect.value = previous && taskValues.map(String).includes(previous) ? previous : def;
+    }
+  }
+  renderStagedRefs();
+}
+
+function renderStagedRefs() {
+  const host = $("gen-ref-list");
+  if (!host) return;
+  clear(host);
+  const items = [];
+  for (const ref of state.stagedRefs) items.push({ role: "reference", ref });
+  if (state.stagedMask) items.push({ role: "mask", ref: state.stagedMask });
+  if (state.stagedMarkup) items.push({ role: "markup", ref: state.stagedMarkup });
+  if (!items.length) {
+    host.appendChild(msgNode("empty", "no staged references yet"));
+    return;
+  }
+  for (const { role, ref } of items) {
+    const digest = typeof ref.sha256 === "string" && ref.sha256 ? `${ref.sha256.slice(0, 12)}…` : "—";
+    const row = el("div", { class: "staged-ref", "data-role": role, "data-testid": "gen-ref-item" }, [
+      el("span", { class: "mono", text: `${role}: ${ref.name || ref.id || "image"}` }),
+      el("span", { class: "hint", text: ` · ${ref.mime || "?"} · ${formatBytes(Number(ref.bytes))} · ${ref.id || "—"} · sha256 ${digest}` }),
+    ]);
+    const remove = el("button", { type: "button", text: "Remove", "data-testid": "gen-ref-remove" });
+    remove.addEventListener("click", () => {
+      if (role === "reference") state.stagedRefs = state.stagedRefs.filter((r) => r !== ref);
+      else if (role === "mask") state.stagedMask = null;
+      else state.stagedMarkup = null;
+      renderStagedRefs();
+      onFormChanged();
+    });
+    row.appendChild(remove);
+    host.appendChild(row);
+  }
+}
+
+async function stageImageFile(file, role) {
+  const name = file && file.name ? file.name : "image";
+  if (!file) return;
+  if (file.size > MAX_REFERENCE_BYTES) {
+    showGenMessage("error", `reference staging failed: ${name} is ${file.size} bytes, exceeding the 15 MiB (${MAX_REFERENCE_BYTES} byte) limit`);
+    return;
+  }
+  let bytes;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } catch {
+    showGenMessage("error", `reference staging failed: could not read ${name}`);
+    return;
+  }
+  const mime = sniffImageMime(bytes);
+  if (!mime) {
+    showGenMessage("error", `reference staging failed: ${name} is not a PNG, JPEG or WebP image`);
+    return;
+  }
+  if (role === "reference") {
+    const model = selectedModel();
+    const maxRefs = model && Number.isFinite(model.maxInputImages) ? model.maxInputImages : null;
+    if (maxRefs != null && state.stagedRefs.length >= maxRefs) {
+      showGenMessage("error", `reference staging failed: ${model.id} accepts at most ${maxRefs} image references`);
+      return;
+    }
+  }
+  showGenMessage("info", `staging ${name} via native openDesignStageReference…`);
+  const res = await callNative("openDesignStageReference", bytesToBase64(bytes), name, mime);
+  if (!res || res.ok === false || typeof res.path !== "string" || !res.path) {
+    showGenMessage("error", `reference staging failed: ${errorText(res)}`);
+    announce("Reference staging failed");
+    return;
+  }
+  const staged = {
+    id: typeof res.id === "string" ? res.id : "",
+    path: res.path,
+    bytes: Number.isFinite(res.bytes) ? res.bytes : bytes.length,
+    mime: typeof res.mime === "string" && res.mime ? res.mime : mime,
+    sha256: typeof res.sha256 === "string" ? res.sha256 : "",
+    name,
+  };
+  if (role === "reference") state.stagedRefs.push(staged);
+  else if (role === "mask") state.stagedMask = staged;
+  else state.stagedMarkup = staged;
+  renderStagedRefs();
+  showGenMessage("ok", `staged ${role} ${staged.id || staged.name}`);
+  announce(`Staged ${role}`);
+  onFormChanged();
+}
+
+async function onRefFileChange(role, input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  try {
+    await stageImageFile(file, role);
+  } finally {
+    if (input) input.value = "";
+  }
+}
+
 function onModelChanged() {
   const model = selectedModel();
   const kind = model ? model.kind : "";
@@ -1038,6 +1251,7 @@ function onModelChanged() {
     else if (kind === "audio_speech") populateAudioFields(model);
     else if (kind === "3d_generations" || kind === "world_generations") populateSpatialFields(model);
   }
+  updateEditControls(model);
   buildOptionControls(model);
   renderModelMeta();
   onFormChanged();
@@ -1087,7 +1301,11 @@ function applyPlanToForm(plan) {
     populateModelSelect();
     return;
   }
-  const preferredId = plan.provider && typeof plan.provider.model === "string" ? plan.provider.model : "";
+  const settingsModel = state.settings?.openDesign?.model;
+  const settingsPreferred = typeof settingsModel === "string" && models.some((m) => m.id === settingsModel && m.entitled)
+    ? settingsModel
+    : "";
+  const preferredId = settingsPreferred || (plan.provider && typeof plan.provider.model === "string" ? plan.provider.model : "");
   populateModelSelect(preferredId);
   const model = selectedModel();
   if (!model) return;
@@ -1138,6 +1356,40 @@ function buildRequest(includeConfirm) {
         return { ok: false, error: `illegal aspect_ratio/resolution pair: ${aspect || "?"}@${resolution || "?"}` };
       }
       request.output = { aspect_ratio: aspect, resolution };
+    }
+    if (editModeOn()) {
+      const extras = model.editExtraOptions && typeof model.editExtraOptions === "object" ? model.editExtraOptions : {};
+      const refs = state.stagedRefs.map((ref) => ref.path).filter((path) => typeof path === "string" && path.length > 0);
+      if (!refs.length) return { ok: false, error: "edit mode requires at least one staged reference image" };
+      if (Number.isFinite(model.maxInputImages) && refs.length > model.maxInputImages) {
+        return { ok: false, error: `too many image references (max ${model.maxInputImages})` };
+      }
+      const omitted = new Set(Array.isArray(model.editPairsOmitted) ? model.editPairsOmitted : []);
+      if (resolution && aspect && omitted.has(`${resolution}/${aspect}`)) {
+        return { ok: false, error: `pair ${aspect}@${resolution} is not published for image edits on ${model.id}` };
+      }
+      request.references = refs;
+      if (state.stagedMask) {
+        if (!Object.prototype.hasOwnProperty.call(extras, "mask_asset_id")) {
+          return { ok: false, error: `${model.id} does not publish mask_asset_id` };
+        }
+        request.mask = state.stagedMask.path;
+      }
+      if (state.stagedMarkup) {
+        if (!Object.prototype.hasOwnProperty.call(extras, "markup_asset_id")) {
+          return { ok: false, error: `${model.id} does not publish markup_asset_id` };
+        }
+        request.markup = state.stagedMarkup.path;
+      }
+      if (Object.prototype.hasOwnProperty.call(extras, "task")) {
+        const taskSpec = extras.task;
+        const taskRaw = $("gen-task")?.value || "";
+        if (taskRaw) {
+          const allowed = taskSpec && Array.isArray(taskSpec.enum) ? taskSpec.enum.map(String) : [];
+          if (allowed.length && !allowed.includes(taskRaw)) return { ok: false, error: `task must be one of: ${allowed.join(", ")}` };
+          request.task = taskRaw;
+        }
+      }
     }
   } else if (model.kind === "video") {
     const ratio = $("gen-video-ratio")?.value || "";
@@ -1288,7 +1540,7 @@ function extractTaskResponse(res, taskId) {
 }
 
 function renderTask() {
-  const panel = $("gen-task");
+  const panel = $("gen-task-panel");
   if (!panel) return;
   clear(panel);
   if (!state.task) {
@@ -2003,16 +2255,29 @@ function renderSpatial(res) {
   host.appendChild(jsonDetails("directionSpatial() JSON", res));
 }
 
+async function ensureSnapshot() {
+  if (state.snapshot && typeof state.snapshot === "object") return true;
+  const res = await callNative("spatial");
+  if (res && res.ok === true && res.spatial && typeof res.spatial === "object") {
+    state.snapshot = res.spatial;
+    renderSnapshot();
+    return true;
+  }
+  state.snapshot = null;
+  return false;
+}
+
 async function runSpatial(options = {}) {
   const target = readSpatialTarget();
   if (!target.ok) {
     renderSpatial({ ok: false, code: "E_ARGUMENT", message: target.error });
     return;
   }
+  // Omit the snapshot key when no snapshot was read so native back-fills the live snapshot.
   const input = {
-    snapshot: state.snapshot && typeof state.snapshot === "object" ? state.snapshot : {},
     target: { width: target.width, height: target.height },
   };
+  if (state.snapshot && typeof state.snapshot === "object") input.snapshot = state.snapshot;
   if (options.touch) input.touch = options.touch;
   if (options.mode) input.mode = options.mode;
   const host = $("spatial-output");
@@ -2026,7 +2291,9 @@ async function runSpatial(options = {}) {
 }
 
 async function onRunDualsense() {
-  const mode = $("spatial-mode")?.value || "auto";
+  const selected = $("spatial-mode")?.value || "auto";
+  const mode = selected === "touch" ? "auto" : selected;
+  await ensureSnapshot();
   await runSpatial({ mode });
 }
 
@@ -2175,6 +2442,33 @@ function renderPalette() {
   }
 }
 
+function buildPixelFixture(bytes, width, height, encodedRgba) {
+  const coords = [
+    [0, 0],
+    [width - 1, 0],
+    [0, height - 1],
+    [Math.floor(width / 2), Math.floor(height / 2)],
+    [width - 1, height - 1],
+  ];
+  const points = coords.map(([x, y]) => {
+    const offset = (y * width + x) * 4;
+    return { x, y, rgba: [bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]] };
+  });
+  return {
+    width,
+    height,
+    encodedRgba,
+    points,
+    invalid: [
+      { x: -1, y: 0, kind: "out_of_bounds" },
+      { x: width, y: 0, kind: "out_of_bounds" },
+      { x: 0, y: height, kind: "out_of_bounds" },
+      { x: 0.5, y: 0, kind: "invalid_coordinate" },
+      { x: "1", y: 0, kind: "invalid_coordinate" },
+    ],
+  };
+}
+
 async function loadCoverFixture() {
   let bytes = null;
   let fixture = null;
@@ -2198,6 +2492,7 @@ async function loadCoverFixture() {
   }
   state.coverBytes = bytes;
   state.coverFixture = fixture;
+  state.pixelFixture = buildPixelFixture(bytes, 16, 16, fixture.encodedRgba);
   state.palette = paletteFromBytes(bytes, 16, 16);
   const badge = $("si-fixture");
   if (badge) {
@@ -2207,18 +2502,141 @@ async function loadCoverFixture() {
   renderPalette();
 }
 
+function buildSelfImproveFixtures() {
+  const fixtures = {
+    color: {
+      rgba8: COLOR_GOLDEN_RGBA8.map((entry) => entry.slice()),
+      goldenSha256: COLOR_GOLDEN_SHA256,
+    },
+  };
+  if (state.pixelFixture) fixtures.pixel = state.pixelFixture;
+  if (state.coverFixture) {
+    fixtures.cover = state.coverFixture;
+    fixtures.palette = state.coverFixture;
+  }
+  return fixtures;
+}
+
+function parseHistoryValue(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    try {
+      return parseHistoryValue(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+  }
+  if (value && typeof value === "object") {
+    if (Object.prototype.hasOwnProperty.call(value, "history")) return parseHistoryValue(value.history);
+  }
+  return null;
+}
+
+function trimHistory(entries) {
+  if (!Array.isArray(entries)) return [];
+  return entries.slice(-HISTORY_LIMIT);
+}
+
+function renderHistory() {
+  const host = $("si-history");
+  const badge = $("si-storage");
+  if (badge) badge.textContent = `history storage: ${state.historyStorage}`;
+  if (!host) return;
+  clear(host);
+  const entries = state.history;
+  if (!entries.length) {
+    host.appendChild(msgNode("empty", "no self-improvement history yet"));
+    return;
+  }
+  const thead = el("thead", {}, [
+    el("tr", {}, ["round", "target", "candidate", "baseline_ms", "best_ms", "guard", "kept", "reason", "guard_errors", "timestamp"].map((h) => el("th", { text: h }))),
+  ]);
+  const tbody = el("tbody", {}, entries.slice(-20).reverse().map((entry) => el("tr", {}, [
+    el("td", { text: numText(entry.round) }),
+    el("td", { class: "mono", text: stringifyValue(entry.target) }),
+    el("td", { class: "mono", text: stringifyValue(entry.candidate) }),
+    el("td", { text: numText(entry.baseline_ms) }),
+    el("td", { text: numText(entry.best_ms) }),
+    el("td", { text: entry.guard_pass === true ? "pass" : "fail" }),
+    el("td", { text: entry.kept === true ? "kept" : "rejected" }),
+    el("td", { text: stringifyValue(entry.reason) }),
+    el("td", { text: Array.isArray(entry.guard_errors) && entry.guard_errors.length ? entry.guard_errors.map(stringifyValue).join("; ") : "—" }),
+    el("td", { class: "mono", text: stringifyValue(entry.timestamp) }),
+  ])));
+  host.appendChild(el("div", { class: "table-wrap" }, [
+    el("table", { "data-testid": "si-history-table" }, [thead, tbody]),
+  ]));
+  if (state.historyStorage === "localStorage") {
+    host.appendChild(msgNode("info", "history is persisted in localStorage fallback (native selfImproveHistory/saveSelfImproveHistory unavailable)"));
+  }
+}
+
+async function loadHistory() {
+  const res = await callNative("selfImproveHistory");
+  if (res && res.ok !== false && Object.prototype.hasOwnProperty.call(res, "history")) {
+    const parsed = parseHistoryValue(res.history);
+    if (parsed || res.history === null || res.history === "") {
+      state.history = trimHistory(parsed || []);
+      state.historyStorage = "native";
+      renderHistory();
+      return state.history;
+    }
+  }
+  try {
+    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+    const parsed = parseHistoryValue(raw);
+    if (parsed) {
+      state.history = trimHistory(parsed);
+      state.historyStorage = "localStorage";
+      renderHistory();
+      return state.history;
+    }
+  } catch {
+    // localStorage may be unavailable; history simply starts empty.
+  }
+  state.history = [];
+  state.historyStorage = "localStorage";
+  renderHistory();
+  return state.history;
+}
+
+async function saveHistory(entries) {
+  const bounded = trimHistory(entries);
+  const json = JSON.stringify(bounded);
+  const res = await callNative("saveSelfImproveHistory", json);
+  if (res && res.ok !== false) {
+    state.historyStorage = "native";
+    if (Object.prototype.hasOwnProperty.call(res, "history")) {
+      const parsed = parseHistoryValue(res.history);
+      if (parsed) bounded.splice(0, bounded.length, ...trimHistory(parsed));
+    }
+    state.history = bounded;
+    return { storage: "native", ok: true };
+  }
+  try {
+    window.localStorage.setItem(HISTORY_STORAGE_KEY, json);
+    state.historyStorage = "localStorage";
+    state.history = bounded;
+    return { storage: "localStorage", ok: true };
+  } catch (error) {
+    return { storage: "none", ok: false, error: error && error.message ? error.message : String(error) };
+  }
+}
+
 async function loadSelfImproveEngine() {
   const badge = $("si-engine");
   const runBtn = $("si-run");
   const advBtn = $("si-adversarial");
   const host = $("si-strategies");
   try {
-    const mod = selfImproveEngine;
-    if (!mod || typeof mod.runSelfImprove !== "function" || typeof mod.listStrategies !== "function") {
-      throw new Error("engine module is missing required exports (runSelfImprove/listStrategies)");
+    // Lazy literal dynamic import: the rest of the page still works if the optional engine asset is absent.
+    const mod = await import("../self-improve/engine.mjs");
+    if (!mod || typeof mod.runSelfImprove !== "function" || typeof mod.listStrategies !== "function" || typeof mod.adversarialSelfTest !== "function") {
+      throw new Error("engine module is missing required exports (runSelfImprove/listStrategies/adversarialSelfTest)");
     }
     state.engine = mod;
-    state.engineError = null;
     if (badge) {
       badge.textContent = `engine: ${typeof mod.ENGINE_VERSION === "string" ? mod.ENGINE_VERSION : "ready"}`;
       badge.className = "badge ok";
@@ -2244,16 +2662,16 @@ async function loadSelfImproveEngine() {
     }
   } catch (error) {
     state.engine = null;
-    state.engineError = error && error.message ? error.message : String(error);
+    const message = error && error.message ? error.message : String(error);
     if (badge) {
-      badge.textContent = "engine: not installed";
-      badge.className = "badge";
+      badge.textContent = `engine: unavailable — ${message}`;
+      badge.className = "badge error";
     }
     if (runBtn) runBtn.disabled = true;
     if (advBtn) advBtn.disabled = true;
     if (host) {
       clear(host);
-      host.appendChild(msgNode("empty", "Self-improvement engine module (../self-improve/engine.mjs) is not present in this build yet."));
+      host.appendChild(msgNode("error", `Self-improvement engine module (../self-improve/engine.mjs) could not be loaded: ${message}`));
     }
   }
 }
@@ -2275,10 +2693,14 @@ function renderSelfTest(res) {
   }
   const ok = res.ok === true;
   host.dataset.ok = String(ok);
-  host.appendChild(msgNode(ok ? "ok" : "error", ok
-    ? "Adversarial self-test passed (fails closed on all checks)."
-    : "Adversarial self-test reported failures."));
   const checks = Array.isArray(res.checks) ? res.checks : [];
+  const skipped = checks.filter((check) => /^skipped\b/i.test(String(check?.detail || "")));
+  const okText = skipped.length
+    ? `Adversarial self-test passed with ${skipped.length} skipped check(s): ${skipped.map((check) => stringifyValue(check?.id)).join(", ")}.`
+    : "Adversarial self-test passed (fails closed on all checks).";
+  host.appendChild(msgNode(ok ? (skipped.length ? "warn" : "ok") : "error", ok
+    ? okText
+    : "Adversarial self-test reported failures."));
   if (checks.length) {
     const thead = el("thead", {}, [
       el("tr", {}, ["check", "ok", "detail"].map((h) => el("th", { text: h }))),
@@ -2307,8 +2729,8 @@ async function onAdversarialSelfTest() {
     host.appendChild(msgNode("info", "running adversarial self-test…"));
   }
   try {
-    const options = { color: COLOR_CORE };
-    if (state.coverFixture) options.fixtures = { cover: state.coverFixture, palette: state.coverFixture };
+    if (!state.coverFixture || !state.pixelFixture) await loadCoverFixture();
+    const options = { color: COLOR_CORE, fixtures: buildSelfImproveFixtures() };
     const res = await state.engine.adversarialSelfTest(options);
     renderSelfTest(res);
     announce(res && res.ok ? "Adversarial self-test passed" : "Adversarial self-test failed");
@@ -2338,6 +2760,11 @@ function renderSelfImproveSummary(result) {
   const baseline = result.baseline && typeof result.baseline === "object" ? result.baseline : {};
   const best = result.best && typeof result.best === "object" ? result.best : {};
   host.appendChild(msgNode("ok", `Self-improvement finished: kept=${numText(summary.kept)}, rejected=${numText(summary.rejected)}, guardFailures=${numText(summary.guardFailures)}`));
+  const rounds = Array.isArray(result.rounds) ? result.rounds : [];
+  if (rounds.length) {
+    const ran = rounds.map((round) => `${stringifyValue(round.candidate)} (${stringifyValue(round.target)}, ${round.kept === true ? "kept" : "reverted"})`).join(", ");
+    host.appendChild(msgNode("info", `strategies ran (${rounds.length}): ${ran}`));
+  }
   host.appendChild(el("div", { class: "kv-grid" }, [
     kv("schema", stringifyValue(result.schema)),
     kv("baseline.strategy", stringifyValue(baseline.strategy)),
@@ -2349,14 +2776,13 @@ function renderSelfImproveSummary(result) {
     kv("rejected", numText(summary.rejected)),
     kv("guardFailures", numText(summary.guardFailures)),
   ]));
-  const rounds = Array.isArray(result.rounds) ? result.rounds : [];
   if (roundsHost) {
     clear(roundsHost);
     if (!rounds.length) {
       roundsHost.appendChild(msgNode("empty", "no rounds recorded"));
     } else {
       const thead = el("thead", {}, [
-        el("tr", {}, ["round", "target", "candidate", "baseline_ms", "best_ms", "guard", "kept", "reason"].map((h) => el("th", { text: h }))),
+        el("tr", {}, ["round", "target", "candidate", "baseline_ms", "best_ms", "guard", "kept", "reason", "guard_errors"].map((h) => el("th", { text: h }))),
       ]);
       const tbody = el("tbody", {}, rounds.map((round) => el("tr", {}, [
         el("td", { text: numText(round.round) }),
@@ -2367,6 +2793,7 @@ function renderSelfImproveSummary(result) {
         el("td", { text: round.guard_pass === true ? "pass" : "fail" }),
         el("td", { text: round.kept === true ? "kept" : "reverted" }),
         el("td", { text: stringifyValue(round.reason) }),
+        el("td", { text: Array.isArray(round.guard_errors) && round.guard_errors.length ? round.guard_errors.map(stringifyValue).join("; ") : "—" }),
       ])));
       roundsHost.appendChild(el("div", { class: "table-wrap" }, [
         el("table", { "data-testid": "si-rounds-table" }, [thead, tbody]),
@@ -2380,6 +2807,7 @@ function renderSelfImproveSummary(result) {
     best: result.best,
     summary: result.summary,
     rounds: result.rounds,
+    history: result.history,
   }));
 }
 
@@ -2396,31 +2824,75 @@ async function onRunSelfImprove() {
     summaryHost.appendChild(msgNode("info", "running guarded self-improvement over cover/palette fixture…"));
   }
   try {
-    const rounds = clampInt($("si-rounds")?.value, 1, 6, 3);
+    if (!state.coverFixture || !state.pixelFixture) await loadCoverFixture();
+    const prior = await loadHistory();
+    const fixtures = buildSelfImproveFixtures();
+    const hasExtended = Boolean(fixtures.pixel && fixtures.cover && fixtures.palette);
+    const maxRounds = hasExtended ? 6 : 4;
+    const rounds = clampInt($("si-rounds")?.value, 1, maxRounds, maxRounds);
     const iterations = clampInt($("si-iterations")?.value, 1, 256, 16);
     const roundsInput = $("si-rounds");
     const iterInput = $("si-iterations");
     if (roundsInput) roundsInput.value = String(rounds);
     if (iterInput) iterInput.value = String(iterations);
-    const fixtures = state.coverFixture ? { cover: state.coverFixture, palette: state.coverFixture } : undefined;
+    let activeFixtures = fixtures;
+    let effectiveRounds = rounds;
     let effectiveIterations = iterations;
+    let note = "";
+    const droppedTargets = [];
     let result = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const options = { color: COLOR_CORE, rounds, iterations: effectiveIterations };
-      if (fixtures) options.fixtures = fixtures;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const options = {
+        color: COLOR_CORE,
+        rounds: effectiveRounds,
+        iterations: effectiveIterations,
+        history: prior,
+        fixtures: activeFixtures,
+      };
       result = await state.engine.runSelfImprove(options);
       const metricError = Boolean(
         result && result.ok === false && result.error && result.error.code === "E_METRIC"
         && /is zero/i.test(String(result.error.message || "")),
       );
       if (!metricError) break;
+      const message = String(result.error.message || "");
       if (effectiveIterations < 256) {
         effectiveIterations = Math.min(256, Math.max(effectiveIterations * 4, 64));
+        note = "Raised iterations to make the fast candidate measurable at browser clock resolution.";
+        continue;
+      }
+      const match = /(?:candidate|baseline)\s+(color|pixel|cover|palette)\b/i.exec(message)
+        || /\b(pixel|palette|cover)\b/i.exec(message);
+      const dropped = match ? match[1].toLowerCase() : "";
+      if (dropped && dropped !== "color" && activeFixtures[dropped]) {
+        const next = { color: activeFixtures.color };
+        for (const key of ["pixel", "cover", "palette"]) {
+          if (key !== dropped && activeFixtures[key]) next[key] = activeFixtures[key];
+        }
+        activeFixtures = next;
+        const eligible = 1 + (next.pixel ? 3 : 0) + (next.cover ? 1 : 0) + (next.palette ? 1 : 0);
+        effectiveRounds = Math.min(rounds, eligible);
+        droppedTargets.push(dropped);
+        const ran = ["color"].concat(next.cover ? ["cover"] : [], next.palette ? ["palette"] : []).join(" + ");
+        note = `Strategies skipped on this device (browser clock resolution is too coarse at ${effectiveIterations} iterations): ${droppedTargets.join(", ")}; ran ${ran}.`;
         continue;
       }
       break;
     }
     renderSelfImproveSummary(result);
+    if (note && result && result.ok) {
+      const summaryHost = $("si-summary");
+      if (summaryHost) summaryHost.appendChild(msgNode("info", `${note} (iterations=${effectiveIterations})`));
+    }
+    const nextHistory = parseHistoryValue(result && result.history);
+    if (nextHistory) {
+      const saved = await saveHistory(nextHistory);
+      if (!saved.ok) {
+        const host = $("si-summary");
+        if (host) host.appendChild(msgNode("error", `history save failed: ${saved.error}`));
+      }
+    }
+    renderHistory();
     announce(result && result.ok ? "Self-improvement finished" : "Self-improvement failed closed");
   } catch (error) {
     renderSelfImproveSummary({ ok: false, error: error && error.message ? error.message : String(error) });
@@ -2437,12 +2909,16 @@ async function onRunSelfImprove() {
 
 async function refreshAll() {
   setNativeBanner();
+  await safeRun(loadSettings(), "settings");
   await Promise.allSettled([
     safeRun(loadPlatforms(), "platforms"),
-    safeRun(loadCatalog(), "catalog"),
+    safeRun(loadCatalog(true), "catalog"),
     safeRun(refreshBudget(), "budget"),
     safeRun(refreshLibrary(), "library"),
     safeRun(loadSelfImproveEngine(), "self-improve engine"),
+    safeRun(loadCoverFixture(), "cover fixture"),
+    safeRun(loadHistory(), "history"),
+    safeRun(ensureSnapshot(), "spatial snapshot"),
   ]);
   if (state.plan && state.models) applyPlanToForm(state.plan);
   updateGenerateButton();
@@ -2522,11 +2998,25 @@ function initControls() {
     optionsHost.addEventListener("change", onFormChanged);
     optionsHost.addEventListener("input", onFormChanged);
   }
+  const editToggle = $("gen-edit-toggle");
+  if (editToggle) {
+    editToggle.addEventListener("change", () => {
+      updateEditControls(selectedModel());
+      onFormChanged();
+    });
+  }
+  for (const [id, role] of [["gen-ref-file", "reference"], ["gen-mask-file", "mask"], ["gen-markup-file", "markup"]]) {
+    const input = $(id);
+    if (input) input.addEventListener("change", () => { void onRefFileChange(role, input); });
+  }
+  const taskSelect = $("gen-task");
+  if (taskSelect) taskSelect.addEventListener("change", onFormChanged);
   const confirmBox = $("gen-confirm");
   if (confirmBox) confirmBox.addEventListener("change", updateGenerateButton);
 
   bindClick("gen-dry-run", onDryRun, "dry run");
   bindClick("gen-generate", onGenerate, "generate");
+  bindClick("gen-catalog-refresh", () => loadCatalog(true), "refresh catalog");
   bindClick("budget-save", onSaveBudget, "save budget");
   bindClick("budget-refresh", refreshBudget, "refresh budget");
   bindClick("library-refresh", refreshLibrary, "refresh library");
@@ -2542,6 +3032,7 @@ async function init() {
   initControls();
   buildSpatialGrid();
   setNativeBanner();
+  await safeRun(loadSettings(), "settings");
   await safeRun(loadPlatforms(), "platforms");
   await safeRun(loadCatalog(), "catalog");
   if (state.plan && state.models) applyPlanToForm(state.plan);
@@ -2550,6 +3041,8 @@ async function init() {
     safeRun(refreshLibrary(), "library"),
     safeRun(loadSelfImproveEngine(), "self-improve engine"),
     safeRun(loadCoverFixture(), "cover fixture"),
+    safeRun(loadHistory(), "history"),
+    safeRun(ensureSnapshot(), "spatial snapshot"),
   ]);
   updateGenerateButton();
 }
@@ -2559,20 +3052,26 @@ window.__rosebuttonDirection = {
   loadPlatforms,
   refreshPlan,
   loadCatalog,
+  loadSettings,
   buildRequest,
   onDryRun,
   onGenerate,
   refreshBudget,
   refreshLibrary,
   onSnapshot,
+  ensureSnapshot,
   runSpatial,
+  onRunDualsense,
   loadSelfImproveEngine,
   loadCoverFixture,
+  loadHistory,
+  buildSelfImproveFixtures,
   onRunSelfImprove,
   onAdversarialSelfTest,
   state,
   COLOR_CORE,
   COVER_PNG_BASE64,
+  COLOR_GOLDEN_SHA256,
 };
 
 if (document.readyState === "loading") {

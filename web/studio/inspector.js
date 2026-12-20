@@ -6,7 +6,7 @@
 // decodeCanvasImage touch browser image/canvas APIs only when called, never at import.
 // The color core is imported by its packaged asset-relative path: after sync the page lives
 // in assets/studio/ beside assets/rosebuttonxxt/; in Node a scratch layout mirrors that tree.
-import { formatAll, fromRgba8, parseColor, registry } from "../rosebuttonxxt/src/color/index.js";
+import { formatAll, fromRgba8 } from "../rosebuttonxxt/src/color/index.js";
 import { decodePngStraight } from "../rosebuttonxxt/xxt-png.mjs";
 
 export const IMAGE_LIMITS = Object.freeze({
@@ -599,11 +599,13 @@ async function decodePngBytesExact(bytes) {
         `Image is too large: ${error.width}x${error.height} exceeds 2048x2048 (${IMAGE_LIMITS.maxPixels} pixels).`,
       );
     }
-    return null;
+    throw new Error(`Cannot decode image: ${error && error.message ? error.message : String(error)}`);
   }
   if (!decoded) return null;
   assertPixelLimit(decoded.width, decoded.height);
-  if (!decoded.rgba || decoded.rgba.length !== decoded.width * decoded.height * 4) return null;
+  if (!decoded.rgba || decoded.rgba.length !== decoded.width * decoded.height * 4) {
+    throw new Error("Cannot decode image: the image pixels could not be read.");
+  }
   return { width: decoded.width, height: decoded.height, rgba: decoded.rgba, format: "png", decoder: "png-straight" };
 }
 
