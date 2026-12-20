@@ -108,22 +108,41 @@ r4_check_rosebutton() {
     record FAIL rosebuttonBridgeConnect "rosebutton tab not reachable"
     return 0
   fi
-  if ! ui_scroll_soft "text:Connect local bridge" "$out" down 12 >/dev/null 2>&1; then
-    r4_skip_or_fail rosebuttonBridgeConnect "Connect local bridge form absent"
-    return 0
-  fi
-  if ! r4_ui_has_id "$out" "rb-bridge-url-1"; then
-    ui_tap_selector "text:Connect local bridge" "$out" down 4 >/dev/null 2>&1 || true
+  # Mobile layout hides the bridge form inside the "More" panel (<section id="more">):
+  # open the More section first, then expand the "Connect local bridge" <details> summary.
+  ui_dump_to "$out" || true
+  opened=0
+  if r4_ui_has_id "$out" "rb-bridge-url-1"; then opened=1; fi
+  if [ "$opened" -ne 1 ]; then
+    ui_tap_selector "texteq:More" "$out" down 4 >/dev/null 2>&1 \
+      || ui_tap_selector "text:More" "$out" down 6 >/dev/null 2>&1 \
+      || true
+    sleep 0.6
+    ui_dump_to "$out" || true
+    if ! ui_scroll_soft "text:Connect local bridge" "$out" up 12 >/dev/null 2>&1; then
+      if ! ui_scroll_soft "text:Connect local bridge" "$out" down 12 >/dev/null 2>&1; then
+        # Retry opening the More panel from the bottom Sections bar, then look again.
+        ui_tap_selector "text:More" "$out" down 16 >/dev/null 2>&1 || true
+        sleep 0.6
+        ui_scroll_soft "text:Connect local bridge" "$out" up 12 >/dev/null 2>&1 \
+          || ui_scroll_soft "text:Connect local bridge" "$out" down 12 >/dev/null 2>&1 || {
+            r4_skip_or_fail rosebuttonBridgeConnect "Connect local bridge summary/form absent (More panel + details)"
+            return 0
+          }
+      fi
+    fi
+    ui_tap_selector "text:Connect local bridge" "$out" down 4 >/dev/null 2>&1 \
+      || ui_tap_selector_center "text:Connect local bridge" "$out" down 4 >/dev/null 2>&1 \
+      || true
     sleep 0.5
-    opened=0
     for t in 1 2 3 4 5 6; do
       if ui_dump_to "$out" && r4_ui_has_id "$out" "rb-bridge-url-1"; then opened=1; break; fi
       sleep 0.4
     done
-    if [ "$opened" -ne 1 ]; then
-      r4_skip_or_fail rosebuttonBridgeConnect "bridge URL/token fields absent"
-      return 0
-    fi
+  fi
+  if [ "$opened" -ne 1 ]; then
+    r4_skip_or_fail rosebuttonBridgeConnect "bridge URL/token fields absent after expanding Connect local bridge"
+    return 0
   fi
   if ! ui_scroll_soft id:rb-bridge-url-1 "$out" down 6 >/dev/null 2>&1; then
     r4_skip_or_fail rosebuttonBridgeConnect "bridge URL field not visible"
@@ -549,43 +568,26 @@ r4_check_dualsense() {
     record FAIL directionDualsenseReplay "direction page not reachable for DualSense fixture replay"
     return 0
   fi
-  if ! ui_scroll_soft id:spatial-run-dualsense "$out" down 30 >/dev/null 2>&1; then
-    r4_skip_or_fail directionDualsenseReplay "spatial-snapshot/spatial-run-dualsense absent"
-    return 0
-  fi
-  if ! r4_ui_has_id "$out" "spatial-snapshot"; then
-    if ! ui_scroll_soft id:spatial-snapshot "$out" up 6 >/dev/null 2>&1; then
+  if ! ui_scroll_to id:spatial-run-dualsense "$out" down 30 >/dev/null 2>&1; then
+    if ! ui_scroll_to id:spatial-run-dualsense "$out" up 30 >/dev/null 2>&1; then
       r4_skip_or_fail directionDualsenseReplay "spatial-snapshot/spatial-run-dualsense absent"
       return 0
     fi
   fi
-  if ! ui_scroll_soft id:spatial-snapshot "$out" up 6 >/dev/null 2>&1; then
-    r4_skip_or_fail directionDualsenseReplay "spatial-snapshot absent"
-    return 0
+  rect=""
+  if ! rect="$(ui_scroll_to id:spatial-snapshot "$out" up 10 2>/dev/null)"; then
+    rect="$(ui_scroll_to id:spatial-snapshot "$out" down 10 2>/dev/null || true)"
   fi
-  rect="$(validator uirect "$out" id:spatial-snapshot soft 2>/dev/null || true)"
-  tries=0
-  while [ "$tries" -lt 3 ]; do
-    cx="$(printf '%s' "$rect" | awk '{print $1}')"
-    cy="$(printf '%s' "$rect" | awk '{print $2}')"
-    if ! printf '%s' "$cx" | grep -Eq '^[0-9]+$' || ! printf '%s' "$cy" | grep -Eq '^[0-9]+$'; then break; fi
-    if [ "$cy" -gt $((SH * 6 / 10)) ]; then
-      ui_page_down
-      sleep 0.25
-      ui_dump_to "$out" || true
-      rect="$(validator uirect "$out" id:spatial-snapshot soft 2>/dev/null || true)"
-    elif [ "$cy" -lt 150 ]; then
-      ui_page_up_fine
-      sleep 0.25
-      ui_dump_to "$out" || true
-      rect="$(validator uirect "$out" id:spatial-snapshot soft 2>/dev/null || true)"
-    else
-      break
-    fi
-    tries=$((tries + 1))
-  done
   cx="$(printf '%s' "$rect" | awk '{print $1}')"
   cy="$(printf '%s' "$rect" | awk '{print $2}')"
+  if printf '%s' "$cx" | grep -Eq '^[0-9]+$' && printf '%s' "$cy" | grep -Eq '^[0-9]+$' && [ "$cy" -lt 150 ]; then
+    ui_page_up_fine
+    sleep 0.25
+    ui_dump_to "$out" || true
+    rect="$(validator uirect "$out" id:spatial-snapshot strict 2>/dev/null || true)"
+    cx="$(printf '%s' "$rect" | awk '{print $1}')"
+    cy="$(printf '%s' "$rect" | awk '{print $2}')"
+  fi
   if ! printf '%s' "$cx" | grep -Eq '^[0-9]+$' || ! printf '%s' "$cy" | grep -Eq '^[0-9]+$'; then
     record FAIL directionDualsenseReplay "spatial-snapshot button bounds not resolvable"
     return 0
@@ -811,6 +813,9 @@ try {
     r4_skip_or_fail studioShareTap "Share control absent after mock generation"
     return 0
   fi
+  # Query the SEND targets once so a single-target guest (which auto-launches that target instead
+  # of showing a chooser, e.g. com.android.bips/.ImagePrintActivity on the bare ROM) is accepted.
+  SHARE_TARGET_PKGS="$(rom_timeout 20 shell 'cmd package query-activities -a android.intent.action.SEND -t image/png --brief 2>/dev/null' 2>/dev/null | tr -d '\r' | grep -oE '[A-Za-z0-9_.]+/\.[A-Za-z0-9_.$]+' | cut -d/ -f1 | sort -u | tr '\n' ' ' || true)"
   if ! ui_tap_selector "texteq:Share" "$out" down 8 >/dev/null 2>&1; then
     r4_skip_or_fail studioShareTap "Share control not tappable"
     return 0
@@ -821,6 +826,15 @@ try {
     if printf '%s' "$resumed" | grep -Eqi 'ResolverActivity|ChooserActivity|IntentResolver|intentresolver'; then
       chooser=1; chooser_line="$resumed"; break
     fi
+    for _share_pkg in ${SHARE_TARGET_PKGS:-}; do
+      case "$_share_pkg" in
+        dev.rosebutton.apk|android|com.android.intentresolver) continue ;;
+      esac
+      if printf '%s' "$resumed" | grep -q "${_share_pkg}/"; then
+        chooser=1; chooser_line="$resumed (SEND target ${_share_pkg})"; break
+      fi
+    done
+    [ "$chooser" -eq 1 ] && break
     if ! ui_dump_to "$out"; then continue; fi
     if validator uihas "$out" "Share media" "Complete action using" "No apps can perform this action" "Open with" >/dev/null 2>&1; then
       chooser=1; chooser_line="$resumed"; break
@@ -843,7 +857,7 @@ try {
       if printf '%s' "$resumed" | grep -q 'dev\.rosebutton\.apk'; then back_ok=1; break; fi
     done
     if [ "$back_ok" -eq 1 ]; then
-      record PASS studioShareTap "chooser/resolver started: $(printf '%s' "$chooser_line" | cut -c1-170); BACK resumed app"
+      record PASS studioShareTap "share target/chooser started: $(printf '%s' "$chooser_line" | cut -c1-170); BACK resumed app"
     else
       record FAIL studioShareTap "chooser opened but app not resumed after BACK: $(printf '%s' "$resumed" | cut -c1-170)"
     fi
@@ -873,6 +887,13 @@ try {
 # 6. studio tab: catalog refresh + openDesign.model default override survives save+reload.
 r4_check_catalog() {
   local out="$DUMP"
+  local _cat_resumed=""
+  # A share target/chooser from the previous check may still be in front; return to the app.
+  _cat_resumed="$(r4_resumed_line)"
+  if ! printf '%s' "$_cat_resumed" | grep -q 'dev\.rosebutton\.apk'; then
+    rom_timeout 30 shell am start -W -n dev.rosebutton.apk/.MainActivity >/dev/null 2>&1 || true
+    sleep 1.2
+  fi
   local expr_arm="$R4_DIR/r4-cat-arm.js" out_arm="$R4_DIR/r4-cat-before.json"
   local expr_wait="$R4_DIR/r4-cat-wait.js" out_wait="$R4_DIR/r4-cat-after.json"
   local expr_reload="$R4_DIR/r4-studio-reload.js" out_reload="$R4_DIR/r4-studio-reload.json"
@@ -1111,6 +1132,12 @@ else
   r4_check_dualsense
   r4_check_share
   r4_check_catalog
+fi
+
+# Refresh the copied host-fixture request log so share/generate requests from these checks are
+# included in the evidence snapshot.
+if [ -n "${FIXTURE_LOG_FILE:-}" ] && [ -f "${FIXTURE_LOG_FILE:-}" ] && [ -n "${FIXTURE_LOG_EVIDENCE:-}" ]; then
+  cp -f "$FIXTURE_LOG_FILE" "$FIXTURE_LOG_EVIDENCE" 2>/dev/null || true
 fi
 
 :
