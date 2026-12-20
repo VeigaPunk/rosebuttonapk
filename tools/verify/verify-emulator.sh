@@ -3445,13 +3445,25 @@ else
         done
       fi
       if [ "$SP_OK" -eq 1 ]; then
-        ui_scroll_soft "text:window_ms: 350" "$DUMP" down 4 >/dev/null 2>&1 || true
-        ui_dump_to "$DUMP" || true
-        SP_OUT="$(validator bridgeSpatial "$DUMP" 350 2>&1)" || SP_OUT=""
+        # The dump that matched window_ms: 350 already has the spatial panel visible; do NOT
+        # scroll with a selector containing a colon in the value (selector parsing splits on the
+        # first colon, so "text:window_ms: 350" never matches and would scroll past the panel into
+        # the profile/command sections, breaking both this validation and the following press check).
+        if ! grep -q 'resource-id="spatial-output"' "$DUMP" 2>/dev/null; then
+          ui_scroll_soft id:spatial-output "$DUMP" down 2 >/dev/null 2>&1 || ui_scroll_soft id:spatial-output "$DUMP" up 2 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+        fi
+        SP_OUT="$(validator bridgeSpatial "$DUMP" 350 2>&1 || true)"
+        if ! printf '%s' "$SP_OUT" | grep -q '^ok ' && printf '%s' "$SP_OUT" | grep -q 'missing tilt'; then
+          # Badge row wrapped: nudge up slightly until the first (tilt) badge is visible too.
+          ui_scroll_soft "text:flat" "$DUMP" down 2 >/dev/null 2>&1 || ui_scroll_soft "text:flat" "$DUMP" up 2 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          SP_OUT="$(validator bridgeSpatial "$DUMP" 350 2>&1 || true)"
+        fi
         if printf '%s' "$SP_OUT" | grep -q '^ok '; then
           record PASS bridgeUiSpatial "$SP_OUT (fresh /frame posts=${SP_FRAMES})"
         else
-          record FAIL bridgeUiSpatial "${SP_OUT:-spatial output invalid}"
+          record FAIL bridgeUiSpatial "${SP_OUT:-spatial output invalid} (fresh /frame posts=${SP_FRAMES})"
         fi
       elif [ "$SP_TAPPED" -eq 1 ]; then
         record FAIL bridgeUiSpatial "spatial output did not show window_ms: 350 (fresh /frame posts=${SP_FRAMES})"
@@ -3466,7 +3478,7 @@ else
     # The press-output card is often clipped at the viewport edge; scroll to its summary before
     # validating, and never retap an already-armed press (a second press after 750 ms fires the
     # long action, leaving the release with no action).
-    if ui_scroll_to id:press-run "$DUMP" down 30 >/dev/null 2>&1; then
+    if ui_scroll_to id:press-run "$DUMP" down 30 >/dev/null 2>&1 || ui_scroll_to id:press-run "$DUMP" up 40 >/dev/null 2>&1; then
       ARM_OK=0
       RELEASE_OK=0
       ACTION_OK=0
@@ -3489,12 +3501,30 @@ else
         # A press-output card is already rendered: never retap while event=press.
         cp -f "$DUMP" "$WORK_DIR/press-arm.xml" 2>/dev/null || true
       else
-        # Dispatch arm exactly once; polling alone decides the outcome (no second tap that
-        # could turn a slow first press into the long action).
-        ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null || true
-        PRESS_STATE=""
-        for _w in 1 2 3 4 5 6 7 8; do
-          sleep 0.45
+        # Arm deterministically: ensure event=press, resolve press-run bounds right before the
+        # tap, poll pressState; retry the arm once only if no press-output card rendered after
+        # ~2s (after first checking the card is not merely scrolled out of the dump). Never
+        # retap once a press is present.
+        for _arm_try in 1 2; do
+          ui_dismiss_ime
+          ui_dump_to "$DUMP" || true
+          if ! validator uiattr "$DUMP" press-event text press >/dev/null 2>&1; then
+            ui_select_option press-event press "$DUMP" >/dev/null 2>&1 || true
+            sleep 0.35
+          fi
+          if ! validator uiattr "$DUMP" press-control text cross >/dev/null 2>&1; then
+            ui_set_text_retry id:press-control cross "$DUMP" down 6 1 2 >/dev/null 2>&1 || true
+          fi
+          ui_tap_selector_center id:press-run "$DUMP" down 10 >/dev/null 2>&1 || true
+          PRESS_STATE=""
+          for _w in 1 2 3 4 5; do
+            sleep 0.45
+            ui_dump_to "$DUMP" || true
+            PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
+            if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
+          done
+          if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
+          ui_scroll_soft id:press-output "$DUMP" down 3 >/dev/null 2>&1 || ui_scroll_soft id:press-output "$DUMP" up 3 >/dev/null 2>&1 || true
           ui_dump_to "$DUMP" || true
           PRESS_STATE="$(validator pressState "$DUMP" 2>&1 || true)"
           if printf '%s' "$PRESS_STATE" | grep -q '^ok present '; then break; fi
