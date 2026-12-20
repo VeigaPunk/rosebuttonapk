@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '../..');
-const DEFAULT_EVIDENCE = '/fast/scratch/rosebuttonapk/evidence/assets-verify.json';
+const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r4/evidence/assets-verify.json';
 const SCHEMA = 'rosebutton.verify.assets.v1';
 
 const REQUIRED_PAGES = [
@@ -407,8 +407,13 @@ function extractImportSpecifiers(jsSource) {
   let m;
   const staticRe = /\b(?:import|export)\s*(?:[^'";]*?from\s*(?!=))?['"]([^'"]+)['"]/g;
   while ((m = staticRe.exec(code))) add(m[1]);
-  const dynamicRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
-  while ((m = dynamicRe.exec(code))) add(m[1]);
+  const dynamicRe = /\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/g;
+  while ((m = dynamicRe.exec(code))) {
+    // Static template literals are resolvable paths; interpolation (${...}) is a computed
+    // specifier and is not treated as a literal missing file.
+    if (m[1].includes('${')) continue;
+    add(m[1]);
+  }
   return specs;
 }
 

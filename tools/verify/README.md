@@ -2,14 +2,19 @@
 
 Zero-dependency verification scripts for the integrated `rosebuttonapk` repository
 (Android APK baseline + host DualSense bridge + round-2 surfaces). Scripts are read-only with
-respect to repository sources: outputs go under `/fast/scratch/rosebuttonapk/evidence/` and
-scratch files under `/fast/scratch/rosebuttonapk/tmp/`.
+respect to repository sources: round-4 default outputs go under `/fast/scratch/rbx-r4/evidence/`
+and scratch files under `/fast/scratch/rbx-r4/tmp/` (each script's `--evidence` / env overrides
+remain; surviving round-3 evidence is under `/fast/scratch/rbx-r3/evidence/`).
+Round-4 release identity is 0.3.1 (`versionCode 6`, `dist/rosebuttonapk-0.3.1-release.apk`,
+budget ≤ 700,000 B, final bytes/sha pending L6 build); 0.3.0 (`versionCode 5`, 652,390 B) is the
+previous release.
 
 Run from the repository root after integration:
 
 ```sh
-node tools/verify/verify-host.mjs        # host gates: bridge tests, self-improve, profile, sync-assets, gradle, APK, fixtures, spatial CLI, image verify, release APK
-node tools/verify/verify-assets.mjs      # offline WebView assets + static server check (WebSurfaces)
+node tools/verify/verify-host.mjs        # host gates: bridge tests, self-improve, profile, sync-assets, gradle, APK, fixtures, spatial CLI, image verify, release APK (round 4 adds assets/xxt-browser/direction-media; final check count from merged code)
+node tools/verify/verify-assets.mjs      # offline WebView assets + static server check (17 checks, missing assets FAIL)
+node tools/verify/verify-direction-media.mjs  # direction catalog / mock AMR matrix / media parity (+ round-4 edit/signed-upload)
 tools/verify/verify-emulator.sh          # isolated andypip vanilla ROM end-to-end verification
 node tools/verify/verify-image.mjs       # offline image/fixture/colour/mock-AMR gate (also run by verify-host)
 node tools/verify/verify-live-dualsense.mjs --bridge-port 5190   # optional read-only live DualSense relay (hardware-gated)
@@ -38,8 +43,8 @@ node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]
 ```
 
 Default root is resolved from the script location (`tools/verify/../..`), default
-evidence is `/fast/scratch/rosebuttonapk/evidence/host-verify.json`. Gradle/self-improve
-scratch defaults under `/fast/scratch/rosebuttonapk/tmp/` and honors `RBAPK_TMP` when set.
+evidence is `/fast/scratch/rbx-r4/evidence/host-verify.json`. Gradle/self-improve
+scratch defaults under `/fast/scratch/rbx-r4/tmp/` and honors `RBAPK_TMP` when set.
 
 Checks (in order):
 
@@ -47,10 +52,10 @@ Checks (in order):
 |---|---|---|
 | `dualsenseBridgeTests` | `node --test --test-reporter=tap tools/dualsense-bridge/test/*.test.mjs`; requires TAP summary with tests > 0, pass > 0, fail = 0, cancelled = 0 | `SKIP` if `tools/dualsense-bridge` absent; `FAIL` if present without tests |
 | `selfImproveTests` | `node --test --test-reporter=tap tools/selfimprove/test/*.test.mjs`; same TAP requirements | `SKIP` if `tools/selfimprove` is absent; `FAIL` if the slice exists without `test/*.test.mjs` |
-| `selfImproveSelftest` | `node tools/selfimprove/run.mjs --selftest --out <scratch>/selfimprove-out` (cwd scratch, timeout 180 s); requires exit 0, parseable JSON summary with `ok:true`, `schema` starting `rosebutton.selfimprove.`, >= 10 all-pass checks including adversarial ids matching golden/tamper/throw/timeout/nonfinite/metric/adversarial | `SKIP` if `tools/selfimprove/run.mjs` absent |
+| `selfImproveSelftest` | `node tools/selfimprove/run.mjs --selftest --require-isolation --out <scratch>/selfimprove-out` (cwd scratch, timeout 180 s); `--require-isolation` makes run.mjs exit 3 if bwrap is unavailable/fails its probe; requires exit 0, parseable JSON summary with `ok:true`, `schema` starting `rosebutton.selfimprove.`, >= 10 all-pass checks including adversarial ids matching golden/tamper/throw/timeout/nonfinite/metric/adversarial; records `isolation_enforced: true` (and checks any reported `isolation` field equals `bwrap`) | `SKIP` if `tools/selfimprove/run.mjs` absent |
 | `profileCheck` | `node tools/profile-check.mjs profiles/android.toml --json` (must exit 0 and emit JSON with `ok !== false`) | `SKIP` if checker absent |
 | `syncAssetsCheck` | `node tools/sync-assets.mjs --check` (requires python3 + fontTools for the deterministic font subset, and rosebutton's node_modules with vite/typescript/rolldown for the fresh build + JS minify) | `SKIP` if script absent |
-| `gradleBuild` | `ANDROID_HOME=/home/vgpnk/Android/Sdk TMPDIR=/fast/scratch/rosebuttonapk/tmp/verify/gradle ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain` (timeout 900 s) | `FAIL` if `gradlew` missing |
+| `gradleBuild` | `ANDROID_HOME=/home/vgpnk/Android/Sdk TMPDIR=/fast/scratch/rbx-r4/tmp/verify/gradle ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain` (timeout 900 s) | `FAIL` if `gradlew` missing |
 | `androidUnitTests` | parses `app/build/test-results/testDebugUnitTest/TEST-*.xml`; requires executed tests (`tests - skipped`) > 0 and 0 failures/errors; if round-2 production files exist, also requires `SpatialTest` (`Spatial.kt`), `OpenDesign*Test` (`OpenDesignModels.kt`) and `Settings*Test` (`Settings.kt`) suites | `FAIL` if gradle failed, no results, or required suites missing |
 | `apkExists` | `app/build/outputs/apk/debug/app-debug.apk` exists and non-empty | `FAIL` |
 | `apkBadging` | `aapt2 dump badging` requires package `dev.rosebutton.apk`, `minSdkVersion:'29'`, `targetSdkVersion:'36'` | `FAIL` |
@@ -59,16 +64,21 @@ Checks (in order):
 | `fixtureParityCli` | host bridge CLI `parse-input @fixtures/<name> --calibration @fixtures/calibration.hex --json` (requires `ok:true`, `count:50`, input + full physics) for `rest`, `touch-two`, `cross-pressed`, `left-stick-up`, `r2-half`, `nose-up-60`, `pitch-roll-30-45`; plus single-hex `parse-input <rest line1> --calibration @fixtures/calibration.hex --json` (`ok:true`, `count:1`) | `SKIP` if bridge CLI absent |
 | `spatialFixturesParity` | when `fixtures/spatial/expected.json` exists: runs bridge CLI `spatial --input @fixtures/<name>.hex --calibration @fixtures/calibration.hex --json` for all 39 report fixtures and compares `text` exactly + snapshot fields with tolerance 1e-9 (extra top-level `extensions` allowed; unexpected fields rejected); also asserts 39 fixtures/golden entries match 1:1 | `SKIP` if `fixtures/spatial/expected.json` absent on base; `FAIL` if `tools/dualsense-bridge/src/spatial.mjs` exists without golden, or golden exists but CLI missing |
 | `commandGrammarCli` | bridge CLI `command "rumble 200 120 100" --json` (48 B USB / 78 B BT frames, flags, interpretation, args/duration) and `command "rumble 999 0 100" --json` (exit 1, JSON `{ok:false, code:"E_RANGE", message}`) | `SKIP` if bridge CLI absent |
-| `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls, 12 checks); requires exit 0 and evidence `ok:true` with `counts.fail === 0`, `counts.skip === 0`, `counts.pass >= 8` | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
-| `releaseApkExists` | `dist/rosebuttonapk-0.2.2-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
+| `imageVerify` | `node tools/verify/verify-image.mjs --root <root> --evidence <evidence-dir>/image-verify.json` (offline mode, zero paid calls, 13 checks incl. `imageEditsDryRun`); requires exit 0 and evidence `ok:true` with `counts.fail === 0`, `counts.skip === 0`, `counts.pass >= 13`, and `checks` contains `imageEditsDryRun` PASS | `SKIP` if `tools/verify/verify-image.mjs` absent; `FAIL` otherwise |
+| `releaseApkExists` | `dist/rosebuttonapk-0.3.1-release.apk` (or `RBAPK_RELEASE_APK`) exists and non-empty; records bytes + SHA-256 | `SKIP` when absent unless `REQUIRE_RELEASE=1` or an explicit `RBAPK_RELEASE_APK` was given (then `FAIL`) |
 | `releaseApkSignature` | `apksigner verify --verbose --print-certs --min-sdk-version 29 <apk>`; exit 0, v2 or v3 scheme verified true, signer DN present and not `Android Debug`, records public DN + cert SHA-256 | `SKIP` when no release APK; `FAIL` if release present but tool/signature fails |
 | `releaseApkZipalign` | `zipalign -c -v 4 <apk>` exit 0 | `SKIP` when no release APK |
-| `releaseApkBadging` | `aapt2 dump badging` on release APK: package `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity`, no `application-debuggable`, versionCode 4 / versionName 0.2.2, permissions only `INTERNET` | `SKIP` when no release APK |
+| `releaseApkBadging` | `aapt2 dump badging` on release APK: package `dev.rosebutton.apk`, minSdk 29, targetSdk 36, launchable `MainActivity`, no `application-debuggable`, versionCode 6 / versionName 0.3.1, permissions `INTERNET` + `TRANSMIT_IR` (previous 0.3.0: versionCode 5 / 0.3.0) | `SKIP` when no release APK |
+| `assetsVerify` | `node tools/verify/verify-assets.mjs --root <root> --evidence <evidence-dir>/assets-verify.json`; requires exit 0 and evidence `ok:true`, `counts.fail === 0`, `counts.pass > 0` (**17/17** checks; missing assets are **FAIL**, not SKIP/exit 0; required pages include `direction`) | `SKIP` if script absent |
+| `xxtBrowserVerify` | `node tools/verify/verify-xxt-browser.mjs --root <root> --evidence <evidence-dir>/xxt-browser-verify.json`; requires exit 0 and evidence `ok:true`, `counts.fail === 0`, `counts.pass > 0` (**21/21** checks); `SKIP` only when Chromium is absent (exit 2 preflight) | `SKIP` if script absent |
+| `directionCatalog` / `mediaMockMatrix` / `imageEditsDryRun` / `signedUploadLoopback` / `mediaParity` | direction/media gate via `verify-direction-media.mjs` (5 checks: catalog, mock AMR matrix 28/28 dry-runs, explicit `/images/edits` dry-run, signed-PUT upload loopback, host/portable media parity) | `SKIP` if script absent |
 
 Evidence JSON (`rosebutton.verify.host.v2`, additive over v1) contains `ok`, `counts`,
 every check's `status`/`detail` (with command, exit code, duration and clipped output on
 failure), `artifacts` (`image_verify`, `release_apk`) and a human `summary` array.
-The human summary is also printed to stdout. Release checks never print keystore
+The human summary is also printed to stdout (`verify-host.mjs` runs **30 checks** in the
+full offline configuration: the 26 original ids plus `assetsVerify`, `xxtBrowserVerify`,
+`imageEditsDryRun`, and `signedUploadLoopback`). Release checks never print keystore
 passwords; only the public certificate DN/digest are recorded.
 
 ## `verify-image.mjs`
@@ -80,7 +90,7 @@ node tools/verify/verify-image.mjs [--root <dir>] [--evidence <path>] [--fixture
 
 Default mode is **offline**: zero network (except a loopback `127.0.0.1:0` mock AMR
 server), zero paid calls, zero file writes outside the evidence JSON. Default evidence
-is `/fast/scratch/rosebuttonapk/evidence/image-verify.json`, fixtures are
+is `/fast/scratch/rbx-r4/evidence/image-verify.json`, fixtures are
 `fixtures/image/` (`golden.json`, `catalog-flare.json`, `apple.png`, `small-rgba.png`,
 `small-palette-trns.png`, `small-rgb16.png`, `interlaced.png`; provenance in
 `fixtures/image/README.md`).
@@ -127,9 +137,10 @@ Offline checks:
 - `secretScan`: evidence must not contain the sentinel token, `Bearer ...`, or
   `sk-...` keys.
 
-The offline gate currently runs **12 checks** (`verify-host` requires pass >= 8,
-fail === 0, skip === 0); `--live-free` adds one more check (SKIP when credentials are
-unset; 13 checks total).
+The offline gate currently runs **13 checks** (including `imageEditsDryRun`: explicit
+`/images/edits` fixture + bundled upscale/reference dry-runs; `verify-host` requires
+pass >= 13, fail === 0, skip === 0, and `imageEditsDryRun` PASS); `--live-free` adds
+one more check (SKIP when credentials are unset; 14 checks total).
 
 Optional modes (never part of the default gate):
 
@@ -186,7 +197,7 @@ and the emulator no longer needs the 6+ GB data-partition headroom),
 Isolation defaults: emulator `5730/5731`, private adb server `15730`, host forward
 `5190` -> guest `5190`, reserved relay port `5189` (validated for distinctness and
 forbidden-set membership, not bound by this script), state
-`/fast/scratch/rosebuttonapk/tmp/verify-andypip-state`, instance
+`/fast/scratch/rbx-r4/tmp/verify-andypip-state`, instance
 `rosebuttonapk-verify`. Forbidden ports (live demo `5590/5037`, parent instance
 `5582/5583/15042`, AVD `5554/5555`, plus `5037`) are rejected before boot; emulator
 port must be even; all host ports must be distinct and free (fail-closed `ss`
@@ -291,7 +302,7 @@ placeholder until the run completes, then:
     are released, `andypip-rom status` reports `state stopped`, and no emulator/qemu
     process remains for the instance directory.
 
-Outputs under `/fast/scratch/rosebuttonapk/evidence/` (suffixed with `-<label>` when
+Outputs under `/fast/scratch/rbx-r4/evidence/` (or `--evidence-dir`; suffixed with `-<label>` when
 `--label` is used):
 
 - `emulator-verify.json` (`rosebutton.verify.emulator.v2`: `ok`, `counts`, `checks`,
@@ -310,20 +321,38 @@ Outputs under `/fast/scratch/rosebuttonapk/evidence/` (suffixed with `-<label>` 
 written by the trap on any early exit, and temporary files under
 `.../tmp/verify/emulator-run.*` are removed.
 
+## `verify-direction-media.mjs`
+
+```sh
+node tools/verify/verify-direction-media.mjs [--evidence <json-path>]
+```
+
+Runs the direction/media gate (**5 checks**): `directionCatalog` (6-platform target catalog
+vs live/synced ytchan, `sync --check`), `mediaMockMatrix` (mock AMR full dry-run matrix 28
+models / 8 kinds, budget refusal, pre-submit ledger / `outcome_unknown` stop gate, zero
+external POSTs), `imageEditsDryRun` (explicit `POST /api/v1/media/images/edits` dry-run for
+`gpt-image-2.6-flare` with reference/mask/markup local upload slots; mask without reference
+rejected `E_ARGUMENT`), `signedUploadLoopback` (loopback create -> signed PUT with no
+Authorization/Idempotency-Key -> commit -> edit submit; PUT bytes/sha256 match and the submit
+body replaces `$upload:` with the committed asset id), and `mediaParity` (device portable
+`media verify` vs host `media verify` on real fixtures, overlapping checks; SKIP when
+ytchan/ffmpeg absent). Default evidence is
+`/fast/scratch/rbx-r4/evidence/direction-media-verify.json`; measured 5/5 PASS.
+
 ## `verify-assets.mjs`
 
 ```sh
 node tools/verify/verify-assets.mjs [--root <dir>] [--assets-dir <dir>] [--evidence <json-path>]
 ```
 
-Owned by WebSurfaces (not modified here). Default assets directory is
+Default assets directory is
 `<root>/app/src/main/assets`; default evidence is
-`/fast/scratch/rosebuttonapk/evidence/assets-verify.json`. If the assets directory
-does not exist the script records `SKIP` and exits `0`. When it exists it checks:
+`/fast/scratch/rbx-r4/evidence/assets-verify.json`. Missing assets now record **`FAIL`**
+(previously SKIP/exit 0). The gate runs **17 checks** (17/17 baseline). Checks:
 
 - required pages `rosebutton/index.html`, `rosebuttonxxt/index.html`,
-  `bridge/index.html` (plus round-2 studio/self-improve pages as added by
-  WebSurfaces) exist and are non-empty;
+  `bridge/index.html`, `studio/index.html`, and `direction/index.html` (required `direction`
+  page) exist and are non-empty;
 - referenced local scripts/imports/stylesheets/images/icons/manifests/fonts resolve
   (HTML `src`/`href`/`srcset`, CSS `url()`/`@import`, JS static/dynamic imports);
 - the xxt page imports at least one non-empty `rosebuttonxxt/src/**` JS module;
@@ -367,14 +396,16 @@ a mock same-origin `/opendesign/generated/<id>` route mapped to
 - studio page inspector sampling (`studioSamplePixel`, file inputs and generated
   image handoff under `studio/index.html` with straight-alpha RGBA parity);
 - invalid/traversal handoff ids fall back to `sample.png`; no page exceptions.
-  The gate currently runs **21 checks** (round 5 expanded it from 14).
+  The gate currently runs **21 checks** (round 5 expanded it from 14). Round-4 baseline
+  evidence remains `/fast/scratch/rbx-r3/probe/R05ApkVerifyHarness/out/xxt-browser-verify.json`.
 
-Default evidence is `/fast/scratch/rosebuttonapk/evidence/xxt-browser-verify.json`
+Default evidence is `/fast/scratch/rbx-r4/evidence/xxt-browser-verify.json`
 (schema `rosebutton.verify.xxt-browser.v1`); temporary Chromium profiles are created
-under `$RBAPK_TMP` (default `/fast/scratch/rosebuttonapk/tmp`) and removed on exit.
+under `$RBAPK_TMP` (default `/fast/scratch/rbx-r4/tmp`) and removed on exit. Surviving r3
+21/21 evidence: `/fast/scratch/rbx-r3/probe/R05ApkVerifyHarness/out/xxt-browser-verify.json`.
 Exit codes: `0` PASS, `1` FAIL (including caught runtime failures), `2` CLI usage or
-missing Chromium/assets preflight error. This browser check is standalone
-and not part of the default `verify-host`/`verify-image` gates.
+missing Chromium/assets preflight error. `verify-host.mjs` invokes it under the
+`xxtBrowserVerify` check id (21/21 PASS measured; the full host gate is 30 checks).
 
 ## Notes
 
@@ -383,6 +414,11 @@ and not part of the default `verify-host`/`verify-image` gates.
 - The scripts never edit source files. Gradle writes its normal `app/build` and
   `.gradle` outputs; everything else is written only to the evidence/scratch paths
   above.
+- `verify-direction-media.mjs` runs five checks (`directionCatalog`, `mediaMockMatrix`,
+  `imageEditsDryRun`, `signedUploadLoopback`, `mediaParity`); measured 5/5 PASS. Historical
+  baseline 3/3 evidence: `/fast/scratch/rbx-r4/baseline/direction-media-verify.json`.
+- `verify-xxt-browser.mjs` required non-pass evidence: surviving r3 21/21 at
+  `/fast/scratch/rbx-r3/probe/R05ApkVerifyHarness/out/xxt-browser-verify.json`.
 - `verify-live-dualsense.mjs` also supports `--replay-hex <file>` for
   hardware-free testing of the relay/reference comparison against a fixture file; it
   also validates `/state.spatial` against `/spatial.spatial` within 1e-9.
@@ -402,5 +438,8 @@ and not part of the default `verify-host`/`verify-image` gates.
   + attached device) and never run in default host/emulator gates. Live DualSense
   verification is read-only: it never writes hidraw output or sends `/command` to a
   live controller.
+- `verify-assets.mjs` accepts dynamic `import(...)` specifiers wrapped in `'`, `"`, or
+  backtick template literals (rolldown minifies `import("../self-improve/engine.mjs")` to
+  backticks); `self-improve/engine.mjs` stays a required direction import.
 - `verify-emulator.sh` writes a small temporary validation helper under
-  `/fast/scratch/rosebuttonapk/tmp/verify/emulator-run.*/` and removes it on exit.
+  `/fast/scratch/rbx-r4/tmp/verify/emulator-run.*/` (or `RBAPK_TMP`) and removes it on exit.

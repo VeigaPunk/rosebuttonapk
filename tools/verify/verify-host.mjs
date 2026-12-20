@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Host-side verification gate for rosebuttonapk.
 // Zero dependencies, Node 24 ESM. Never edits repository sources; writes only the
-// evidence JSON (default /fast/scratch/rosebuttonapk/evidence/host-verify.json) and
-// the Gradle TMPDIR scratch directory. Gradle itself writes its normal build outputs.
+// evidence JSON (default /fast/scratch/rbx-r4/evidence/host-verify.json) and
+// scratch directories under /fast/scratch/rbx-r4/tmp (or RBAPK_TMP). Gradle itself
+// writes its normal build outputs.
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,23 +13,22 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
-const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r3/evidence/host-verify.json';
-const SCRATCH_BASE = process.env.RBAPK_TMP || '/fast/scratch/rbx-r3/tmp';
+const DEFAULT_EVIDENCE = '/fast/scratch/rbx-r4/evidence/host-verify.json';
+const SCRATCH_BASE = process.env.RBAPK_TMP || '/fast/scratch/rbx-r4/tmp';
 const GRADLE_TMPDIR = path.join(SCRATCH_BASE, 'verify', 'gradle');
 const SELFIMPROVE_TMPDIR = path.join(SCRATCH_BASE, 'verify', 'selfimprove-tmp');
 const DEFAULT_ANDROID_HOME = '/home/vgpnk/Android/Sdk';
 const GRADLE_TIMEOUT_MS = 900_000;
 const BRIDGE_CLI_REL = 'tools/dualsense-bridge/bin/rosebutton-dualsense-bridge.mjs';
-const RELEASE_APK_REL = 'dist/rosebuttonapk-0.3.0-release.apk';
-const EXPECTED_RELEASE_VERSION_CODE = '5';
-const EXPECTED_RELEASE_VERSION_NAME = '0.3.0';
+const RELEASE_APK_REL = 'dist/rosebuttonapk-0.3.1-release.apk';
+const EXPECTED_RELEASE_VERSION_CODE = '6';
+const EXPECTED_RELEASE_VERSION_NAME = '0.3.1';
 const RELEASE_SIZE_BUDGET = 700_000;
 const BASELINE_0_2_2_BYTES = 523_269;
 const EXPECTED_RELEASE_PERMISSIONS = [
   'android.permission.INTERNET',
   'android.permission.TRANSMIT_IR',
 ];
-const DEFAULT_ROSEBUTTON_SYNC_DIR = '/fast/scratch/rbx-r3/rosebutton-sync';
 
 const checks = [];
 const summaryLines = [];
@@ -36,7 +36,7 @@ let root = DEFAULT_ROOT;
 let evidencePath = DEFAULT_EVIDENCE;
 
 function usage() {
-  return `usage: node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]\n\nRuns host-side rosebuttonapk verification gates and writes a JSON + human summary.\nOptional slices (bridge tool, profile checker, asset sync, bridge CLI, self-improve, direction/media, spatial direction, image verify) are reported as SKIP when absent. Release APK checks run when dist/rosebuttonapk-0.3.0-release.apk (or RBAPK_RELEASE_APK) exists, or are required when REQUIRE_RELEASE=1.`;
+  return `usage: node tools/verify/verify-host.mjs [--root <repo-root>] [--evidence <json-path>]\n\nRuns host-side rosebuttonapk verification gates and writes a JSON + human summary.\nOptional slices (bridge tool, profile checker, asset sync, assets verify, xxt browser verify, bridge CLI, self-improve, direction/media, spatial direction, image verify) are reported as SKIP when absent. Release APK checks run when dist/rosebuttonapk-0.3.1-release.apk (or RBAPK_RELEASE_APK) exists, or are required when REQUIRE_RELEASE=1.`;
 }
 
 function parseArgs(argv) {
@@ -348,26 +348,19 @@ function checkSyncAssets() {
   if (!existsSync(sync)) {
     return record('syncAssetsCheck', 'SKIP', 'tools/sync-assets.mjs not present');
   }
-  const hasBuildTools = (dir) => existsSync(path.join(dir, 'node_modules', 'vite', 'bin', 'vite.js'))
-    && existsSync(path.join(dir, 'node_modules', 'typescript', 'bin', 'tsc'));
   const env = { RBAPK_TMP: SCRATCH_BASE };
-  if (!process.env.RB_ROSEBUTTON_DIR) {
-    const sibling = '/home/vgpnk/Projects/rosebutton';
-    if (!hasBuildTools(sibling)) {
-      const fallback = process.env.RB_SYNC_ROSEBUTTON_DIR || DEFAULT_ROSEBUTTON_SYNC_DIR;
-      if (hasBuildTools(fallback)) env.RB_ROSEBUTTON_DIR = fallback;
-    }
-  }
   const args = ['tools/sync-assets.mjs', '--check'];
   const res = runCommand(process.execPath, args, { timeoutMs: 180_000, env });
   const command = formatCommand('node', args);
-  const envNote = env.RB_ROSEBUTTON_DIR ? ` (RB_ROSEBUTTON_DIR=${env.RB_ROSEBUTTON_DIR})` : '';
+  const rosebuttonDir = process.env.RB_ROSEBUTTON_DIR ?? null;
+  const envNote = rosebuttonDir ? ` (RB_ROSEBUTTON_DIR=${rosebuttonDir})` : '';
+  const envRecord = { RB_ROSEBUTTON_DIR: rosebuttonDir, RBAPK_TMP: SCRATCH_BASE };
   if (res.timedOut || res.code !== 0) {
     return record('syncAssetsCheck', 'FAIL', `sync-assets --check failed${envNote} (exit ${res.code ?? res.error ?? res.signal})`, {
       command,
       exit_code: res.code,
       duration_ms: res.duration_ms,
-      env: { RB_ROSEBUTTON_DIR: env.RB_ROSEBUTTON_DIR ?? null, RBAPK_TMP: SCRATCH_BASE },
+      env: envRecord,
       stdout: clip(res.stdout),
       stderr: clip(res.stderr),
     });
@@ -376,7 +369,7 @@ function checkSyncAssets() {
     command,
     exit_code: res.code,
     duration_ms: res.duration_ms,
-    env: { RB_ROSEBUTTON_DIR: env.RB_ROSEBUTTON_DIR ?? null, RBAPK_TMP: SCRATCH_BASE },
+    env: envRecord,
     stdout: clip(res.stdout, 2000),
   });
 }
@@ -457,13 +450,13 @@ function checkSelfImproveSelftest() {
   } catch {
     // best-effort cleanup of our own scratch output dir
   }
-  const args = [runner, '--selftest', '--out', outDir];
+  const args = [runner, '--selftest', '--require-isolation', '--out', outDir];
   const res = runCommand(process.execPath, args, {
     cwd: SELFIMPROVE_TMPDIR,
     env: { TMPDIR: SELFIMPROVE_TMPDIR },
     timeoutMs: 180_000,
   });
-  const command = `${formatCommand('node', ['tools/selfimprove/run.mjs', '--selftest', '--out', outDir])} (cwd ${SELFIMPROVE_TMPDIR})`;
+  const command = `${formatCommand('node', ['tools/selfimprove/run.mjs', '--selftest', '--require-isolation', '--out', outDir])} (cwd ${SELFIMPROVE_TMPDIR})`;
   let summaryJson = parseJsonLoose(res.stdout);
   if (!summaryJson) {
     const selftestPath = path.join(outDir, 'selftest.json');
@@ -502,6 +495,21 @@ function checkSelfImproveSelftest() {
       json: summaryJson,
     });
   }
+  const isolationRaw = summaryJson.isolation
+    ?? summaryJson.artifact?.isolation
+    ?? summaryJson.isolation_report
+    ?? summaryJson.summary?.isolation
+    ?? null;
+  const reportedIsolation = isolationRaw && typeof isolationRaw === 'object'
+    ? (isolationRaw.mode ?? isolationRaw.isolation ?? isolationRaw.type ?? null)
+    : isolationRaw;
+  if (reportedIsolation !== null && reportedIsolation !== 'bwrap') {
+    return record('selfImproveSelftest', 'FAIL', `selftest reported isolation=${JSON.stringify(reportedIsolation)} (expected "bwrap")`, {
+      command,
+      exit_code: res.code,
+      json: summaryJson,
+    });
+  }
   const checks = Array.isArray(summaryJson.checks) ? summaryJson.checks : null;
   if (!checks || checks.length < 10 || checks.some((c) => !c || c.ok !== true)) {
     return record('selfImproveSelftest', 'FAIL', `selftest summary needs >=10 all-pass checks (checks=${checks ? checks.length : 'null'})`, {
@@ -527,10 +535,13 @@ function checkSelfImproveSelftest() {
       json: summaryJson,
     });
   }
-  return record('selfImproveSelftest', 'PASS', `adversarial selftest exit 0: ${checks.length}/${checks.length} checks ok incl. required adversarial set (${res.duration_ms} ms)`, {
+  return record('selfImproveSelftest', 'PASS', `adversarial selftest exit 0 with --require-isolation (bwrap enforced): ${checks.length}/${checks.length} checks ok incl. required adversarial set (${res.duration_ms} ms)`, {
     command,
     exit_code: res.code,
     duration_ms: res.duration_ms,
+    isolation: 'bwrap',
+    isolation_enforced: true,
+    isolation_reported: reportedIsolation,
     json: summaryJson,
     stdout_tail: clip(res.stdout, 2500),
   });
@@ -1104,8 +1115,10 @@ function checkImageVerify() {
       counts,
     });
   }
-  if ((counts.fail ?? 0) !== 0 || (counts.skip ?? 0) !== 0 || (counts.pass ?? 0) < 12) {
-    return record('imageVerify', 'FAIL', `verify-image evidence counts unexpected: pass=${counts.pass} fail=${counts.fail} skip=${counts.skip} (need >=12 pass, 0 fail, 0 skip)`, {
+  const imageChecks = Array.isArray(parsed.checks) ? parsed.checks : [];
+  const editsCheck = imageChecks.find((entry) => entry && entry.id === 'imageEditsDryRun');
+  if ((counts.fail ?? 0) !== 0 || (counts.skip ?? 0) !== 0 || (counts.pass ?? 0) < 13 || editsCheck?.status !== 'PASS') {
+    return record('imageVerify', 'FAIL', `verify-image evidence counts/checks unexpected: pass=${counts.pass} fail=${counts.fail} skip=${counts.skip} imageEditsDryRun=${editsCheck?.status ?? 'missing'} (need >=13 pass, 0 fail, 0 skip, imageEditsDryRun PASS)`, {
       command,
       exit_code: res.code,
       evidence: imageEvidence,
@@ -1118,6 +1131,128 @@ function checkImageVerify() {
     duration_ms: res.duration_ms,
     evidence: imageEvidence,
     counts,
+  });
+}
+
+function checkAssetsVerify() {
+  const script = path.join(root, 'tools/verify/verify-assets.mjs');
+  if (!existsSync(script)) {
+    return record('assetsVerify', 'SKIP', 'tools/verify/verify-assets.mjs not present');
+  }
+  const out = path.join(path.dirname(evidencePath), 'assets-verify.json');
+  try {
+    rmSync(out, { force: true });
+  } catch {
+    // best-effort cleanup of our own evidence file
+  }
+  const args = ['tools/verify/verify-assets.mjs', '--root', root, '--evidence', out];
+  const res = runCommand(process.execPath, args, { cwd: root, timeoutMs: 180_000 });
+  const command = formatCommand('node', args);
+  if (res.timedOut || res.code !== 0) {
+    return record('assetsVerify', 'FAIL', `verify-assets.mjs failed (exit ${res.code ?? res.error ?? res.signal})`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      evidence: out,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  const parsed = existsSync(out) ? parseJsonLoose(readFileSync(out, 'utf8')) : null;
+  if (!parsed || typeof parsed !== 'object' || parsed.ok !== true) {
+    return record('assetsVerify', 'FAIL', 'verify-assets.mjs exited 0 but evidence is missing or ok!=true', {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      evidence: out,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  const counts = parsed.counts ?? {};
+  if ((counts.fail ?? 0) !== 0 || (counts.pass ?? 0) <= 0) {
+    return record('assetsVerify', 'FAIL', `verify-assets evidence counts unexpected: pass=${counts.pass} fail=${counts.fail} skip=${counts.skip} (need pass>0, fail=0)`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      evidence: out,
+      counts,
+    });
+  }
+  return record('assetsVerify', 'PASS', `assets checks: ${counts.pass} pass, ${counts.fail} fail, ${counts.skip ?? 0} skip`, {
+    command,
+    exit_code: res.code,
+    duration_ms: res.duration_ms,
+    evidence: out,
+    counts,
+  });
+}
+
+function checkXxtBrowserVerify() {
+  const script = path.join(root, 'tools/verify/verify-xxt-browser.mjs');
+  if (!existsSync(script)) {
+    return record('xxtBrowserVerify', 'SKIP', 'tools/verify/verify-xxt-browser.mjs not present');
+  }
+  const out = path.join(path.dirname(evidencePath), 'xxt-browser-verify.json');
+  try {
+    rmSync(out, { force: true });
+  } catch {
+    // best-effort cleanup of our own evidence file
+  }
+  const args = ['tools/verify/verify-xxt-browser.mjs', '--root', root, '--evidence', out];
+  const res = runCommand(process.execPath, args, {
+    cwd: root,
+    env: { RBAPK_TMP: SCRATCH_BASE },
+    timeoutMs: 180_000,
+  });
+  const command = formatCommand('node', args);
+  const output = `${res.stderr || ''}${res.stdout || ''}`;
+  if (res.code === 2 && /No Chromium\/Chrome binary found/i.test(output)) {
+    return record('xxtBrowserVerify', 'SKIP', 'Chromium/Chrome binary not found (missing prerequisite for verify-xxt-browser.mjs)', {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      stderr: clip(res.stderr, 1200),
+    });
+  }
+  if (res.timedOut || res.code !== 0) {
+    return record('xxtBrowserVerify', 'FAIL', `verify-xxt-browser.mjs failed (exit ${res.code ?? res.error ?? res.signal})`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      evidence: out,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  const parsed = existsSync(out) ? parseJsonLoose(readFileSync(out, 'utf8')) : null;
+  if (!parsed || typeof parsed !== 'object' || parsed.ok !== true) {
+    return record('xxtBrowserVerify', 'FAIL', 'verify-xxt-browser.mjs exited 0 but evidence is missing or ok!=true', {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      evidence: out,
+      stdout: clip(res.stdout),
+      stderr: clip(res.stderr),
+    });
+  }
+  const counts = parsed.counts ?? {};
+  if ((counts.fail ?? 0) !== 0 || (counts.pass ?? 0) <= 0) {
+    return record('xxtBrowserVerify', 'FAIL', `verify-xxt-browser evidence counts unexpected: pass=${counts.pass} fail=${counts.fail} skip=${counts.skip} (need pass>0, fail=0)`, {
+      command,
+      exit_code: res.code,
+      duration_ms: res.duration_ms,
+      evidence: out,
+      counts,
+    });
+  }
+  return record('xxtBrowserVerify', 'PASS', `xxt browser checks: ${counts.pass} pass, ${counts.fail} fail, ${counts.skip ?? 0} skip (${parsed.chromium ?? 'chromium'})`, {
+    command,
+    exit_code: res.code,
+    duration_ms: res.duration_ms,
+    evidence: out,
+    counts,
+    chromium: parsed.chromium ?? null,
   });
 }
 
@@ -1167,7 +1302,7 @@ function checkSpatialDirectionTests() {
 
 function checkDirectionMedia() {
   const script = path.join(root, 'tools/verify/verify-direction-media.mjs');
-  const ids = ['directionCatalog', 'mediaMockMatrix', 'mediaParity'];
+  const ids = ['directionCatalog', 'mediaMockMatrix', 'imageEditsDryRun', 'signedUploadLoopback', 'mediaParity'];
   if (!existsSync(script)) {
     for (const id of ids) record(id, 'SKIP', 'tools/verify/verify-direction-media.mjs not present');
     return;
@@ -1210,6 +1345,9 @@ function checkDirectionMedia() {
     if (entry.ledger_after !== undefined) extra.ledger_after = entry.ledger_after;
     if (entry.pre_submit_ledger !== undefined) extra.pre_submit_ledger = entry.pre_submit_ledger;
     if (entry.harness_compiled !== undefined) extra.harness_compiled = entry.harness_compiled;
+    if (entry.edit_dry_run !== undefined) extra.edit_dry_run = entry.edit_dry_run;
+    if (entry.mask_without_reference !== undefined) extra.mask_without_reference = entry.mask_without_reference;
+    if (entry.upload_flow !== undefined) extra.upload_flow = entry.upload_flow;
     const status = ['PASS', 'FAIL', 'SKIP'].includes(entry.status) ? entry.status : 'FAIL';
     record(id, status, entry.detail, extra);
     if (status === 'PASS') recordedPass += 1;
@@ -1341,6 +1479,7 @@ function checkReleaseApk() {
       if (meta.baseline_0_2_2_bytes !== BASELINE_0_2_2_BYTES) problems.push(`baseline_0_2_2_bytes=${meta.baseline_0_2_2_bytes}`);
       if (meta.size_delta_vs_0_2_2_bytes !== sizeDelta) problems.push(`size_delta_vs_0_2_2_bytes=${meta.size_delta_vs_0_2_2_bytes} (expected ${sizeDelta})`);
       if (meta.debuggable !== false) problems.push(`debuggable=${meta.debuggable}`);
+      if (meta.artifact !== undefined && meta.artifact !== path.basename(apk)) problems.push(`artifact=${meta.artifact} (expected ${path.basename(apk)})`);
       const metaExtra = {
         apk,
         metadata: metaPath,
@@ -1552,6 +1691,8 @@ function writeEvidence() {
     summary: summaryLines,
     artifacts: {
       image_verify: path.join(path.dirname(evidencePath), 'image-verify.json'),
+      assets_verify: path.join(path.dirname(evidencePath), 'assets-verify.json'),
+      xxt_browser_verify: path.join(path.dirname(evidencePath), 'xxt-browser-verify.json'),
       direction_media_verify: path.join(path.dirname(evidencePath), 'direction-media-verify.json'),
       release_apk: process.env.RBAPK_RELEASE_APK ? path.resolve(root, process.env.RBAPK_RELEASE_APK) : path.join(root, RELEASE_APK_REL),
     },
@@ -1592,6 +1733,8 @@ function main() {
     checkSpatialFixturesParity();
     checkCommandGrammarCli();
     checkImageVerify();
+    checkAssetsVerify();
+    checkXxtBrowserVerify();
     checkSpatialDirectionTests();
     checkDirectionMedia();
     checkReleaseApk();

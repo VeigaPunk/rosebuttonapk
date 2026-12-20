@@ -74,6 +74,13 @@ object ActionResolver {
         put("esc", 111)
         put("delete", 67)
         put("backspace", 67)
+        put("ctrl", 113)
+        put("control", 113)
+        put("shift", 59)
+        put("alt", 57)
+        put("super", 117)
+        put("meta", 117)
+        put("win", 117)
     }
 
     private val AM_TOKEN_RE = Regex("^[A-Za-z0-9_.$-]+$")
@@ -91,7 +98,7 @@ object ActionResolver {
     }
 
     private fun macroKeycode(name: String): Int? {
-        val lower = name.lowercase()
+        val lower = name.lowercase(Locale.ROOT)
         MACRO_KEYCODES[lower]?.let { return it }
         if (lower.length == 1) {
             val ch = lower[0]
@@ -114,8 +121,12 @@ object ActionResolver {
         return if (enter) "$base; sleep 0.016; input keyevent 66" else base
     }
 
+    private fun hasLineBreakOrNul(value: String): Boolean =
+        value.any { it == '\r' || it == '\n' || it == '\u0000' }
+
     fun resolve(raw: String, launchers: Map<String, LauncherConfig>): ResolvedAction? {
         if (raw.isEmpty()) return null
+        if (hasLineBreakOrNul(raw)) return null
         if (raw.startsWith("android:")) return resolveAndroid(raw, raw.removePrefix("android:"))
         if (raw.startsWith("bridge:")) {
             val cmd = raw.removePrefix("bridge:").trim()
@@ -133,6 +144,7 @@ object ActionResolver {
             val name = raw.removePrefix("launcher:")
             val launcher = launchers[name] ?: return null
             if (launcher.text.isEmpty()) return null
+            if (hasLineBreakOrNul(launcher.text)) return null
             return ResolvedAction(
                 raw = raw, type = "android", kind = "launcher",
                 fields = linkedMapOf("name" to name, "text" to launcher.text, "enter" to launcher.enter),
@@ -141,7 +153,7 @@ object ActionResolver {
         }
         if (raw.startsWith("text:")) {
             val literal = raw.removePrefix("text:")
-            if (literal.isEmpty()) return null
+            if (literal.isEmpty() || hasLineBreakOrNul(literal)) return null
             return ResolvedAction(
                 raw = raw, type = "android", kind = "text",
                 fields = linkedMapOf("text" to literal),
@@ -150,7 +162,7 @@ object ActionResolver {
         }
         if (raw.startsWith("line:")) {
             val literal = raw.removePrefix("line:")
-            if (literal.isEmpty()) return null
+            if (literal.isEmpty() || hasLineBreakOrNul(literal)) return null
             return ResolvedAction(
                 raw = raw, type = "android", kind = "line",
                 fields = linkedMapOf("text" to literal, "enter" to true),
@@ -244,7 +256,7 @@ object ActionResolver {
         }
         if (rest.startsWith("keycode:")) {
             val token = rest.removePrefix("keycode:")
-            if (!token.matches(Regex("^[0-9]+$"))) return null
+            if (!token.matches(Regex("^(?:0|[1-9][0-9]*)$"))) return null
             val code = token.toIntOrNull() ?: return null
             if (code !in 0..360) return null
             return ResolvedAction(
@@ -255,7 +267,7 @@ object ActionResolver {
         }
         if (rest.startsWith("text:")) {
             val literal = rest.removePrefix("text:")
-            if (literal.isEmpty()) return null
+            if (literal.isEmpty() || hasLineBreakOrNul(literal)) return null
             return ResolvedAction(
                 raw = raw, type = "android", kind = "text",
                 fields = linkedMapOf("text" to literal),
@@ -289,7 +301,8 @@ object ActionResolver {
             )
         }
         if (rest.startsWith("am:")) {
-            val am = rest.removePrefix("am:").trim()
+            val am = rest.removePrefix("am:")
+            if (am.isEmpty() || am != am.trim()) return null
             val tokens = am.split(Regex("\\s+"))
             if (tokens.isEmpty()) return null
             when (tokens[0]) {

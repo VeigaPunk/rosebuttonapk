@@ -1,9 +1,13 @@
 # Release packaging and signing
 
-`rosebuttonapk` 0.3.0 is built as a single universal APK (`dev.rosebutton.apk`, `minSdk 29`,
-`targetSdk 36`, no native libraries) with R8 minification enabled. The APK `versionName` is
-`0.3.0` and `versionCode` is `5`; the bridge runtime schema version remains `0.1.0` on purpose.
-The previous 0.2.2 baseline artifact is **523,269 bytes** (sha256
+Round 4 release identity: **0.3.1** (`versionName 0.3.1`, `versionCode 6`), built as a single
+universal APK (`dev.rosebutton.apk`, `minSdk 29`, `targetSdk 36`, no native libraries) with R8
+minification enabled: `dist/rosebuttonapk-0.3.1-release.apk`,
+`dist/rosebuttonapk-0.3.1-release.sha256`, `dist/rosebuttonapk-0.3.1-release.json`, budget
+≤ 700,000 B. Final bytes/sha256 are **pending the L6 release build** and must not be invented.
+The bridge runtime schema version remains `0.1.0` on purpose. The previous verified release is
+0.3.0 (`versionCode 5`, 652,390 B, sha256 `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`,
+63 ZIP entries, 52 synced assets / 1,106,173 B). The previous 0.2.2 baseline artifact is **523,269 bytes** (sha256
 `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`, 47 synced assets /
 958,021 bytes); earlier docs quoted a stale 498,629 B / 884,411 B / `1857da3d…` baseline.
 
@@ -129,9 +133,11 @@ matching Gradle's `rootProject.file(...)` behavior when Gradle is invoked direct
 
 For a signed release:
 
-- `dist/rosebuttonapk-0.3.0-release.apk`
-- `dist/rosebuttonapk-0.3.0-release.sha256` — `sha256sum` format (`<hex>  <apk-name>`)
-- `dist/rosebuttonapk-0.3.0-release.json` — non-secret metadata: package/version/minSdk/targetSdk,
+- Round 4 outputs (pending L6 build): `dist/rosebuttonapk-0.3.1-release.apk`,
+  `.sha256`, `.json` (same formats as 0.3.0).
+- Previous 0.3.0 outputs: `dist/rosebuttonapk-0.3.0-release.apk`,
+  `dist/rosebuttonapk-0.3.0-release.sha256` — `sha256sum` format (`<hex>  <apk-name>`),
+  `dist/rosebuttonapk-0.3.0-release.json` — non-secret metadata: package/version/minSdk/targetSdk,
   launchable activity, size (`bytes`/`size_bytes`), `size_budget`, `permissions`, `lib_entries`,
   delta vs the 0.2.2 baseline (523,269 B), SHA-256, signature schemes, signer DN and certificate
   SHA-256, verification flags, build-tools version and generation timestamp. It contains no
@@ -140,7 +146,8 @@ For a signed release:
 Verify the checksum from the `dist/` directory:
 
 ```sh
-cd dist && sha256sum -c rosebuttonapk-0.3.0-release.sha256
+cd dist && sha256sum -c rosebuttonapk-0.3.1-release.sha256
+# previous release check: cd dist && sha256sum -c rosebuttonapk-0.3.0-release.sha256
 ```
 
 ### Refusing unsigned builds
@@ -213,10 +220,25 @@ committed; publish the APK and its `.sha256`/metadata JSON as release assets if 
   and the existing round-2/round-4 UI checks; it records exact PASS/FAIL/SKIP counts in
   `/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`.
   Measured r10 (`ANDYPIP_MEM=1536`, `ANDYPIP_GPU=swiftshader_indirect`): **78 PASS / 1 FAIL /
-  1 SKIP**; the only FAIL is the legacy `bridgeUiPress` UI automation check (harness
-  arm/release/scroll limitation; HTTP `pressDown`/`postPress` and unit/host press resolution
-  pass), and the SKIP is `liveDualsense` (no controller attached).
-- Known limits for 0.3.0: host parity compares overlapping checks only (portable verify is
+  1 SKIP**; the only FAIL is the legacy `bridgeUiPress` UI automation check — **MEASURED**
+  failure detail: `arm=0`, `press-release.xml ENOENT`
+  (`/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`); **INFERENCE** (root cause): the
+  harness release selection/click never produced the artifact (arm/release/scroll mechanics are
+  not separately measured). HTTP `pressDown`/`postPress` and unit/host press resolution pass.
+  The SKIP is `liveDualsense` (no controller attached / `RBAPK_LIVE_DUAL` unset).
+- Round-4 host gate updates (release build pending L6): `verify-host.mjs` targets
+  `dist/rosebuttonapk-0.3.1-release.apk` (versionName 0.3.1, versionCode 6) and runs **30
+  checks** in the full offline configuration (26 original ids plus `assetsVerify`,
+  `xxtBrowserVerify`, `imageEditsDryRun`, and `signedUploadLoopback`); self-improve selftest
+  runs with `--require-isolation` (bwrap enforced). `verify-direction-media.mjs` runs **5
+  checks** (directionCatalog, mediaMockMatrix, imageEditsDryRun, signedUploadLoopback,
+  mediaParity) and `verify-image.mjs` runs **13 checks** (offline, incl. `imageEditsDryRun`).
+  Asset-count note: some prose cites 1,109,753 bytes while the current synced 0.3.0 tree is
+  **52 files / 1,106,173 bytes**. Round-4 `tools/sync-assets.mjs` strips trailing
+  `sourceMappingURL` comments plus safe CSS/HTML comments (~4.5 KB smaller before L3 web
+  additions); assets are resynced after L3 web changes land and counts/hashes updated then
+  (parent/L3 handles the resync).
+- Known limits for 0.3.1/0.3.0: host parity compares overlapping checks only (portable verify is
   stricter on dimensions/bytes/sample_rate; `pix_fmt` is skipped on device); video
   rescale/transcode, 24-bit FLAC/loudnorm hand off to host `media render`/`media release`; no
   paid AMR calls or uploads run in default gates; emulator verification is isolated andypip

@@ -134,17 +134,9 @@ object ProfileParser {
             if (!seen.add(key)) throw ProfileParseException("line $lineNo: duplicate key \"$key\"")
             if (table == null) {
                 when (key) {
-                    "profiles" -> {
-                        val v = asInt(value, key, lineNo)
-                        profiles = if (v < 1 || v > 5) {
-                            warnings.add("profiles must be 1..5; clamping $v")
-                            v.coerceIn(1, 5)
-                        } else v
-                    }
+                    "profiles" -> profiles = asRange(value, key, lineNo, 1, 5)
                     "long_press_ms" -> {
-                        val v = asInt(value, key, lineNo)
-                        if (v < 0) throw ProfileParseException("line $lineNo: long_press_ms must be >= 0")
-                        longPressMs = v
+                        longPressMs = asRange(value, key, lineNo, 0, 600000)
                     }
                     "profile_lightbar" -> profileLightbar = parseRgbList(value, lineNo)
                     else -> warnings.add("line $lineNo: ignoring unknown top-level key \"$key\"")
@@ -198,7 +190,7 @@ object ProfileParser {
                 val cur = touchpad
                 when (key) {
                     "enabled" -> touchpad = cur.copy(enabled = asBool(value, key, lineNo))
-                    "sensitivity" -> touchpad = cur.copy(sensitivity = asNonNegativeDouble(value, key, lineNo))
+                    "sensitivity" -> touchpad = cur.copy(sensitivity = asDoubleRange(value, key, lineNo, 0.05, 20.0))
                     "acceleration" -> touchpad = cur.copy(acceleration = asBool(value, key, lineNo))
                     else -> warnings.add("line $lineNo: ignoring unknown touchpad key \"$key\"")
                 }
@@ -206,7 +198,7 @@ object ProfileParser {
                 val cur = stickMouse
                 when (key) {
                     "enabled" -> stickMouse = cur.copy(enabled = asBool(value, key, lineNo))
-                    "sensitivity" -> stickMouse = cur.copy(sensitivity = asNonNegativeDouble(value, key, lineNo))
+                    "sensitivity" -> stickMouse = cur.copy(sensitivity = asDoubleRange(value, key, lineNo, 0.1, 50.0))
                     "dead_zone" -> stickMouse = cur.copy(deadZone = asRange(value, key, lineNo, 0, 127))
                     else -> warnings.add("line $lineNo: ignoring unknown stick_mouse key \"$key\"")
                 }
@@ -214,7 +206,7 @@ object ProfileParser {
                 val cur = scroll
                 when (key) {
                     "dead_zone" -> scroll = cur.copy(deadZone = asRange(value, key, lineNo, 0, 127))
-                    "sensitivity" -> scroll = cur.copy(sensitivity = asNonNegativeDouble(value, key, lineNo))
+                    "sensitivity" -> scroll = cur.copy(sensitivity = asDoubleRange(value, key, lineNo, 0.1, 20.0))
                     "horizontal" -> scroll = cur.copy(horizontal = asBool(value, key, lineNo))
                     else -> warnings.add("line $lineNo: ignoring unknown scroll key \"$key\"")
                 }
@@ -222,8 +214,8 @@ object ProfileParser {
                 val cur = gyro
                 when (key) {
                     "enabled" -> gyro = cur.copy(enabled = asBool(value, key, lineNo))
-                    "sensitivity" -> gyro = cur.copy(sensitivity = asNonNegativeDouble(value, key, lineNo))
-                    "dead_zone" -> gyro = cur.copy(deadZone = asNonNegativeDouble(value, key, lineNo))
+                    "sensitivity" -> gyro = cur.copy(sensitivity = asDoubleRange(value, key, lineNo, 0.1, 100.0))
+                    "dead_zone" -> gyro = cur.copy(deadZone = asDoubleRange(value, key, lineNo, 0.0, 100.0))
                     "activate" -> {
                         if (value !is String) throw ProfileParseException("line $lineNo: activate must be a string")
                         if (value.isNotEmpty() && value.lowercase() !in CONTROL_KEYS) {
@@ -440,13 +432,15 @@ object ProfileParser {
     private fun asBool(value: Any, key: String, lineNo: Int): Boolean =
         value as? Boolean ?: throw ProfileParseException("line $lineNo: $key must be a boolean")
 
-    private fun asNonNegativeDouble(value: Any, key: String, lineNo: Int): Double {
+    private fun asDoubleRange(value: Any, key: String, lineNo: Int, min: Double, max: Double): Double {
         val d = when (value) {
             is Long -> value.toDouble()
             is Double -> value
             else -> throw ProfileParseException("line $lineNo: $key must be a number")
         }
-        if (!d.isFinite() || d < 0) throw ProfileParseException("line $lineNo: $key must be >= 0")
+        if (!d.isFinite() || d < min || d > max) {
+            throw ProfileParseException("line $lineNo: $key must be $min..$max")
+        }
         return d
     }
 }

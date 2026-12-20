@@ -83,17 +83,10 @@ private fun requestFor(model: OpenDesignModel): String? = when (model.kind) {
     else -> null
 }
 
-private fun runAmr(args: List<String>) {
-    if (args.size < 4) error("usage: amr <catalog> <scratch> <baseUrl> <resultOut>")
-    val catalogPath = File(args[0])
-    val scratch = File(args[1])
-    val baseUrl = args[2]
-    val resultOut = File(args[3])
-    val catalogRaw = catalogPath.readText()
-    val catalog = OpenDesignCatalog.parseBundled(catalogRaw)
+private fun newService(catalogRaw: String, scratch: File, baseUrl: String): OpenDesignService {
     val tasksDir = File(scratch, "tasks")
     tasksDir.mkdirs()
-    val svc = OpenDesignService(
+    return OpenDesignService(
         settingsStore = SettingsStore(InMemorySettingsBackend()),
         bundledCatalogLoader = { catalogRaw },
         generatedRoot = File(scratch, "generated"),
@@ -107,6 +100,22 @@ private fun runAmr(args: List<String>) {
         pollSleeper = {},
         mediaOps = StubMediaComposeOps,
     )
+}
+
+private fun runAmr(args: List<String>) {
+    if (args.size < 4) error("usage: amr <catalog> <scratch> <baseUrl> <resultOut> [referenceImage] [maskImage]")
+    val catalogPath = File(args[0])
+    val scratch = File(args[1])
+    val baseUrl = args[2]
+    val resultOut = File(args[3])
+    val refPath = args.getOrNull(4) ?: File("fixtures/image/small-rgba.png").absolutePath
+    val maskPath = args.getOrNull(5) ?: refPath
+    val markupPath = args.getOrNull(6) ?: maskPath
+    val catalogRaw = catalogPath.readText()
+    val catalog = OpenDesignCatalog.parseBundled(catalogRaw)
+    val tasksDir = File(scratch, "tasks")
+    tasksDir.mkdirs()
+    val svc = newService(catalogRaw, scratch, baseUrl)
 
     val result = LinkedHashMap<String, Any?>()
     val dryRuns = ArrayList<Any?>()
@@ -137,6 +146,14 @@ private fun runAmr(args: List<String>) {
             }
         }
     }
+    val editModel = catalog.models.firstOrNull {
+        it.kind == OpenDesignKinds.IMAGE && it.editsEndpoint != null && it.editsEndpoint?.maskMarkupSupported == true
+    } ?: error("no image model with edits endpoint and mask/markup support")
+    val editRequest = """{"kind":"image","model":${q(editModel.id)},"prompt":"test edit","references":[${q(refPath)}],"mask":${q(maskPath)},"markup":${q(markupPath)}}"""
+    val maskOnlyRequest = """{"kind":"image","model":${q(editModel.id)},"prompt":"test edit","mask":${q(maskPath)}}"""
+    result["image_edit_dry_run_model"] = editModel.id
+    result["image_edit_dry_run"] = OpenDesignJson.parseObject(svc.openDesignDryRunJson(editRequest))
+    result["mask_without_reference"] = OpenDesignJson.parseObject(svc.openDesignDryRunJson(maskOnlyRequest))
     result["models"] = catalog.models.size
     result["kinds"] = catalog.models.map { it.kind }.toSet().sorted()
     result["dryRuns"] = dryRuns
@@ -164,6 +181,34 @@ private fun runAmr(args: List<String>) {
     result["submit_stop_gate"] = OpenDesignJson.parseObject(svc.openDesignSubmitJson(videoReq))
     result["budget"] = OpenDesignJson.parseObject(svc.openDesignBudgetJson())
     val ledgerFile = File(tasksDir, "budget-ledger.json")
+    result["ledger_after"] = if (ledgerFile.isFile) OpenDesignJson.parse(ledgerFile.readText()) else null
+    resultOut.writeText(OpenDesignJson.pretty(result))
+}
+
+private fun runUpload(args: List<String>) {
+    if (args.size < 5) error("usage: upload <catalog> <scratch> <baseUrl> <resultOut> <referenceImage>")
+    val catalogPath = File(args[0])
+    val scratch = File(args[1])
+    val baseUrl = args[2]
+    val resultOut = File(args[3])
+    val refPath = File(args[4]).absolutePath
+    val catalogRaw = catalogPath.readText()
+    val catalog = OpenDesignCatalog.parseBundled(catalogRaw)
+    val svc = newService(catalogRaw, scratch, baseUrl)
+    val result = LinkedHashMap<String, Any?>()
+    result["settings"] = OpenDesignJson.parseObject(
+        svc.saveSettingsJson("""{"openDesign":{"baseUrl":${q(baseUrl)},"apiKey":"sk-test-host-verify"}}"""),
+    )
+    result["budget_set"] = OpenDesignJson.parseObject(svc.openDesignSaveBudgetJson("""{"budget_usd":10.0}"""))
+    val editModel = catalog.models.firstOrNull {
+        it.kind == OpenDesignKinds.IMAGE && it.editsEndpoint != null
+    } ?: error("no image model with edits endpoint")
+    result["model"] = editModel.id
+    result["reference"] = refPath
+    val request = """{"kind":"image","model":${q(editModel.id)},"prompt":"test upload edit","references":[${q(refPath)}],"confirm":true}"""
+    result["upload_submit"] = OpenDesignJson.parseObject(svc.openDesignSubmitJson(request))
+    result["budget"] = OpenDesignJson.parseObject(svc.openDesignBudgetJson())
+    val ledgerFile = File(scratch, "tasks/budget-ledger.json")
     result["ledger_after"] = if (ledgerFile.isFile) OpenDesignJson.parse(ledgerFile.readText()) else null
     resultOut.writeText(OpenDesignJson.pretty(result))
 }
@@ -196,9 +241,10 @@ private fun runParity(args: List<String>) {
 }
 
 fun main(args: Array<String>) {
-    if (args.isEmpty()) error("usage: Harness <amr|parity> ...")
+    if (args.isEmpty()) error("usage: Harness <amr|upload|parity> ...")
     when (args[0]) {
         "amr" -> runAmr(args.drop(1))
+        "upload" -> runUpload(args.drop(1))
         "parity" -> runParity(args.drop(1))
         else -> error("unknown mode: ${args[0]}")
     }

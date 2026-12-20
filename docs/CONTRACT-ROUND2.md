@@ -4,12 +4,17 @@
 > §0–§5 define the round-2 slice contract; §6 records the round-3 deltas; §7 records the
 > round-4 documentation baseline; §8 records the round-5 packaging/release deltas; §9 records
 > the round-6 Consumer IR bridge; §10 records the Round 3 / 0.3.0 release and direction/media
-> deltas. The 0.3.0 merged tree has **4 tabs** (direction is a sub-page), **42**
-> `RosebuttonNative` methods, **21** legacy loopback routes (17 pre-round-3 + 4 read-only
-> direction/media GET routes) plus the 3 round-4 protocol GET routes, and **52 synced asset
-> files / 1,106,173 bytes**. The corrected 0.2.2 baseline is **47 synced asset files /
-> 958,021 bytes** and a **523,269 B** signed APK (earlier prose repeated stale 884,411 B /
-> 498,629 B values).
+> deltas. The 0.3.0 merged tree has **4 tabs** (direction is a sub-page), **42
+> `@JavascriptInterface` annotations / 40 unique JS names** (round 4 adds
+> `openDesignStageReference` -> 43 annotations / 41 unique JS names after L2 merge),
+> **24 loopback method+path pairs / 23 distinct paths** = 15 legacy (10 GET + 5 POST) + 4
+> read-only direction/media GET + 2 IR + 3 round-4 protocol GET routes (earlier "21 legacy
+> (17 pre-round-3 + 4)" mislabeled the 17, which already included the 2 IR routes), and
+> **52 synced asset files / 1,106,173 bytes**. Round-4 release identity: 0.3.1, versionCode 6,
+> `dist/rosebuttonapk-0.3.1-release.apk`, budget ≤ 700,000 B, final bytes/sha256 pending L6
+> build. The corrected 0.2.2 baseline is **47 synced asset files / 958,021 bytes** and a
+> **523,269 B** signed APK (earlier prose repeated stale 884,411 B / 498,629 B values);
+> 0.3.0 (versionCode 5) is the previous release at 652,390 B.
 
 Normative interfaces for the round-2 slices. Scope is **only**
 `/home/vgpnk/Projects/rosebuttonapk`. Sibling checkouts are read-only references. All work happens
@@ -26,10 +31,13 @@ reference, but this contract wins for interfaces.
   `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`, `/rosebuttonxxt/index.html`,
   `/bridge/index.html`, `/studio/index.html` (direction is a same-origin sub-page at
   `/direction/index.html` linked from Studio); **42** `@JavascriptInterface` methods in
-  `RosebuttonNative.kt`; **21** legacy loopback routes in `BridgeHttpServer.kt` (17
-  pre-round-3 + 4 read-only `/direction/platforms`, `/direction/plan`, `/media/list`,
-  `/media/meta` GET routes) plus **3** read-only round-4 protocol GET routes (`/clock`,
-  `/events`, `/tmux/dictionary`); synced assets **52 files / 1,106,173 bytes**
+  `RosebuttonNative.kt`; **24 loopback method+path pairs / 23 distinct paths** in
+  `BridgeHttpServer.kt` = 15 legacy (10 GET + 5 POST) + 4 read-only `/direction/platforms`,
+  `/direction/plan`, `/media/list`, `/media/meta` GET + 2 IR (`GET /ir/status`,
+  `POST /ir/transmit`) + **3** read-only round-4 protocol GET routes (`/clock`,
+  `/events`, `/tmux/dictionary`). (Supersession: earlier "21 legacy (17 pre-round-3 + 4)"
+  mislabeled the 17, which already included the 2 IR routes.) Synced assets
+  **52 files / 1,106,173 bytes**
   (`tools/sync-assets.mjs --check` clean). Corrected 0.2.2 baseline: 47 files / 958,021 bytes
   (`sync-assets.mjs --check` clean). See §2 for the full interface/route contract, §7 for the
   round-4 deltas, §8 for the round-5 deltas, §9 for the round-6 Consumer IR bridge and §10
@@ -202,7 +210,9 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
 - `selfImproveHistory(): String`, `saveSelfImproveHistory(json: String?): String` → bounded
   (≤64 KiB) non-secret history JSON persisted in SharedPreferences; returns `{ok:true,history}`
   or `{ok:false,code,message}`.
-- Complete `window.RosebuttonNative` inventory (**30 methods**): round-1 13 (`status`, `state`,
+- Complete `window.RosebuttonNative` inventory (round-2 baseline **30 methods**; superseded by
+  the 0.3.0 merged tree's 42 `@JavascriptInterface` annotations / 40 unique JS names with
+  overloads, plus round-4 `openDesignStageReference` pending L2 merge -> 43/41): round-1 13 (`status`, `state`,
   `components`, `command`, `feedFrame`, `calibration`, `correlation`, `setCorrelation`,
   `loadProfile`, `profile`, `press`, `measureDemo`, `syncHost`) + round-2/3 15 (`spatial`,
   `spatialWindow`, `settings`, `saveSettings`, `openDesignCatalog`, `openDesignDryRun`,
@@ -460,7 +470,8 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
     native method exists (fallback `spatial()`).
   - Studio inspector lists a metadata button per generated image calling
     `openDesignImageMeta(id)` and renders id/sha256/dimensions/bytes/sidecar in
-    `#insp-generated-meta`. All 28 `RosebuttonNative` methods are now reachable from bundled UI
+    `#insp-generated-meta`. All 28 `RosebuttonNative` methods (round-2 baseline; superseded by
+  the 42-annotation / 40-unique-name 0.3.0 count above) are now reachable from bundled UI
     (or the documented loopback read-only routes).
   - `syncHost(url?)`: null/blank uses the configured `hostRelay.url`; the stored
     `hostRelay.token` is sent as `Authorization: Bearer` only when the request base equals the
@@ -660,9 +671,11 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   serving, portable `MediaPolicy`/`MediaVerify`/`ImageNormalize`/`VideoCompose`, MediaStore
   export generalized by MIME, spatial direction shared Kotlin/JS (18 byte-exact fixtures),
   additive self-improve strategies `cover-grid-v1` / `palette-extract-v1` (base 4 unchanged).
-- **Shell/routes**: 42 `RosebuttonNative` methods (+12 in 0.3.0); 4 read-only GET routes
+- **Shell/routes**: 42 `RosebuttonNative` methods (+12 in 0.3.0; 40 unique JS names; round 4
+  adds `openDesignStageReference` pending L2 merge); 4 read-only GET routes
   `/direction/platforms`, `/direction/plan?platform=&role=`, `/media/list`, `/media/meta?id=`
-  (21 legacy + 3 protocol total); direction sub-page at `/direction/index.html` linked from
+  (24 method+path pairs / 23 paths total: 15 legacy + 4 direction/media + 2 IR + 3 protocol;
+  earlier "21 legacy" wording was a mislabel); direction sub-page at `/direction/index.html` linked from
   Studio (4 tabs preserved); 45 static asset routes verified.
 - **Host gate** [MEASURED]: `verify-host.mjs REQUIRE_RELEASE=1` **26/26 PASS**
   (`/fast/scratch/rbx-r3/evidence/host-release.json`): bridge 107/107, self-improve 48/48 +
@@ -678,8 +691,10 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   tabs, studio mock generation/export/xxt handoff, bridge spatial/command/correlation/host
   sync, direction nav/plan/spatial, mock AMR 8-kind dry-run matrix, budget refusal, portable
   verify vs host parity, MediaStore export + host parity, app alive/no crash/no secret leak.
-  FAIL is the legacy `bridgeUiPress` UI harness (arm/release/scroll limitation; HTTP
-  `pressDown`/`postPress` and unit/host press resolution pass); SKIP is `liveDualsense`.
+  FAIL is the legacy `bridgeUiPress` UI harness (measured detail: `arm=0`,
+  `press-release.xml` ENOENT; INFERENCE root cause is the legacy harness arm/release/scroll
+  mechanics; HTTP `pressDown`/`postPress` and unit/host press resolution pass); SKIP is
+  `liveDualsense`.
 - **Verification limits**: portable verify is a subset of host `media verify` (stricter on
   dimensions/bytes/sample_rate; device `pix_fmt` skipped; parity compares overlapping checks
   only); video rescale/transcode and 24-bit FLAC/loudnorm return `needs_host_render`; no paid

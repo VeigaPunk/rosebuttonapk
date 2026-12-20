@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { resolveControl, validateProfile } from "../../profile-check.mjs";
 import {
 	ANDROID_KEYCODES,
 	defaultProfile,
@@ -228,6 +231,30 @@ test("action grammar resolution produces contract action JSON", () => {
 	assert.equal(resolveAction(p, 'macro:+enter "a\\"b" -enter').ok, true);
 	assert.equal(ANDROID_KEYCODES["volume-up"], 24);
 
+	// macro aliases, single letters/digits (case-insensitive; typed key preserved)
+	const macroAlias = resolveAction(p, 'macro:+return ~100 "hi there" -esc +a -A +control +7 -0');
+	assert.equal(macroAlias.ok, true);
+	assert.deepEqual(
+		macroAlias.action.steps.filter((s) => s.key !== undefined).map((s) => s.key),
+		["return", "esc", "a", "A", "control", "7", "0"],
+	);
+	assert.equal(
+		macroAlias.android_command,
+		"input keyevent 66; sleep 0.100; input text hi%sthere; input keyevent 111; input keyevent 29; input keyevent 29; input keyevent 113; input keyevent 14; input keyevent 7",
+	);
+	assert.equal(resolveAction(p, "enter").ok, true);
+	assert.equal(resolveAction(p, "home").android_command, "input keyevent 3");
+	assert.equal(resolveAction(p, "media-play").android_command, "input keyevent 126");
+	assert.equal(resolveAction(p, "return").ok, false);
+	assert.equal(resolveAction(p, "android:keycode:066").ok, false);
+	assert.equal(resolveAction(p, "seq:seq:android:key:up android:key:down").ok, false);
+	const seqMixed = resolveAction(p, "seq:android:key:up bridge:stop-all");
+	assert.equal(seqMixed.ok, true);
+	assert.equal(seqMixed.android_command, null);
+	assert.equal(seqMixed.bridge_command, null);
+	assert.equal(seqMixed.action.steps[0].android_command, "input keyevent 19");
+	assert.equal(seqMixed.action.steps[1].bridge_command, "stop-all");
+
 	// shell metacharacters are quoted so android_command is safe for su -c
 	assert.equal(resolveAction(p, "text:a;id").android_command, "input text 'a;id'");
 	assert.equal(
@@ -237,7 +264,7 @@ test("action grammar resolution produces contract action JSON", () => {
 	assert.equal(resolveAction(p, "android:text:it's").android_command, "input text 'it'\\''s'");
 	assert.equal(
 		resolveAction(p, "android:am:start -n pkg.$x/act").android_command,
-		"am start -n 'pkg.$x/act'",
+		"am start -n 'pkg.$x'/act",
 	);
 	// empty quoted macro text and single-line text violations are rejected; unknown macro keys too
 	const emptyText = resolveAction(p, 'macro:+enter "" -enter');
@@ -264,8 +291,9 @@ test("action grammar resolution produces contract action JSON", () => {
 	assert.deepEqual(seqMouse.action.steps[0].pointer, { dx: 0, dy: 0, button: "left" });
 	const seqBridge = resolveAction(p, "seq:bridge:stop-all bridge:stop-all");
 	assert.equal(seqBridge.ok, true);
-	assert.equal(seqBridge.bridge_command, null);
+	assert.equal(seqBridge.bridge_command, "stop-all; stop-all");
 	assert.equal(seqBridge.action.steps[0].bridge_command, "stop-all");
+	assert.equal(seqBridge.action.steps[1].bridge_command, "stop-all");
 });
 
 test("invalid profiles are rejected with errors", () => {
@@ -273,6 +301,14 @@ test("invalid profiles are rejected with errors", () => {
 		["unknown table", "[foo]\na = 1\n", /unknown table/],
 		["profiles range", "profiles = 6\n", /profiles must be an integer 1\.\.5/],
 		["long_press type", "long_press_ms = \"x\"\n", /long_press_ms/],
+		["leading zero keycode", "[buttons]\ncross = \"android:keycode:066\"\n", /keycode/],
+		["am leading space", "[buttons]\nl1 = \"android:am: start -n pkg/act\"\n", /android:am/],
+		["nested seq", "[buttons]\ncross = \"seq:seq:android:key:up android:key:down\"\n", /nest/],
+		["launcher newline", "[launchers.godspeed]\ntext = \"a\\nb\"\n", /single-line/],
+		["touchpad sensitivity low", "[touchpad]\nsensitivity = 0.0\n", /sensitivity/],
+		["touchpad sensitivity type", "[touchpad]\nsensitivity = \"1\"\n", /sensitivity/],
+		["gyro sensitivity high", "[gyro]\nsensitivity = 200.0\n", /sensitivity/],
+		["lightbar out of range", "[lightbar]\nr = 256\n", /lightbar/],
 		["profile_lightbar shape", "profile_lightbar = [[1,2]]\n", /profile_lightbar/],
 		["unknown button", "[buttons]\nnot_a_button = \"text:x\"\n", /unknown button/],
 		["duplicate key", "[buttons]\ncross = \"text:a\"\ncross = \"text:b\"\n", /duplicate key/],
@@ -325,6 +361,43 @@ test("invalid profiles are rejected with errors", () => {
 	);
 	assert.equal(ignoredInvalid.ok, true, JSON.stringify(ignoredInvalid.errors));
 	assert.equal(resolveControlMapping(ignoredInvalid.profile, "mute", 0).longIgnored, true);
+});
+
+test("profile ranges, sparse tables, lightbar defaults and long_press_ms parity", () => {
+	for (const v of [0, 600000]) assert.equal(parseProfileToml(`long_press_ms = ${v}\n`).ok, true);
+	for (const v of [-1, 600001]) assert.equal(parseProfileToml(`long_press_ms = ${v}\n`).ok, false);
+	const lb = parseProfileToml("[lightbar]\nr = 10\n");
+	assert.equal(lb.ok, true, JSON.stringify(lb.errors));
+	assert.deepEqual(lb.profile.lightbar, { red: 10, green: 140, blue: 0 });
+	const lbEmpty = parseProfileToml("[lightbar]\n");
+	assert.equal(lbEmpty.ok, true, JSON.stringify(lbEmpty.errors));
+	assert.deepEqual(lbEmpty.profile.lightbar, { red: 255, green: 140, blue: 0 });
+	const sparse = parseProfileToml('profiles = 1\n[buttons]\ncross = "android:key:home"\n');
+	assert.equal(sparse.ok, true, JSON.stringify(sparse.errors));
+	assert.equal(resolveControlMapping(sparse.profile, "ps", 0).base.action.kind, "next");
+	assert.equal(resolveControlMapping(sparse.profile, "square", 0).base.action, null);
+	const bounds = parseProfileToml(
+		"[touchpad]\nsensitivity = 0.05\n[stick_mouse]\nsensitivity = 0.1\ndead_zone = 127\n[scroll]\nsensitivity = 20\ndead_zone = 0\n[gyro]\nsensitivity = 100\ndead_zone = 100\n",
+	);
+	assert.equal(bounds.ok, true, JSON.stringify(bounds.errors));
+	for (const [section, body] of [
+		["touchpad", "sensitivity = 0.0"],
+		["touchpad", "sensitivity = 20.1"],
+		["touchpad", 'sensitivity = "1"'],
+		["stick_mouse", "sensitivity = 0.09"],
+		["stick_mouse", "sensitivity = 50.1"],
+		["stick_mouse", "dead_zone = 128"],
+		["scroll", "sensitivity = 0.09"],
+		["scroll", "sensitivity = 20.1"],
+		["scroll", "dead_zone = 128"],
+		["gyro", "sensitivity = 200.0"],
+		["gyro", "dead_zone = 100.1"],
+		["gyro", "dead_zone = -0.1"],
+		["gyro", 'sensitivity = "1"'],
+	]) {
+		const res = parseProfileToml(`[${section}]\n${body}\n`);
+		assert.equal(res.ok, false, `${section} ${body}`);
+	}
 });
 
 test("ProfileSession long press, short release, repeat and hold state machines", () => {
@@ -652,4 +725,158 @@ test("StickMouse, ScrollMapper and GyroMapper match omegag math", () => {
 	assert.equal(gyroAct.feed([10, 0, 0], { nowMs: 100, activateDown: false }), null);
 	assert.equal(gyroAct.feed([10, 0, 0], { nowMs: 200, activateDown: true }), null);
 	assert.deepEqual(gyroAct.feed([10, 0, 0], { nowMs: 300, activateDown: true }), { dx: 0, dy: 10 });
+});
+
+test("cross-implementation parity: checker validateProfile and host parseProfileToml agree", () => {
+	const testDir = path.dirname(fileURLToPath(import.meta.url));
+	const checkerModulePath = path.resolve(testDir, "../../profile-check.mjs");
+	assert.ok(
+		checkerModulePath.endsWith(path.join("tools", "profile-check.mjs")),
+		`unexpected checker module path: ${checkerModulePath}`,
+	);
+	const table = (buttons, { top = "", sections = "" } = {}) =>
+		`profiles = 1\n${top}[buttons]\n${buttons}\n${sections}`;
+	const valid = (extra = {}) => table('cross = "android:key:enter"', extra);
+	const cr = "\r";
+	const nul = String.fromCharCode(0);
+	const corpus = [
+		["base valid", valid(), true],
+		["bare canonical enter", table('cross = "enter"'), true],
+		["bare canonical home/media-play", table('cross = "home"\ncircle = "media-play"'), true],
+		["bare prototype rejected", table('cross = "constructor"'), false],
+		["bare alias not canonical", table('cross = "return"'), false],
+		["macro alias return", table(`cross = 'macro:+return -return'`), true],
+		["macro single letters case-insensitive", table('cross = "macro:+a -A"'), true],
+		["macro control aliases and digits", table('cross = "macro:+control -shift +7 -0"'), true],
+		["macro prototype rejected", table('cross = "macro:+constructor"'), false],
+		["leading zero keycode rejected", table('cross = "android:keycode:066"'), false],
+		["long_press_ms 0 accepted", valid({ top: "long_press_ms = 0\n" }), true],
+		["long_press_ms 600000 accepted", valid({ top: "long_press_ms = 600000\n" }), true],
+		["long_press_ms -1 rejected", valid({ top: "long_press_ms = -1\n" }), false],
+		["long_press_ms 600001 rejected", valid({ top: "long_press_ms = 600001\n" }), false],
+		["sparse table accepted", table('cross = "android:key:enter"'), true],
+		["lightbar missing b", valid({ sections: "[lightbar]\nr = 255\ng = 140\n" }), true],
+		["lightbar only r", valid({ sections: "[lightbar]\nr = 10\n" }), true],
+		["lightbar unknown key", valid({ sections: "[lightbar]\nr = 10\nx = 1\n" }), false],
+		["lightbar out of range", valid({ sections: "[lightbar]\nb = 256\n" }), false],
+		["touchpad sensitivity 0.0", valid({ sections: "[touchpad]\nsensitivity = 0.0\n" }), false],
+		["touchpad sensitivity 0.05", valid({ sections: "[touchpad]\nsensitivity = 0.05\n" }), true],
+		["touchpad sensitivity 20.1", valid({ sections: "[touchpad]\nsensitivity = 20.1\n" }), false],
+		["gyro sensitivity 200", valid({ sections: "[gyro]\nsensitivity = 200.0\n" }), false],
+		["gyro sensitivity 100", valid({ sections: "[gyro]\nsensitivity = 100\n" }), true],
+		["stick_mouse dead_zone 128", valid({ sections: "[stick_mouse]\ndead_zone = 128\n" }), false],
+		["scroll sensitivity 0.09", valid({ sections: "[scroll]\nsensitivity = 0.09\n" }), false],
+		["non-number sensitivity", valid({ sections: '[touchpad]\nsensitivity = "1"\n' }), false],
+		["android:am leading space", table('cross = "android:am: start -n com.example/.MainActivity"'), false],
+		["nested seq", table('cross = "seq:seq:android:key:up android:key:down android:key:home"'), false],
+		["text newline", table('cross = "text:a\\nb"'), false],
+		["android:text newline", table('cross = "android:text:a\\nb"'), false],
+		["line newline", table('cross = "line:a\\nb"'), false],
+		["launcher newline", table('cross = "launcher:godspeed"', { sections: '[launchers.godspeed]\ntext = "a\\nb"\n' }), false],
+		["text CR", table(`cross = "text:a${cr}b"`), false],
+		["line NUL", table(`cross = "line:a${nul}b"`), false],
+		["launcher NUL", table('cross = "launcher:godspeed"', { sections: `[launchers.godspeed]\ntext = "a${nul}b"\n` }), false],
+	];
+	for (const [name, toml, expectedOk] of corpus) {
+		const checkerRes = validateProfile(toml);
+		const hostRes = parseProfileToml(toml);
+		assert.equal(checkerRes.summary.ok, expectedOk, `${name}: checker ${JSON.stringify(checkerRes.summary.errors ?? [])}`);
+		assert.equal(hostRes.ok, expectedOk, `${name}: host ${JSON.stringify(hostRes.errors)}`);
+		assert.equal(checkerRes.summary.ok, hostRes.ok, `${name}: checker/host disagree`);
+	}
+
+	const sparseToml = table('cross = "android:key:home"');
+	const checkerSparse = validateProfile(sparseToml);
+	const hostSparse = parseProfileToml(sparseToml);
+	assert.equal(checkerSparse.summary.ok, true, JSON.stringify(checkerSparse.summary.errors));
+	assert.equal(hostSparse.ok, true, JSON.stringify(hostSparse.errors));
+	assert.ok(checkerSparse.summary.warnings.some((w) => w.includes("W_SPARSE_TABLE")));
+	const checkerPs = resolveControl(sparseToml, "ps", 1);
+	assert.equal(checkerPs.ok, true);
+	assert.equal(checkerPs.press.action.kind, "next");
+	assert.equal(checkerPs.press.android_command, null);
+	assert.equal(checkerPs.press.bridge_command, null);
+	const hostPs = resolveControlMapping(hostSparse.profile, "ps", 0);
+	assert.equal(hostPs.ok, true);
+	assert.equal(hostPs.base.action.kind, "next");
+	assert.equal(hostPs.base.android_command, null);
+	assert.equal(hostPs.base.bridge_command, null);
+	const checkerMissing = resolveControl(sparseToml, "square", 1);
+	assert.equal(checkerMissing.ok, true);
+	assert.equal(checkerMissing.press, null);
+	assert.equal(resolveControlMapping(hostSparse.profile, "square", 0).base.action, null);
+
+	const lightbarToml = valid({ sections: "[lightbar]\nr = 255\ng = 140\n" });
+	const checkerLb = validateProfile(lightbarToml);
+	const hostLb = parseProfileToml(lightbarToml);
+	assert.equal(checkerLb.summary.ok, true, JSON.stringify(checkerLb.summary.errors));
+	assert.equal(hostLb.ok, true, JSON.stringify(hostLb.errors));
+	assert.deepEqual(checkerLb.parsed.sections.lightbar, { r: 255, g: 140, b: 0 });
+	assert.deepEqual(hostLb.profile.lightbar, { red: 255, green: 140, blue: 0 });
+});
+
+test("cross-implementation parity: checker resolve matches host resolveAction commands", () => {
+	const toml = `profiles = 1
+[buttons]
+cross = "line:ok"
+square = "launcher:go"
+circle = "launcher:plain"
+triangle = "text:hello world"
+ l1 = "repeat:android:key:up"
+ mute = "repeat:enter"
+ touchpad = "repeat:line:ok"
+ r1 = 'macro:+return ~100 "hi there" -esc +a -A +control'
+l2 = "seq:android:key:up android:key:down"
+r2 = "seq:bridge:stop-all rumble:0,96,60"
+share = "rumble:0,96,0"
+options = "enter"
+[launchers.go]
+text = "| godspeed"
+enter = true
+[launchers.plain]
+text = "plain"
+enter = false
+`;
+	const checkerParsed = validateProfile(toml);
+	assert.equal(checkerParsed.summary.ok, true, JSON.stringify(checkerParsed.summary.errors));
+	const hostParsed = parseProfileToml(toml);
+	assert.equal(hostParsed.ok, true, JSON.stringify(hostParsed.errors));
+	const cases = [
+		["cross", "line:ok"],
+		["square", "launcher:go"],
+		["circle", "launcher:plain"],
+		["triangle", "text:hello world"],
+		["l1", "repeat:android:key:up"],
+		["mute", "repeat:enter"],
+		["touchpad", "repeat:line:ok"],
+		["r1", 'macro:+return ~100 "hi there" -esc +a -A +control'],
+		["l2", "seq:android:key:up android:key:down"],
+		["r2", "seq:bridge:stop-all rumble:0,96,60"],
+		["share", "rumble:0,96,0"],
+		["options", "enter"],
+	];
+	for (const [control, raw] of cases) {
+		const checkerRes = resolveControl(toml, control, 1);
+		assert.equal(checkerRes.ok, true, `${control}: ${JSON.stringify(checkerRes.errors ?? [])}`);
+		const hostRes = resolveAction(hostParsed.profile, raw);
+		assert.equal(hostRes.ok, true, `${control}: ${hostRes.error}`);
+		assert.equal(checkerRes.press.android_command, hostRes.android_command, `${control} android_command`);
+		assert.equal(checkerRes.press.bridge_command, hostRes.bridge_command, `${control} bridge_command`);
+		assert.deepEqual(checkerRes.press.pointer, hostRes.pointer, `${control} pointer`);
+	}
+	const press = (control) => resolveControl(toml, control, 1).press;
+	assert.equal(press("cross").android_command, "input text ok; sleep 0.016; input keyevent 66");
+	assert.equal(press("square").android_command, "input text '|%sgodspeed'; sleep 0.016; input keyevent 66");
+	assert.equal(press("circle").android_command, "input text plain");
+	assert.equal(press("triangle").android_command, "input text hello%sworld");
+	assert.equal(press("l1").android_command, "input keyevent 19");
+	assert.equal(
+		press("r1").android_command,
+		"input keyevent 66; sleep 0.100; input text hi%sthere; input keyevent 111; input keyevent 29; input keyevent 29; input keyevent 113",
+	);
+	assert.equal(press("l2").android_command, "input keyevent 19; input keyevent 20");
+	assert.equal(press("r2").android_command, null);
+	assert.equal(press("r2").bridge_command, "stop-all; rumble 0 96 60");
+	assert.equal(press("share").bridge_command, "rumble stop");
+	assert.equal(press("options").android_command, "input keyevent 66");
 });

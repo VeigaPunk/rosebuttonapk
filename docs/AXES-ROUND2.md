@@ -1,5 +1,11 @@
 # Axes map — Round 2 (eurekabutwwkd) — rosebuttonapk scope only
 
+> **Historical document (superseded):** This axes map describes round-2 / 0.2.0 scope and is
+> kept for history. Current round-4 identity is 0.3.1 (versionCode 6); see `README.md`,
+> `CONTRACT.md`, `docs/CONTRACT-ROUND3.md` and `docs/SHOWCASE-ROUND4.md` for the current state.
+> Scratch paths under `/fast/scratch/rosebuttonapk/` referenced below have been removed; surviving
+> evidence lives under `/fast/scratch/rbx-r3/evidence/` and `/fast/scratch/rbx-r4/`.
+
 Scope boundary: **only `/home/vgpnk/Projects/rosebuttonapk` is modified**. Sibling checkouts
 (`rosebutton`, `rosebuttonxxt`, `rosebutton-agent`, `opdomp`, `opengame`, `andypip/rom`) are
 read-only references or external services; global OMP/service configs are not modified.

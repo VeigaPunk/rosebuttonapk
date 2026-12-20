@@ -52,6 +52,34 @@ export const ANDROID_KEYS = Object.freeze({
   "media-pause": 127,
 });
 
+const ANDROID_KEY_ALIASES = Object.freeze({
+  contextmenu: 82,
+  apps: 82,
+  return: 66,
+  esc: 111,
+  delete: 67,
+  backspace: 67,
+  ctrl: 113,
+  control: 113,
+  shift: 59,
+  alt: 57,
+  super: 117,
+  meta: 117,
+  win: 117,
+});
+
+function macroKeycode(name) {
+  const lower = name.toLowerCase();
+  if (Object.hasOwn(ANDROID_KEYS, lower)) return ANDROID_KEYS[lower];
+  if (Object.hasOwn(ANDROID_KEY_ALIASES, lower)) return ANDROID_KEY_ALIASES[lower];
+  if (lower.length === 1) {
+    const code = lower.charCodeAt(0);
+    if (code >= 97 && code <= 122) return 29 + (code - 97);
+    if (code >= 48 && code <= 57) return 7 + (code - 48);
+  }
+  return null;
+}
+
 export const PROFILE_LED_MASKS = [0x04, 0x0a, 0x1b, 0x1f, 0x15];
 
 const TOP_LEVEL_KEYS = new Set(["profiles", "long_press_ms", "profile_lightbar"]);
@@ -538,7 +566,7 @@ function parseMacroSteps(rest) {
       while (i < rest.length && !/\s/.test(rest[i])) i++;
       const key = rest.slice(start, i);
       if (!key) return actionFail("E_ACTION", "macro: missing key after + or -");
-      if (!Object.hasOwn(ANDROID_KEYS, key)) {
+      if (macroKeycode(key) === null) {
         return actionFail("E_ACTION", `macro: unknown Android key name: ${key}`);
       }
       steps.push({ op: ch === "+" ? "down" : "up", key });
@@ -738,12 +766,14 @@ function parseAction(raw, opts = {}, depth = 0) {
   }
   if (raw.startsWith("repeat:")) {
     const innerRaw = raw.slice(7);
-    if (!innerRaw.startsWith("android:")) {
-      return actionFail("E_ACTION", "repeat: requires an android:* action");
-    }
+    if (innerRaw.length === 0) return actionFail("E_ACTION", "repeat: requires an Android action");
     const inner = parseAction(innerRaw, opts, depth + 1);
     if (!inner.ok) return actionFail(inner.code, `repeat: ${inner.message}`);
-    if (inner.action.type !== "android") return actionFail("E_ACTION", "repeat: requires an android:* action");
+    // Runtime ActionResolver resolves text:/line:/launcher:/bare-key actions as Android
+    // actions; mirror that here instead of requiring the android: prefix.
+    if (!["android", "text", "launcher"].includes(inner.action.type)) {
+      return actionFail("E_ACTION", "repeat: requires an Android action");
+    }
     return { ok: true, action: { raw, type: "repeat", kind: "repeat", action: inner.action } };
   }
   if (raw.startsWith("seq:")) {
@@ -753,6 +783,7 @@ function parseAction(raw, opts = {}, depth = 0) {
     if (toks.length < 2) return actionFail("E_ACTION", "seq: requires at least 2 actions");
     const actions = [];
     for (const tok of toks) {
+      if (tok.startsWith("seq:")) return actionFail("E_ACTION", "seq: cannot nest seq:");
       const inner = parseAction(tok, opts, depth + 1);
       if (!inner.ok) return actionFail(inner.code, `seq element: ${inner.message}`);
       if (inner.action.type === "seq") return actionFail("E_ACTION", "seq: cannot nest seq:");
@@ -774,6 +805,9 @@ function parseAction(raw, opts = {}, depth = 0) {
       return actionFail("E_ACTION", "mouse: requires left|right|middle");
     }
     return { ok: true, action: { raw, type: "mouse", kind: "click", button } };
+  }
+  if (Object.hasOwn(ANDROID_KEYS, raw)) {
+    return { ok: true, action: { raw, type: "android", kind: "key", name: raw, keycode: ANDROID_KEYS[raw] } };
   }
   return actionFail("E_ACTION", `unknown or unsupported action: ${raw}`);
 }
@@ -914,14 +948,14 @@ export function validateProfile(text) {
     }
   }
 
-  // Top-level: long_press_ms (default 750, 100..5000)
+  // Top-level: long_press_ms (default 750, 0..600000)
   let longPressMs = 750;
   const longEntry = getTop("long_press_ms");
   if (longEntry) {
     if (!isInt(longEntry.value)) {
       errors.push(err("E_TYPE", "long_press_ms", longEntry.line, "long_press_ms must be an integer"));
-    } else if (longEntry.value < 100 || longEntry.value > 5000) {
-      errors.push(err("E_RANGE", "long_press_ms", longEntry.line, `long_press_ms ${longEntry.value} out of range 100..5000`));
+    } else if (longEntry.value < 0 || longEntry.value > 600000) {
+      errors.push(err("E_RANGE", "long_press_ms", longEntry.line, `long_press_ms ${longEntry.value} out of range 0..600000`));
     } else {
       longPressMs = longEntry.value;
     }
@@ -1055,11 +1089,10 @@ export function validateProfile(text) {
       }
     }
 
-    // Required 21 base controls
-    for (const control of CONTROLS) {
-      if (!table.has(control)) {
-        errors.push(err("E_BUTTON", `${tname}.${control}`, undefined, `missing required control: ${control}`));
-      }
+    // Missing base controls default to unmapped (ps defaults to profile:next at resolve time).
+    const missingControls = CONTROLS.filter((control) => !table.has(control));
+    if (missingControls.length > 0) {
+      warnings.push(`W_SPARSE_TABLE: ${tname} is missing base controls: ${missingControls.join(", ")}`);
     }
 
     // _long on base repeat:/hold: is ignored by omegag semantics
@@ -1078,14 +1111,12 @@ export function validateProfile(text) {
   }
 
   // Optional sections
-  const lightbar = validateSection(tables, "lightbar", SECTION_SCHEMAS.lightbar, errors);
-  if (tables.has("lightbar")) {
-    for (const k of ["r", "g", "b"]) {
-      if (!tables.get("lightbar").has(k)) {
-        errors.push(err("E_KEY", `lightbar.${k}`, undefined, `[lightbar] requires ${k} when present`));
-      }
-    }
-  }
+  const lightbar = {
+    r: 255,
+    g: 140,
+    b: 0,
+    ...validateSection(tables, "lightbar", SECTION_SCHEMAS.lightbar, errors),
+  };
   const rumble = validateSection(tables, "rumble", SECTION_SCHEMAS.rumble, errors);
   const touchpad = validateSection(tables, "touchpad", SECTION_SCHEMAS.touchpad, errors);
   const stickMouse = validateSection(tables, "stick_mouse", SECTION_SCHEMAS.stick_mouse, errors);
@@ -1133,12 +1164,17 @@ function resolveParsedAction(action) {
   let android_command = null;
   let bridge_command = null;
   let pointer = null;
+  let resolvedAction = action;
+  const textCommand = (escaped, enter) => {
+    const base = `input text ${shellQuoteArg(escaped)}`;
+    return enter ? `${base}; sleep 0.016; input keyevent 66` : base;
+  };
   switch (action.type) {
     case "android":
       if (action.kind === "key" || action.kind === "keycode") {
         android_command = `input keyevent ${action.keycode}`;
       } else if (action.kind === "text") {
-        android_command = `input text ${shellQuoteArg(action.escaped)}`;
+        android_command = textCommand(action.escaped, false);
       } else if (action.kind === "tap") {
         android_command = `input tap ${action.x} ${action.y}`;
       } else if (action.kind === "swipe") {
@@ -1161,11 +1197,48 @@ function resolveParsedAction(action) {
       bridge_command = action.ms === 0 ? "rumble stop" : `rumble ${action.left} ${action.right} ${action.ms}`;
       break;
     case "launcher":
-      android_command = `input text ${shellQuoteArg(escapeAndroidText(action.text))}`;
+      android_command = textCommand(escapeAndroidText(action.text), action.enter === true);
       break;
     case "text":
-      android_command = `input text ${shellQuoteArg(action.escaped)}`;
+      android_command = textCommand(action.escaped, action.kind === "line");
       break;
+    case "repeat": {
+      const inner = resolveParsedAction(action.action);
+      android_command = inner?.android_command ?? null;
+      break;
+    }
+    case "macro": {
+      const parts = [];
+      for (const step of action.steps) {
+        if (step.op === "down" || step.op === "up") {
+          const code = macroKeycode(step.key);
+          if (code !== null) parts.push(`input keyevent ${code}`);
+        } else if (step.op === "wait") {
+          if (step.ms > 0) parts.push(`sleep ${(step.ms / 1000).toFixed(3)}`);
+        } else if (step.op === "text") {
+          parts.push(`input text ${shellQuoteArg(escapeAndroidText(step.text))}`);
+        }
+      }
+      android_command = parts.join("; ");
+      break;
+    }
+    case "seq": {
+      const resolvedSteps = action.actions.map((inner) => resolveParsedAction(inner));
+      const allAndroid = resolvedSteps.every((r) => r && r.android_command !== null);
+      const allBridge = resolvedSteps.every((r) => r && r.bridge_command !== null);
+      android_command = allAndroid ? resolvedSteps.map((r) => r.android_command).join("; ") : null;
+      bridge_command = allBridge ? resolvedSteps.map((r) => r.bridge_command).join("; ") : null;
+      resolvedAction = {
+        ...action,
+        steps: resolvedSteps.map((r) => ({
+          action: r.action,
+          android_command: r.android_command,
+          bridge_command: r.bridge_command,
+          pointer: r.pointer,
+        })),
+      };
+      break;
+    }
     case "mouse":
       pointer = { dx: 0, dy: 0, button: action.button };
       break;
@@ -1175,7 +1248,7 @@ function resolveParsedAction(action) {
     default:
       break;
   }
-  return { action, android_command, bridge_command, pointer };
+  return { action: resolvedAction, android_command, bridge_command, pointer };
 }
 
 export function resolveControl(text, control, profileIndex = 1) {
@@ -1191,16 +1264,26 @@ export function resolveControl(text, control, profileIndex = 1) {
   const table = parsed.tables.get(tname);
   const get = (key) => {
     const entry = table?.get(key);
-    if (!entry || typeof entry.value !== "string" || entry.value.length === 0) return null;
+    if (!entry) {
+      if (key === "ps") {
+        const r = parseAction("profile:next", { launchers: parsed.launchers });
+        return r.ok ? resolveParsedAction(r.action) : null;
+      }
+      return null;
+    }
+    if (typeof entry.value !== "string" || entry.value.length === 0) return null;
     const r = parseAction(entry.value, { launchers: parsed.launchers });
     if (!r.ok) return null;
     return resolveParsedAction(r.action);
   };
+  const isRepeatOrHold = (resolved) => resolved?.action?.type === "repeat" || resolved?.action?.type === "hold";
   if (control.endsWith("_long")) {
+    const base = get(control.slice(0, -5));
+    if (isRepeatOrHold(base)) return { ok: true, profile: profileIndex, control, press: null, long: null };
     return { ok: true, profile: profileIndex, control, press: null, long: get(control) };
   }
   const press = get(control);
-  const long = get(`${control}_long`);
+  const long = isRepeatOrHold(press) ? null : get(`${control}_long`);
   return { ok: true, profile: profileIndex, control, press, long };
 }
 

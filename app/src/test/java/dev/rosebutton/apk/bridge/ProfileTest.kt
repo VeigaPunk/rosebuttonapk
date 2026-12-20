@@ -124,8 +124,6 @@ class ProfileTest {
         assertTrue(withUnknown.warnings.size >= 2)
         assertTrue(withUnknown.warnings.any { it.contains("future_key") })
         assertTrue(withUnknown.warnings.any { it.contains("unknown") })
-        assertEquals(5, ProfileParser.parse("profiles = 9").profiles)
-        assertEquals(1, ProfileParser.parse("profiles = 0").profiles)
     }
 
     @Test
@@ -133,6 +131,8 @@ class ProfileTest {
         val bad = listOf(
             "profiles = \"three\"",
             "profiles = true",
+            "profiles = 0",
+            "profiles = 9",
             "[touchpad]\nsensitivity = -1",
             "[gyro]\nactivate = \"bogus\"",
             "[buttons]\ncross = \"unterminated",
@@ -178,6 +178,10 @@ class ProfileTest {
         assertNull(resolve("android:keycode:361"))
         assertNull(resolve("android:key:nope"))
         assertNull(resolve("android:keycode:-1"))
+        assertEquals(0, resolve("android:keycode:0")!!.fields["keycode"])
+        assertNull(resolve("android:keycode:00"))
+        assertNull(resolve("android:keycode:01"))
+        assertNull(resolve("android:keycode:007"))
 
         val text = resolve("android:text:hello world")!!
         assertEquals("text", text.kind)
@@ -209,6 +213,12 @@ class ProfileTest {
         assertNull(resolve("android:am:start com.example/.Main"))
         assertNull(resolve("android:am:broadcast com.example.ACTION;id"))
         assertNull(resolve("android:am:bogus x"))
+        assertNull(resolve("android:am:"))
+        assertNull(resolve("android:am:   "))
+        assertNull(resolve("android:am: start -n com.example/.MainActivity"))
+        assertNull(resolve("android:am:start -n com.example/.MainActivity "))
+        assertNull(resolve("android:am: broadcast com.example.ACTION_PING"))
+        assertNull(resolve("android:am:broadcast com.example.ACTION_PING "))
         // `$` is allowed by the AM token grammar but must be shell-quoted.
         assertEquals("am broadcast -a 'com.\$HOME.ACT'", resolve("android:am:broadcast com.\$HOME.ACT")!!.androidCommand)
         assertEquals("am start -n 'com.\$HOME'/.Main", resolve("android:am:start -n com.\$HOME/.Main")!!.androidCommand)
@@ -363,6 +373,191 @@ class ProfileTest {
         assertEquals("input keyevent 66", bare.androidCommand)
         assertNull(resolve(""))
         assertNull(resolve("nonsense"))
+    }
+
+    @Test
+    fun macroAliasesResolveCaseInsensitively() {
+        fun resolve(raw: String) = ActionResolver.resolve(raw, emptyMap())
+        val macro = resolve("macro:+return ~10 -return +a -a +control")!!
+        assertEquals(
+            listOf(
+                mapOf("type" to "down", "key" to "return"),
+                mapOf("type" to "wait", "ms" to 10),
+                mapOf("type" to "up", "key" to "return"),
+                mapOf("type" to "down", "key" to "a"),
+                mapOf("type" to "up", "key" to "a"),
+                mapOf("type" to "down", "key" to "control"),
+            ),
+            macro.fields["steps"],
+        )
+        assertEquals(
+            "input keyevent 66; sleep 0.010; input keyevent 66; input keyevent 29; input keyevent 29; input keyevent 113",
+            macro.androidCommand,
+        )
+        val aliases = mapOf(
+            "ctrl" to 113,
+            "control" to 113,
+            "shift" to 59,
+            "alt" to 57,
+            "super" to 117,
+            "meta" to 117,
+            "win" to 117,
+            "return" to 66,
+            "esc" to 111,
+            "delete" to 67,
+            "backspace" to 67,
+            "contextmenu" to 82,
+            "apps" to 82,
+        )
+        for ((name, code) in aliases) {
+            assertEquals("input keyevent $code", resolve("macro:+$name")!!.androidCommand)
+            assertEquals("input keyevent $code", resolve("macro:-${name.uppercase()}")!!.androidCommand)
+        }
+        assertEquals("input keyevent 29", resolve("macro:+A")!!.androidCommand)
+        assertEquals("input keyevent 29", resolve("macro:-a")!!.androidCommand)
+        assertEquals("input keyevent 7", resolve("macro:+0")!!.androidCommand)
+        assertEquals("input keyevent 16", resolve("macro:-9")!!.androidCommand)
+        assertNull(resolve("macro:+controlx"))
+        assertNull(resolve("macro:+ctrl+a"))
+    }
+
+    @Test
+    fun singleLineActionLiteralsRejected() {
+        val launchers = mapOf(
+            "multi" to LauncherConfig("hello\nworld", false),
+            "cr" to LauncherConfig("hello\rworld", false),
+            "nul" to LauncherConfig("hello\u0000world", false),
+        )
+        fun resolve(raw: String) = ActionResolver.resolve(raw, launchers)
+        for (literal in listOf("hello\nworld", "hello\rworld", "hello\u0000world")) {
+            assertNull(resolve("text:$literal"))
+            assertNull(resolve("android:text:$literal"))
+            assertNull(resolve("line:$literal"))
+            assertNull(resolve("seq:android:key:enter bridge:stop-all$literal"))
+        }
+        assertNull(resolve("launcher:multi"))
+        assertNull(resolve("launcher:cr"))
+        assertNull(resolve("launcher:nul"))
+        assertEquals("input text hello%sworld", resolve("text:hello world")!!.androidCommand)
+        assertEquals(
+            "input text hello%sworld; sleep 0.016; input keyevent 66",
+            resolve("line:hello world")!!.androidCommand,
+        )
+    }
+
+    @Test
+    fun tomlEscapedNewlineActionsAreRejected() {
+        val toml = """
+            [buttons]
+            cross = "text:hello\nworld"
+            circle = "android:text:a\nb"
+            square = "line:a\nb"
+            triangle = "launcher:multi"
+            ps = "profile:next"
+            [launchers.multi]
+            text = "hello\nworld"
+            enter = false
+            [profile_1]
+            [profile_2]
+        """.trimIndent()
+        val config = ProfileParser.parse(toml)
+        assertEquals("text:hello\nworld", config.buttons[0].getValue("cross"))
+        assertEquals("hello\nworld", config.launchers.getValue("multi").text)
+        assertNull(ActionResolver.resolve(config.buttons[0].getValue("cross"), config.launchers))
+        assertNull(ActionResolver.resolve(config.buttons[0].getValue("circle"), config.launchers))
+        assertNull(ActionResolver.resolve(config.buttons[0].getValue("square"), config.launchers))
+        assertNull(ActionResolver.resolve(config.buttons[0].getValue("triangle"), config.launchers))
+        val engine = ProfileEngine()
+        assertEquals(true, engine.loadProfileJson(toml, 0)["ok"])
+        assertNull(engine.mappings[0].getValue("cross").baseAction)
+        assertNull(engine.mappings[0].getValue("triangle").baseAction)
+    }
+
+    @Test
+    fun longPressBoundsSparseTablesAndLightbarDefaults() {
+        assertEquals(0, ProfileParser.parse("long_press_ms = 0").longPressMs)
+        assertEquals(600000, ProfileParser.parse("long_press_ms = 600000").longPressMs)
+        for (toml in listOf("long_press_ms = -1", "long_press_ms = 600001", "long_press_ms = \"750\"")) {
+            try {
+                ProfileParser.parse(toml)
+                throw AssertionError("expected parse failure for: $toml")
+            } catch (e: ProfileParseException) {
+                assertTrue(e.message!!.isNotEmpty())
+            }
+        }
+
+        val sparse = ProfileParser.parse(
+            """
+            [buttons]
+            cross = "android:key:enter"
+            [profile_1]
+            square = "android:key:tab"
+            [lightbar]
+            r = 1
+            g = 2
+            """.trimIndent(),
+        )
+        assertEquals(42, sparse.buttons[0].size)
+        assertEquals("android:key:enter", sparse.buttons[0]["cross"])
+        assertEquals("", sparse.buttons[0]["cross_long"])
+        assertEquals("", sparse.buttons[0]["circle"])
+        assertEquals("profile:next", sparse.buttons[0]["ps"])
+        assertEquals("android:key:tab", sparse.buttons[1]["square"])
+        assertEquals("", sparse.buttons[1]["circle"])
+        assertEquals("profile:next", sparse.buttons[1]["ps"])
+        assertEquals("profile:next", sparse.buttons[2]["ps"])
+        assertEquals("", sparse.buttons[2]["cross"])
+        assertEquals(1, sparse.lightbar.r)
+        assertEquals(2, sparse.lightbar.g)
+        assertEquals(0, sparse.lightbar.b)
+    }
+
+    @Test
+    fun sensitivityAndDeadZoneBoundsEnforced() {
+        val bad = listOf(
+            "[touchpad]\nsensitivity = 0.0",
+            "[touchpad]\nsensitivity = 20.1",
+            "[touchpad]\nsensitivity = 1e999",
+            "[stick_mouse]\nsensitivity = 0.09",
+            "[stick_mouse]\nsensitivity = 50.1",
+            "[scroll]\nsensitivity = 0.09",
+            "[scroll]\nsensitivity = 20.1",
+            "[gyro]\nsensitivity = 0.0",
+            "[gyro]\nsensitivity = 101",
+            "[gyro]\ndead_zone = 100.1",
+            "[gyro]\ndead_zone = -0.1",
+            "[stick_mouse]\ndead_zone = 128",
+            "[scroll]\ndead_zone = 128",
+        )
+        for (toml in bad) {
+            try {
+                ProfileParser.parse(toml)
+                throw AssertionError("expected parse failure for: $toml")
+            } catch (e: ProfileParseException) {
+                assertTrue(e.message!!.isNotEmpty())
+            }
+        }
+        val ok = ProfileParser.parse(
+            """
+            [touchpad]
+            sensitivity = 0.05
+            [stick_mouse]
+            sensitivity = 0.1
+            [scroll]
+            sensitivity = 0.1
+            [gyro]
+            sensitivity = 100
+            dead_zone = 100
+            """.trimIndent(),
+        )
+        assertEquals(0.05, ok.touchpad.sensitivity, 1e-12)
+        assertEquals(0.1, ok.stickMouse.sensitivity, 1e-12)
+        assertEquals(0.1, ok.scroll.sensitivity, 1e-12)
+        assertEquals(100.0, ok.gyro.sensitivity, 1e-12)
+        assertEquals(100.0, ok.gyro.deadZone, 1e-12)
+        assertEquals(20.0, ProfileParser.parse("[touchpad]\nsensitivity = 20").touchpad.sensitivity, 1e-12)
+        assertEquals(50.0, ProfileParser.parse("[stick_mouse]\nsensitivity = 50").stickMouse.sensitivity, 1e-12)
+        assertEquals(20.0, ProfileParser.parse("[scroll]\nsensitivity = 20").scroll.sensitivity, 1e-12)
     }
 
     @Test
