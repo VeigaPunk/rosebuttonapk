@@ -1630,6 +1630,7 @@ async function onPressRun() {
     return;
   }
   out.append(el('div', { class: 'msg info', text: `resolving ${control} ${event} (${duration} ms)…` }));
+  blurActiveElement();
   const res = await callNative('press', control, event, duration);
   clear(out);
   if (!res || typeof res !== 'object' || res.ok === false) {
@@ -2091,11 +2092,19 @@ async function refreshAll() {
   ]);
 }
 
+function blurActiveElement() {
+  const active = document.activeElement;
+  if (active && typeof active.blur === 'function') active.blur();
+}
+
 function bindClick(id, handler, outputId, label) {
   const node = $(id);
   if (!node) return;
   node.addEventListener('click', (ev) => {
     if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    // Blur before native actions so an injected key event (e.g. android:key:enter for a
+    // release) cannot re-activate the still-focused button and fire a duplicate click.
+    blurActiveElement();
     Promise.resolve()
       .then(() => handler(ev))
       .catch((err) => {
