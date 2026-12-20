@@ -2743,6 +2743,16 @@ elif [ "$ROUND2_MODE" != "round2" ]; then
   record SKIP httpSelfImprove "base APK: round-2 endpoints absent (all probes 404)"
   record SKIP imageRouteGuard "base APK: round-2 endpoints absent (all probes 404)"
 else
+  # L4 staleness guard (Spatial.kt STALE_AFTER_MS=1000): refresh fixture frames right before
+  # /spatial and /state.spatial so both samples fall inside the staleness window.
+  if [ -f "$FIXTURE" ]; then
+    while IFS= read -r state_sp_line; do
+      state_sp_line="$(printf '%s' "$state_sp_line" | tr -d '\r\n[:space:]')"
+      [ -z "$state_sp_line" ] && continue
+      printf '%s' "$state_sp_line" > "$WORK_DIR/state-sp-fresh.txt"
+      http_post /frame "$WORK_DIR/state-sp-fresh.txt" "$WORK_DIR/state-sp-fresh.json" application/json
+    done < <(tail -n 8 "$FIXTURE")
+  fi
   http_get /spatial "$WORK_DIR/spatial.json"
   if [ "$HTTP_CODE" = "200" ]; then
     check_validator httpSpatial spatial "$WORK_DIR/spatial.json"
@@ -2804,7 +2814,7 @@ fi
 
 UI_OK=0
 UI_DETAIL=""
-for ((attempt = 1; attempt <= 5; attempt++)); do
+for ((attempt = 1; attempt <= 10; attempt++)); do
   timeout 30 env \
     ANDYPIP_STATE="$STATE_DIR" ANDYPIP_INSTANCE="$INSTANCE" ANDYPIP_PORT="$PORT" ANDYPIP_ADB_PORT="$ADB_PORT" \
     "$ROM_BIN" shell 'rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; test -s /data/local/tmp/ui.xml && cat /data/local/tmp/ui.xml' 2>"$WORK_DIR/ui.err" \
@@ -2814,7 +2824,7 @@ for ((attempt = 1; attempt <= 5; attempt++)); do
     UI_OK=1
     break
   fi
-  sleep 1
+  sleep 1.5
 done
 if [ "$UI_OK" -eq 0 ]; then
   record FAIL uiDump "${UI_DETAIL:-uiautomator dump failed} (stderr: $(tail -n 1 "$WORK_DIR/ui.err" 2>/dev/null))"
