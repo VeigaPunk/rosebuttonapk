@@ -571,7 +571,7 @@ function runHarnessAsync(jarInfo, args, { timeoutMs = 120_000 } = {}) {
 // 2. Mock AMR full matrix dry-run + budget refusal + pre-submit ledger
 // ---------------------------------------------------------------------------
 
-function startAmrMockServer(ledgerPath) {
+function startAmrMockServer(ledgerPath, catalog) {
   const state = {
     requests: [],
     posts: 0,
@@ -601,6 +601,11 @@ function startAmrMockServer(ledgerPath) {
         });
         res.end(buf);
       };
+      if (req.method === 'GET' && url.pathname === '/api/v1/media/models') {
+        if (!entry.auth) send(401, JSON.stringify({ error: { code: 'unauthorized' } }));
+        else send(200, JSON.stringify(catalog));
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/api/v1/media/videos/tasks') {
         state.posts += 1;
         state.responseOrder.push(state.posts);
@@ -630,6 +635,55 @@ function startAmrMockServer(ledgerPath) {
   });
 }
 
+// The bundled catalog is a compact snapshot; the entitled live endpoint returns full
+// endpoint/input_schema rows. Expand image rows so the mock exercises the production
+// parseLiveObject path (edits endpoint, mask/markup support, pair tables).
+function toLiveCatalog(bundled) {
+  const catalog = JSON.parse(JSON.stringify(bundled));
+  for (const row of Array.isArray(catalog.models) ? catalog.models : []) {
+    if (row.kind !== 'image') continue;
+    const pairs = [];
+    for (const [resolution, aspects] of Object.entries(row.pairs || {})) {
+      for (const aspect of Array.isArray(aspects) ? aspects : []) pairs.push({ aspect_ratio: aspect, resolution });
+    }
+    const omitted = new Set(Array.isArray(row.editPairsOmitted) ? row.editPairsOmitted : []);
+    const editPairs = pairs.filter((p) => !omitted.has(`${p.resolution}/${p.aspect_ratio}`));
+    const options = row.options && typeof row.options === 'object' ? row.options : {};
+    const extra = row.editExtraOptions && typeof row.editExtraOptions === 'object' ? row.editExtraOptions : {};
+    const outputSchema = (list) => ({
+      oneOf: list.map((p) => ({
+        type: 'object',
+        properties: {
+          aspect_ratio: { const: p.aspect_ratio },
+          resolution: { const: p.resolution },
+        },
+      })),
+    });
+    const baseProps = {
+      model: { type: 'string' },
+      prompt: { type: 'string', minLength: 1 },
+      ...options,
+    };
+    const genProps = { ...baseProps, output: outputSchema(pairs) };
+    const editProps = {
+      ...baseProps,
+      ...extra,
+      images: { type: 'array', items: { type: 'string' }, maxItems: row.maxInputImages ?? 16 },
+      output: outputSchema(editPairs.length ? editPairs : pairs),
+    };
+    row.capabilities = {
+      ...(row.capabilities && typeof row.capabilities === 'object' ? row.capabilities : {}),
+      max_input_images: row.maxInputImages ?? row.capabilities?.max_input_images,
+      sizes: row.sizes ?? row.capabilities?.sizes,
+    };
+    row.endpoints = [
+      { method: 'POST', path: '/api/v1/media/images/generations', input_schema: { type: 'object', properties: genProps, required: ['model', 'prompt'] } },
+      { method: 'POST', path: '/api/v1/media/images/edits', input_schema: { type: 'object', properties: editProps, required: ['model', 'prompt', 'images'] } },
+    ];
+  }
+  return catalog;
+}
+
 function prepareReferencePng(dir, name) {
   const rel = ['fixtures/image/small-rgba.png', 'app/src/main/assets/rosebuttonxxt/sample.png']
     .find((candidate) => fs.existsSync(path.join(root, candidate)));
@@ -639,7 +693,7 @@ function prepareReferencePng(dir, name) {
   return dest;
 }
 
-function startUploadMockServer() {
+function startUploadMockServer(catalog) {
   const state = {
     requests: [],
     assetId: 'asset-upload-1',
@@ -680,7 +734,10 @@ function startUploadMockServer() {
         res.end(buf);
       };
       const port = server.address().port;
-      if (req.method === 'POST' && url.pathname === '/api/v1/media/uploads') {
+      if (req.method === 'GET' && url.pathname === '/api/v1/media/models') {
+        if (!entry.auth) send(401, { error: { code: 'unauthorized' } });
+        else send(200, catalog);
+      } else if (req.method === 'POST' && url.pathname === '/api/v1/media/uploads') {
         send(201, {
           asset_id: state.assetId,
           upload_url: `http://127.0.0.1:${port}/upload/${state.assetId}?sig=test`,
@@ -745,7 +802,7 @@ async function checkMediaMockMatrix(scratchDir) {
   }
   const resultPath = path.join(runDir, 'result.json');
   const ledgerPath = path.join(runDir, 'tasks', 'budget-ledger.json');
-  const mock = await startAmrMockServer(ledgerPath);
+  const mock = await startAmrMockServer(ledgerPath, toLiveCatalog(catalog));
   let harnessResult = null;
   try {
     const baseUrl = `http://127.0.0.1:${mock.port}/api/v1/media`;
@@ -821,7 +878,10 @@ async function checkMediaMockMatrix(scratchDir) {
     if (preEntries[0].idempotency_key !== posts[0]?.idempotency_key) failures.push('pre-submit ledger key != POST header');
     if (typeof preEntries[0].estimated_usd !== 'number') failures.push('pre-submit ledger estimated_usd missing');
   }
-  if (mock.state.requests.some((r) => r.method !== 'POST')) failures.push('unexpected non-POST loopback request during dry-run/budget matrix');
+  const nonPosts = mock.state.requests.filter((r) => r.method !== 'POST');
+  if (nonPosts.some((r) => !(r.method === 'GET' && r.path === '/api/v1/media/models' && r.auth === true))) {
+    failures.push('unexpected non-POST loopback request during dry-run/budget matrix');
+  }
   if (JSON.stringify(result).includes('sk-test-host-verify')) failures.push('fake API key echoed into harness result');
 
   let entry;
@@ -929,6 +989,12 @@ async function checkSignedUploadLoopback(scratchDir) {
   if (!catalogRel) {
     return record('signedUploadLoopback', 'FAIL', 'bundled catalog app/src/main/assets/studio/models.json / web/studio/models.json missing');
   }
+  let catalog;
+  try {
+    catalog = readJson(path.join(root, catalogRel));
+  } catch (error) {
+    return record('signedUploadLoopback', 'FAIL', `cannot parse ${catalogRel}: ${error.message}`);
+  }
   let jarInfo;
   try {
     jarInfo = ensureHarnessJar(scratchDir);
@@ -945,7 +1011,7 @@ async function checkSignedUploadLoopback(scratchDir) {
   const referenceBytes = fs.readFileSync(referencePath);
   const referenceSha = sha256(referenceBytes);
   const resultPath = path.join(runDir, 'result.json');
-  const mock = await startUploadMockServer();
+  const mock = await startUploadMockServer(toLiveCatalog(catalog));
   let harnessResult = null;
   try {
     const baseUrl = `http://127.0.0.1:${mock.port}/api/v1/media`;
@@ -974,6 +1040,7 @@ async function checkSignedUploadLoopback(scratchDir) {
   }
   const requests = mock.state.requests;
   const expectedOrder = [
+    ['GET', '/api/v1/media/models'],
     ['POST', '/api/v1/media/uploads'],
     ['PUT', '/upload/asset-upload-1'],
     ['POST', '/api/v1/media/uploads/asset-upload-1/commit'],
@@ -992,10 +1059,10 @@ async function checkSignedUploadLoopback(scratchDir) {
       failures.push(`request #${index + 1}=${entry.method} ${entry.path} (expected ${method} ${requestPath})`);
     }
   });
-  const create = requests[0];
-  const put = requests[1];
-  const commit = requests[2];
-  const submit = requests[3];
+  const create = requests[1];
+  const put = requests[2];
+  const commit = requests[3];
+  const submit = requests[4];
   if (create) {
     if (create.auth !== true) failures.push('upload create missing Bearer auth');
     if (!isPlainObject(create.body_json)) failures.push('upload create body missing/invalid JSON');
