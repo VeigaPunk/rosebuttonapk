@@ -3386,7 +3386,25 @@ else
     ui_wait_bridge_ready "$DUMP" 20 || true
     # spatial window probe (L4 Spatial.kt STALE_AFTER_MS=1000 rejects samples older than 1 s,
     # so re-post fresh fixture frames immediately before tapping the probe).
-    if ui_set_text_retry id:spatial-window "350" "$DUMP" down 26 1 3; then
+    # The bridge page scroll state is racy (ui_wait_bridge_ready can pass before the spatial panel
+    # is laid out, or the page may already be scrolled past it): locate spatial-window with both
+    # scroll directions, set 350, and verify the field text before continuing.
+    SP_WIN_OK=0
+    for _sw_try in 1 2 3 4 5 6; do
+      ui_dismiss_ime
+      ui_dump_to "$DUMP" || true
+      if ui_scroll_to id:spatial-window "$DUMP" down 26 >/dev/null 2>&1 || ui_scroll_to id:spatial-window "$DUMP" up 30 >/dev/null 2>&1; then
+        cp -f "$DUMP" "$WORK_DIR/sp-window-pre.xml" 2>/dev/null || true
+        if ui_set_text_retry id:spatial-window "350" "$DUMP" down 26 1 3 \
+          && ui_dump_to "$DUMP" \
+          && validator uistarts "$DUMP" spatial-window "350" >/dev/null 2>&1; then
+          SP_WIN_OK=1
+          break
+        fi
+      fi
+      sleep 0.4
+    done
+    if [ "$SP_WIN_OK" -eq 1 ]; then
       # Turn off the 10 Hz live poll (searching a fresh bridge page where it defaults to checked):
       # refreshSpatial() returns early while store.spatialInFlight, which can swallow the probe click.
       if ui_scroll_soft id:spatial-live "$DUMP" down 2 >/dev/null 2>&1 || ui_scroll_soft id:spatial-live "$DUMP" up 4 >/dev/null 2>&1; then
@@ -3471,7 +3489,10 @@ else
         record FAIL bridgeUiSpatial "spatial-probe button not reachable"
       fi
     else
-      record FAIL bridgeUiSpatial "spatial-window input not reachable"
+      _sp_fail_nodes="$(grep -o '<node' "$DUMP" 2>/dev/null | wc -l | tr -d '[:space:]')"
+      _sp_fail_has="$(validator uihas "$DUMP" "Spatial" "windowMs" 2>&1 | head -c 60 || true)"
+      cp -f "$DUMP" "$EVIDENCE_DIR/emulator-ui-bridge-spatial-fail${SUFFIX}.xml" 2>/dev/null || true
+      record FAIL bridgeUiSpatial "spatial-window input not reachable after 6 scroll tries (nodes=${_sp_fail_nodes:-0}; ${_sp_fail_has:-no spatial text})"
     fi
 
     # press resolution: arm with press, then switch to release and fire short action through the UI.
