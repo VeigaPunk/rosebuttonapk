@@ -1,4 +1,4 @@
-/* rosebutton direction — offline WebView page styles (shared rosebuttonxxt font). */
+
 @font-face {
   font-family: "JetBrainsMonoNL Nerd Font Mono";
   font-style: normal;
@@ -80,7 +80,7 @@ body {
   overflow: hidden; clip: rect(0, 0, 0, 0);
   white-space: nowrap; border: 0;
 }
-/* Static header: no sticky bar can occlude controls on small screens. */
+
 .topbar {
   position: static;
   display: flex;
@@ -288,18 +288,18 @@ td.mono { color: var(--text); word-break: break-all; }
 .preview-media { max-width: 100%; border: 1px solid var(--line-2); border-radius: 8px; background: #08090c; }
 video.preview-media { width: 100%; max-height: 320px; }
 audio.preview-media { width: 100%; min-height: 44px; }
-/* Plan */
+
 .role-tabs { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .role-tab { flex: 0 1 auto; }
 .role-tab[aria-selected="true"] { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
 .plan-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-/* Spatial */
+
 .spatial-layout { display: grid; grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .spatial-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; max-width: 240px; }
 .spatial-grid button { min-height: 48px; padding: 4px; font-size: 11px; }
 .spatial-grid button.active { background: var(--cyan-wash); border-color: var(--cyan); color: var(--cyan); }
 .spatial-norm { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-/* Self-improve */
+
 .palette-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .palette-item { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); min-width: 0; text-align: left; color: var(--text); font-weight: 400; }
 .palette-item .swatch { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line-2); flex: none; }

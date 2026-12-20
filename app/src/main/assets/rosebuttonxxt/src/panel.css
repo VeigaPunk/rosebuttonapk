@@ -1,10 +1,6 @@
-/* rosebutton — fonts & colors, panel (side panel, Firefox sidebar, or a tab).
-   Tokens and component language come from rosebutton's src/styles/main.css and the color
-   picker panel. Every dynamic color is painted on a canvas; no style attributes exist here. */
 
-/* JetBrainsMonoNL Nerd Font Mono, self-hosted (SIL OFL 1.1, see ../../rosebutton/licenses/JetBrainsMono-OFL.txt).
-   Text weights only: the panel uses no Nerd Font glyphs, so the Icons face is not shipped.
-   Declarations follow rosebutton's src/styles/fonts.css; URLs are rewritten at sync time to rosebutton's shared hashed copies. */
+
+
 @font-face {
   font-family: "JetBrainsMonoNL Nerd Font Mono";
   font-style: normal;
@@ -62,7 +58,7 @@
   --warn: #f3c562;
   --bad: #ff6b6b;
   --info: #72c8ff;
-  /* Transparency checker: light enough that dark translucent colors read against it. */
+
   --check-a: var(--text-2);
   --check-b: var(--muted);
   --radius: 10px;
@@ -95,7 +91,7 @@ html {
   scrollbar-color: var(--line-2) var(--bg);
 }
 
-/* The flex column keeps the shortcut foot at the bottom on short results. */
+
 body {
   display: flex;
   flex-direction: column;
@@ -167,7 +163,7 @@ kbd,
   border: 0;
 }
 
-/* ── Sticky top: brand, switch ──────────────────────────────────────────── */
+
 
 .top {
   position: sticky;
@@ -235,7 +231,7 @@ kbd,
   white-space: nowrap;
 }
 
-/* A native checkbox, visually a switch. Off is neutral; only on is rose. */
+
 .switch {
   position: relative;
   display: flex;
@@ -326,7 +322,7 @@ kbd,
   font-weight: 600;
 }
 
-/* The panel's own line of state, e.g. why the picker is off. */
+
 .status {
   margin: 0;
   padding: 8px calc(var(--pad) + var(--safe-r)) 8px calc(var(--pad) + var(--safe-l));
@@ -387,7 +383,7 @@ kbd,
   }
 }
 
-/* ── Result surface ─────────────────────────────────────────────────────── */
+
 
 main {
   flex: 1;
@@ -472,7 +468,7 @@ main {
   color: var(--text);
 }
 
-/* The answer over a checker: alpha shows as the checker coming through. */
+
 .swatch {
   position: relative;
   display: block;
@@ -564,7 +560,7 @@ main {
   overflow-wrap: anywhere;
 }
 
-/* The selected text that produced the font report. */
+
 .selection-sample {
   margin: 0 0 4px;
   padding: 8px 10px 8px 12px;
@@ -579,7 +575,7 @@ main {
   word-break: break-word;
 }
 
-/* ── One distinct font run ──────────────────────────────────────────────── */
+
 
 .font-run {
   margin: 12px 0 0;
@@ -602,7 +598,7 @@ main {
   overflow-wrap: anywhere;
 }
 
-/* The computed text color of the run. */
+
 .run-color {
   margin-top: 12px;
   padding-top: 10px;
@@ -733,7 +729,7 @@ main {
   margin-top: 6px;
 }
 
-/* ── Computed fields ────────────────────────────────────────────────────── */
+
 
 .fields {
   margin: 12px 0 0;
@@ -788,7 +784,7 @@ main {
   overflow-wrap: anywhere;
 }
 
-/* ── Families of notations ──────────────────────────────────────────────── */
+
 
 .families {
   margin: 14px 0 0;
@@ -955,7 +951,7 @@ pre.value {
   color: var(--info);
 }
 
-/* ── Copy and other buttons ─────────────────────────────────────────────── */
+
 
 .btn,
 .copy {
@@ -1000,8 +996,7 @@ pre.value {
   max-width: 100%;
 }
 
-/* The word lives in the button, in flow: "Copied" and "Copy failed" widen the button
-   instead of becoming a popup that the 280px panel edge could clip. */
+
 .copy .copy-text {
   display: inline;
   white-space: nowrap;
@@ -1031,7 +1026,7 @@ pre.value {
   stroke-linejoin: round;
 }
 
-/* ── Off, empty and error states ────────────────────────────────────────── */
+
 
 .off-state,
 .empty {
@@ -1098,7 +1093,7 @@ pre.value {
   margin: 0;
 }
 
-/* The off state is a callout, but a larger, dashed one. */
+
 .callout.off-state {
   margin: 0 0 14px;
   padding: 16px 14px;
@@ -1117,7 +1112,7 @@ pre.value {
   margin-bottom: 6px;
 }
 
-/* A calm aside. Amber: a limit of the answer. Blue: something to do. Red: a fault. */
+
 .callout {
   margin: 12px 0 0;
   padding: 8px 10px;
@@ -1176,7 +1171,7 @@ pre.value {
   color: var(--bad);
 }
 
-/* ── Shortcut foot ──────────────────────────────────────────────────────── */
+
 
 .foot {
   padding: 10px calc(var(--pad) + var(--safe-r)) calc(12px + var(--safe-b)) calc(var(--pad) + var(--safe-l));
@@ -1214,7 +1209,7 @@ pre.value {
   font-size: 0.92em;
 }
 
-/* ── Folded sections ────────────────────────────────────────────────────── */
+
 
 summary {
   display: flex;
@@ -1259,7 +1254,7 @@ summary:focus-visible {
   box-shadow: var(--focus);
 }
 
-/* ── Narrow side panel ──────────────────────────────────────────────────── */
+
 
 @media (max-width: 320px) {
   :root {
@@ -1280,7 +1275,7 @@ summary:focus-visible {
   }
 }
 
-/* ── Touch: every control gets a 44px target ────────────────────────────── */
+
 
 @media (pointer: coarse) {
   .btn,
@@ -1307,7 +1302,7 @@ summary:focus-visible {
   }
 }
 
-/* ── Preferences ────────────────────────────────────────────────────────── */
+
 
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -1345,8 +1340,7 @@ summary:focus-visible {
   }
 }
 
-/* Forced colors flatten the rose wash: use the system's selection for the switch and keep
-   focus marked. The color canvas is left alone so the reported color is still visible. */
+
 @media (forced-colors: active) {
   .switch-ui {
     forced-color-adjust: none;

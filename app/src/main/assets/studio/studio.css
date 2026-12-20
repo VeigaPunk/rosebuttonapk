@@ -1,4 +1,4 @@
-/* rosebutton studio — offline WebView page styles (shared rosebuttonxxt font). */
+
 @font-face {
   font-family: "JetBrainsMonoNL Nerd Font Mono";
   font-style: normal;
@@ -259,7 +259,7 @@ td.mono { color: var(--text); word-break: break-all; }
 .result-preview { display: block; max-width: 100%; max-height: 320px; width: auto; height: auto; border: 1px solid var(--line-2); border-radius: 8px; background: #08090c; }
 .result-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-/* Image inspector */
+
 .pixel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .file-btn { position: relative; overflow: hidden; display: inline-flex; align-items: center; }
 .coord-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
