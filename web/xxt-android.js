@@ -18,6 +18,7 @@ const SAMPLE_FONT_FAMILY = "JetBrainsMonoNL Nerd Font Mono";
 const PIXEL_SAMPLE_URL = "./sample.png";
 const DEFAULT_PIXEL = Object.freeze({ x: 100, y: 100 });
 const MAX_PIXELS = 4194304;
+const MAX_BYTES = 15 * 1024 * 1024;
 
 // The 22 computed properties formatFontAll reads, in the core's contract order.
 const COMPUTED_PROPERTIES = Object.freeze([
@@ -606,6 +607,12 @@ function showPixelError(message) {
   markReadyIfComplete();
 }
 
+const clampCoord = (raw, max) => {
+  const v = Number(raw);
+  if (!Number.isFinite(v)) return Math.max(0, Math.min(max - 1, DEFAULT_PIXEL.x));
+  return Math.max(0, Math.min(max - 1, Math.trunc(v)));
+};
+
 function readPixelCoords() {
   const rawX = String(pixelXInput.value ?? "").trim();
   const rawY = String(pixelYInput.value ?? "").trim();
@@ -763,6 +770,10 @@ async function onPixelFileChange() {
   pixelFileInput.value = "";
   const revision = ++fileReadRevision;
   const name = file.name || "image";
+  if (file.size > MAX_BYTES) {
+    showPixelError(`Image file is too large: ${file.size} bytes exceeds the ${MAX_BYTES}-byte (15 MiB) limit.`);
+    return;
+  }
   let bytes;
   try {
     bytes = await readFileBytes(file);
@@ -818,6 +829,8 @@ async function onPixelFileChange() {
     name,
     kind: "file",
   };
+  pixelXInput.value = String(clampCoord(pixelXInput.value, currentImage.width));
+  pixelYInput.value = String(clampCoord(pixelYInput.value, currentImage.height));
   pixelPreviewImg.alt = `Preview of ${name}`;
   pixelPreviewImg.src = previewUrl;
   updatePixelSourceLabel(currentImage);
@@ -858,17 +871,46 @@ async function loadHandoffImage(path) {
   revokeActiveObjectUrl();
   const href = new URL(path, document.baseURI).href;
   try {
+    const name = path.slice(GENERATED_PREFIX.length);
+    // The page CSP (connect-src 'none') prevents fetching the bytes for header sniffing, so the
+    // format and pre-decode bounds come from native metadata when RosebuttonNative is available.
+    // Without it the format is unknown and the post-load decode check is the bounded fallback.
+    let meta = null;
+    try {
+      const native = window.RosebuttonNative;
+      if (native && typeof native.openDesignImageMeta === "function") {
+        const raw = native.openDesignImageMeta(name);
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (parsed && parsed.ok !== false && parsed.image && typeof parsed.image === "object") {
+          meta = parsed.image;
+        }
+      }
+    } catch {
+      meta = null;
+    }
+    let format = "unknown";
+    if (meta) {
+      if (Number.isFinite(meta.bytes) && meta.bytes > MAX_BYTES) {
+        throw new Error(`Cannot decode generated image: ${meta.bytes} bytes exceeds the ${MAX_BYTES}-byte (15 MiB) limit.`);
+      }
+      if (Number.isFinite(meta.width) && Number.isFinite(meta.height)) {
+        validateImageDimensions(meta.width, meta.height, "generated image");
+      }
+      if (meta.mime === "image/png") format = "png";
+      else if (meta.mime === "image/jpeg") format = "jpeg";
+      else if (meta.mime === "image/webp") format = "webp";
+    }
     const decoded = await decodeWithImageElement(href, "generated image");
     if (revision !== fileReadRevision) return;
     currentImage = {
       width: decoded.width,
       height: decoded.height,
       rgba: decoded.rgba,
-      format: "png",
+      format,
       decoder: decoded.decoder,
       fallbackNote: decoded.fallbackNote || "",
       previewSrc: href,
-      name: path.slice(GENERATED_PREFIX.length),
+      name,
       kind: "generated",
     };
     pixelXInput.value = String(Math.min(DEFAULT_PIXEL.x, decoded.width - 1));

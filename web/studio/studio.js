@@ -7,6 +7,8 @@ import * as inspector from "./inspector.js";
 import { parseColor, formatAll, fromRgba8 } from "../rosebuttonxxt/src/color/index.js";
 
 const COLOR_CORE = Object.freeze({ parseColor, formatAll, fromRgba8 });
+const COLOR_GOLDEN_SHA256 = "94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35";
+const COLOR_GOLDEN_RGBA8 = [[255, 0, 0, 255], [0, 128, 255, 128], [-20, 300, 12.5, 0], [0, 0, 0, 0], [255, 255, 255, 1]];
 const SAMPLE_IMAGE_URL = "../rosebuttonxxt/sample.png";
 const SELF_IMPROVE_ENGINE_URL = new URL("../self-improve/engine.mjs", import.meta.url).href;
 const HISTORY_STORAGE_KEY = "rosebutton.studio.selfimprove.history.v1";
@@ -27,7 +29,6 @@ const state = {
   pollTimer: null,
   pollInFlight: false,
   engine: null,
-  engineError: null,
   samplePixelFixture: null,
   history: [],
   historyStorage: "none",
@@ -279,8 +280,10 @@ function normalizeOptionSpec(prop) {
   if (type === "integer" || type === "number") {
     const spec = { type };
     if (typeof prop.default === "number" && Number.isFinite(prop.default)) spec.default = prop.default;
-    if (typeof prop.minimum === "number") spec.min = prop.minimum;
-    if (typeof prop.maximum === "number") spec.max = prop.maximum;
+    const min = typeof prop.min === "number" ? prop.min : prop.minimum;
+    const max = typeof prop.max === "number" ? prop.max : prop.maximum;
+    if (typeof min === "number") spec.min = min;
+    if (typeof max === "number") spec.max = max;
     return spec;
   }
   if (type === "boolean") {
@@ -295,6 +298,20 @@ function normalizeOptionSpec(prop) {
   return null;
 }
 
+const OUTPUT_FORMAT_VALUES = Object.freeze(["png", "jpeg", "webp"]);
+
+function normalizeOptionForKey(key, prop) {
+  const spec = normalizeOptionSpec(prop);
+  if (!spec) return null;
+  if (key === "output_format" && Array.isArray(spec.enum)) {
+    const values = spec.enum.filter((value) => OUTPUT_FORMAT_VALUES.includes(value));
+    if (!values.length) return null;
+    spec.enum = values;
+    if (spec.default !== undefined && !values.includes(spec.default)) delete spec.default;
+  }
+  return spec;
+}
+
 function normalizeOptionsFromSchema(schema) {
   const options = {};
   try {
@@ -302,7 +319,7 @@ function normalizeOptionsFromSchema(schema) {
     const skip = new Set(["model", "prompt", "output", "size", "images", "mask_asset_id", "markup_asset_id", "image", "task"]);
     for (const [key, prop] of Object.entries(props)) {
       if (skip.has(key)) continue;
-      const spec = normalizeOptionSpec(prop);
+      const spec = normalizeOptionForKey(key, prop);
       if (spec) options[key] = spec;
     }
   } catch {
@@ -353,7 +370,7 @@ function normalizeModel(raw) {
   let options = {};
   if (raw.options && typeof raw.options === "object" && Object.keys(raw.options).length) {
     for (const [key, spec] of Object.entries(raw.options)) {
-      const clean = normalizeOptionSpec(spec);
+      const clean = normalizeOptionForKey(key, spec);
       if (clean) options[key] = clean;
     }
   } else if (schema) {
@@ -361,7 +378,7 @@ function normalizeModel(raw) {
   }
   if (!Object.keys(options).length && bundled && bundled.options) {
     for (const [key, spec] of Object.entries(bundled.options)) {
-      const clean = normalizeOptionSpec(spec);
+      const clean = normalizeOptionForKey(key, spec);
       if (clean) options[key] = clean;
     }
   }
@@ -492,11 +509,26 @@ function populateModelSelect(preferredId) {
       disabled: !model.entitled
     }));
   }
+  const settingsModel = typeof state.settings?.openDesign?.model === "string"
+    ? state.settings.openDesign.model.trim()
+    : "";
   const wanted = models.find((m) => m.id === previous && m.entitled)
+    || (settingsModel ? models.find((m) => m.id === settingsModel && m.entitled) : null)
     || models.find((m) => m.id === state.catalog.defaultModel && m.entitled)
     || models.find((m) => m.entitled);
   select.value = wanted ? wanted.id : "";
   rebuildModelForm();
+}
+
+function applySettingsModelSelection() {
+  if (!state.catalog) return;
+  const settingsModel = typeof state.settings?.openDesign?.model === "string"
+    ? state.settings.openDesign.model.trim()
+    : "";
+  if (!settingsModel) return;
+  const models = Array.isArray(state.catalog.models) ? state.catalog.models : [];
+  if (!models.some((m) => m.id === settingsModel)) return;
+  populateModelSelect(settingsModel);
 }
 
 function renderModelDetails() {
@@ -1626,15 +1658,25 @@ function renderHistory() {
   }
 }
 
+function buildSelfImproveFixtures() {
+  return {
+    color: {
+      rgba8: COLOR_GOLDEN_RGBA8.map((e) => e.slice()),
+      goldenSha256: COLOR_GOLDEN_SHA256
+    },
+    ...(state.samplePixelFixture ? { pixel: state.samplePixelFixture, cover: state.samplePixelFixture, palette: state.samplePixelFixture } : {})
+  };
+}
+
 async function loadSelfImproveEngine() {
   const badge = $("si-engine");
+  const strategiesHost = $("si-strategies");
   try {
     const mod = await import(SELF_IMPROVE_ENGINE_URL);
     if (!mod || typeof mod.runSelfImprove !== "function" || typeof mod.adversarialSelfTest !== "function") {
       throw new Error("engine module is missing required exports (runSelfImprove/adversarialSelfTest)");
     }
     state.engine = mod;
-    state.engineError = null;
     if (badge) {
       badge.textContent = `engine: ${typeof mod.ENGINE_VERSION === "string" ? mod.ENGINE_VERSION : "ready"}`;
       badge.className = "badge ok";
@@ -1643,30 +1685,51 @@ async function loadSelfImproveEngine() {
     const run = $("si-run");
     if (adv) adv.disabled = false;
     if (run) run.disabled = false;
-    const strategies = typeof mod.listStrategies === "function" ? mod.listStrategies() : [];
+    const strategies = typeof mod.listStrategies === "function" ? mod.listStrategies({ extended: true }) : [];
+    if (strategiesHost) {
+      clear(strategiesHost);
+      if (Array.isArray(strategies) && strategies.length) {
+        const thead = el("thead", {}, [
+          el("tr", {}, ["strategy", "target", "label"].map((h) => el("th", { text: h })))
+        ]);
+        const tbody = el("tbody", {}, strategies.map((strategy) => el("tr", {}, [
+          el("td", { class: "mono", text: stringifyValue(strategy?.id) }),
+          el("td", { class: "mono", text: stringifyValue(strategy?.target) }),
+          el("td", { text: stringifyValue(strategy?.label) })
+        ])));
+        strategiesHost.append(el("div", { class: "table-wrap" }, [
+          el("table", { "data-testid": "si-strategies-table" }, [thead, tbody])
+        ]));
+      }
+    }
     const names = Array.isArray(strategies)
       ? strategies.map((s) => `${stringifyValue(s?.id)}:${stringifyValue(s?.target)}`).join(", ")
       : "";
     const summary = $("si-summary");
-    if (summary && names) {
+    if (summary && names && !summary.dataset.ok) {
       clear(summary);
       summary.append(msgNode("info", `available strategies: ${names}`));
     }
   } catch (error) {
     state.engine = null;
-    state.engineError = error && error.message ? error.message : String(error);
+    const message = error && error.message ? error.message : String(error);
     if (badge) {
-      badge.textContent = "engine: not installed in this build";
-      badge.className = "badge";
+      badge.textContent = `engine: load failed — ${message}`;
+      badge.className = "badge bad";
     }
     const adv = $("si-adversarial");
     const run = $("si-run");
     if (adv) adv.disabled = true;
     if (run) run.disabled = true;
+    if (strategiesHost) {
+      clear(strategiesHost);
+      strategiesHost.append(msgNode("error", `strategies unavailable: ${message}`));
+    }
     const summary = $("si-summary");
     if (summary) {
+      delete summary.dataset.ok;
       clear(summary);
-      summary.append(msgNode("empty", "Self-improvement engine module (../self-improve/engine.mjs) is not present in this build yet. Other studio sections remain usable."));
+      summary.append(msgNode("error", `Self-improvement engine failed to load: ${message}. Other studio sections remain usable.`));
     }
   }
 }
@@ -1682,8 +1745,12 @@ function renderSelfTest(res) {
   }
   const ok = res.ok === true;
   host.dataset.ok = String(ok);
-  host.append(msgNode(ok ? "ok" : "error", ok ? "Adversarial self-test passed (fails closed on all checks)." : "Adversarial self-test reported failures."));
   const checks = Array.isArray(res.checks) ? res.checks : [];
+  const skipped = checks.filter((c) => /^skipped\b/i.test(String(c?.detail || "")));
+  const okText = skipped.length
+    ? `Adversarial self-test passed with ${skipped.length} skipped check(s): ${skipped.map((c) => stringifyValue(c?.id)).join(", ")}.`
+    : "Adversarial self-test passed (fails closed on all checks).";
+  host.append(msgNode(ok ? (skipped.length ? "warn" : "ok") : "error", ok ? okText : "Adversarial self-test reported failures."));
   if (checks.length) {
     const thead = el("thead", {}, [el("tr", {}, ["check", "ok", "detail"].map((h) => el("th", { text: h })))]);
     const tbody = el("tbody", {}, checks.map((c) => el("tr", { "data-check-id": stringifyValue(c?.id) }, [
@@ -1708,8 +1775,7 @@ async function onAdversarialSelfTest() {
     host.append(msgNode("info", "running adversarial self-test…"));
   }
   try {
-    const selftestOptions = { color: COLOR_CORE };
-    if (state.samplePixelFixture) selftestOptions.fixtures = { pixel: state.samplePixelFixture };
+    const selftestOptions = { color: COLOR_CORE, fixtures: buildSelfImproveFixtures() };
     const res = await state.engine.adversarialSelfTest(selftestOptions);
     renderSelfTest(res);
     announce(res && res.ok ? "Adversarial self-test passed" : "Adversarial self-test failed");
@@ -1743,6 +1809,13 @@ function renderSelfImproveSummary(result) {
   const baseline = result.baseline && typeof result.baseline === "object" ? result.baseline : {};
   const best = result.best && typeof result.best === "object" ? result.best : {};
   host.append(msgNode("ok", `Self-improvement finished: kept=${numText(summary.kept)}, rejected=${numText(summary.rejected)}, guardFailures=${numText(summary.guardFailures)}`));
+  const rounds = Array.isArray(result.rounds) ? result.rounds : [];
+  if (rounds.length) {
+    const ran = rounds
+      .map((r) => `${stringifyValue(r.candidate)} (${stringifyValue(r.target)}, ${r.kept === true ? "kept" : "reverted"})`)
+      .join(", ");
+    host.append(msgNode("info", `strategies ran: ${ran}`));
+  }
   host.append(el("div", { class: "kv-grid" }, [
     kv("schema", stringifyValue(result.schema)),
     kv("baseline.strategy", stringifyValue(baseline.strategy)),
@@ -1754,7 +1827,6 @@ function renderSelfImproveSummary(result) {
     kv("rejected", numText(summary.rejected)),
     kv("guardFailures", numText(summary.guardFailures))
   ]));
-  const rounds = Array.isArray(result.rounds) ? result.rounds : [];
   const roundsHost = $("si-rounds-list");
   if (roundsHost) {
     clear(roundsHost);
@@ -1784,7 +1856,8 @@ function renderSelfImproveSummary(result) {
     baseline: result.baseline,
     best: result.best,
     summary: result.summary,
-    rounds: result.rounds
+    rounds: result.rounds,
+    history: result.history
   }));
 }
 
@@ -1798,25 +1871,31 @@ async function onRunSelfImprove() {
   const summaryHost = $("si-summary");
   if (summaryHost) {
     clear(summaryHost);
+    summaryHost.dataset.ok = "running";
     summaryHost.append(msgNode("info", "running guarded self-improvement…"));
   }
   try {
-    const rounds = clampInt($("si-rounds")?.value, 1, 3, 2);
+    const rounds = clampInt($("si-rounds")?.value, 1, 6, 6);
     const iterations = clampInt($("si-iterations")?.value, 1, 256, 32);
     const roundsInput = $("si-rounds");
     const iterInput = $("si-iterations");
     if (roundsInput) roundsInput.value = String(rounds);
     if (iterInput) iterInput.value = String(iterations);
     const prior = await loadHistory();
-    const fixtures = state.samplePixelFixture ? { pixel: state.samplePixelFixture } : undefined;
-    let includePixel = Boolean(fixtures) && rounds >= 2;
-    let effectiveRounds = includePixel ? Math.min(rounds, 2) : 1;
+    let fixtures = buildSelfImproveFixtures();
+    let effectiveRounds = rounds;
     let effectiveIterations = iterations;
     let note = "";
+    const droppedTargets = [];
     let result = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const options = { color: COLOR_CORE, rounds: effectiveRounds, iterations: effectiveIterations, history: prior };
-      if (includePixel) options.fixtures = fixtures;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const options = {
+        color: COLOR_CORE,
+        rounds: effectiveRounds,
+        iterations: effectiveIterations,
+        history: prior,
+        fixtures
+      };
       result = await state.engine.runSelfImprove(options);
       const metricError = Boolean(
         result && result.ok === false && result.error && result.error.code === "E_METRIC"
@@ -1829,13 +1908,28 @@ async function onRunSelfImprove() {
         note = "Raised iterations to make the fast candidate measurable at browser clock resolution.";
         continue;
       }
-      if (/pixel/i.test(message) && includePixel) {
-        // Browser performance.now() is clamped to ~100us on some WebViews; even at the maximum
-        // iteration budget the cached sampler block can measure as 0 ticks. Retry honestly with
-        // the measurable color target only instead of fabricating a clock.
-        includePixel = false;
-        effectiveRounds = 1;
-        note = "Pixel strategy skipped on this device: browser clock resolution is too coarse for the cached sampler; ran color-only.";
+      // Browser performance.now() is clamped to ~100us on some WebViews; even at the maximum
+      // iteration budget a cached candidate block can measure as 0 ticks. Drop only the
+      // unmeasurable target(s) and keep the measurable ones instead of fabricating a clock.
+      const match = /(?:candidate|baseline)\s+(color|pixel|cover|palette)\b/i.exec(message)
+        || /\b(pixel|palette|cover)\b/i.exec(message);
+      const dropped = match ? match[1].toLowerCase() : "";
+      if (dropped && dropped !== "color" && fixtures[dropped]) {
+        const next = {
+          color: {
+            rgba8: COLOR_GOLDEN_RGBA8.map((e) => e.slice()),
+            goldenSha256: COLOR_GOLDEN_SHA256
+          }
+        };
+        for (const key of ["pixel", "cover", "palette"]) {
+          if (key !== dropped && fixtures[key]) next[key] = fixtures[key];
+        }
+        fixtures = next;
+        const eligible = 1 + (next.pixel ? 3 : 0) + (next.cover ? 1 : 0) + (next.palette ? 1 : 0);
+        effectiveRounds = Math.min(rounds, eligible);
+        droppedTargets.push(dropped);
+        const ran = ["color"].concat(next.pixel ? ["pixel"] : [], next.cover ? ["cover"] : [], next.palette ? ["palette"] : []).join(" + ");
+        note = `Strategies skipped on this device (browser clock resolution is too coarse at ${effectiveIterations} iterations): ${droppedTargets.join(", ")}; ran ${ran}.`;
         continue;
       }
       break;
@@ -1944,6 +2038,7 @@ async function loadSettings() {
   renderSanitizedSettings(res);
   fillSettingsForm(res);
   if (status) clear(status);
+  applySettingsModelSelection();
 }
 
 async function onSaveSettings() {
@@ -1988,6 +2083,7 @@ async function onSaveSettings() {
   state.settings = res;
   renderSanitizedSettings(res);
   fillSettingsForm(res);
+  applySettingsModelSelection();
   status.append(msgNode("ok", "settings saved (write-only secrets cleared from the form)"));
 }
 
@@ -2077,6 +2173,7 @@ async function refreshAll() {
     safeRun(loadHistory(), "history"),
     safeRun(refreshGeneratedImages(), "generated images")
   ]);
+  applySettingsModelSelection();
 }
 
 async function safeRun(promise, label) {
@@ -2174,6 +2271,7 @@ async function init() {
     safeRun(loadHistory(), "history"),
     safeRun(refreshGeneratedImages(), "generated images")
   ]);
+  applySettingsModelSelection();
   await safeRun(loadSelfImproveEngine(), "self-improve engine");
   await safeRun(loadSampleImage(), "sample inspector");
   updateGenerateButton();
@@ -2189,6 +2287,7 @@ window.__rosebuttonStudio = {
   inspectState,
   state,
   COLOR_CORE,
+  buildSelfImproveFixtures,
   buildSamplePixelFixture,
   SAMPLE_IMAGE_URL,
   SELF_IMPROVE_ENGINE_URL

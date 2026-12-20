@@ -216,6 +216,13 @@ input::placeholder, textarea::placeholder { color: var(--dim); }
 }
 .check-label span { overflow-wrap: anywhere; }
 .option-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.edit-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 10px; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--bg-2); }
+.edit-panel[hidden] { display: none; }
+.file-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--bg-2); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
+.file-btn:hover { border-color: var(--accent); color: var(--accent); }
+.staged-ref { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--bg-2); }
+.staged-ref .hint { flex: 1 1 160px; overflow-wrap: anywhere; }
+.staged-ref button { min-height: 32px; padding: 4px 10px; font-size: 11.5px; }
 .meta-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .badge {
   display: inline-flex;
