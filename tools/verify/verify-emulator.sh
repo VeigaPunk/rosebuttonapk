@@ -3387,6 +3387,14 @@ else
     # spatial window probe (L4 Spatial.kt STALE_AFTER_MS=1000 rejects samples older than 1 s,
     # so re-post fresh fixture frames immediately before tapping the probe).
     if ui_set_text_retry id:spatial-window "350" "$DUMP" down 26 1 3; then
+      # Turn off the 10 Hz live poll (searching a fresh bridge page where it defaults to checked):
+      # refreshSpatial() returns early while store.spatialInFlight, which can swallow the probe click.
+      if ui_scroll_soft id:spatial-live "$DUMP" down 2 >/dev/null 2>&1 || ui_scroll_soft id:spatial-live "$DUMP" up 4 >/dev/null 2>&1; then
+        if ! validator uiattr "$DUMP" spatial-live checked false >/dev/null 2>&1; then
+          ui_tap_selector_center id:spatial-live "$DUMP" down 2 >/dev/null 2>&1 || true
+          sleep 0.3
+        fi
+      fi
       SP_TAPPED=0
       SP_FRAMES=0
       if ui_scroll_to id:spatial-probe "$DUMP" down 6 >/dev/null 2>&1 || ui_scroll_to id:spatial-probe "$DUMP" up 10 >/dev/null 2>&1; then
@@ -3405,7 +3413,23 @@ else
           SP_TAPPED=1
         fi
       fi
-      if [ "$SP_TAPPED" -eq 1 ] && ui_poll_has "window_ms: 350" "$DUMP" 12 0.7; then
+      # spatial-output sits BELOW spatial-probe (web/bridge/index.html:411-417), so after tapping
+      # scroll down to reveal the output panel before polling for the window_ms: 350 badge.
+      SP_OK=0
+      if [ "$SP_TAPPED" -eq 1 ]; then
+        for _sp_try in 1 2 3 4 5 6 7 8; do
+          sleep 0.35
+          ui_dump_to "$DUMP" || true
+          if validator uihas "$DUMP" "window_ms: 350" >/dev/null 2>&1; then SP_OK=1; break; fi
+          ui_scroll_soft id:spatial-output "$DUMP" down 3 >/dev/null 2>&1 \
+            || ui_scroll_soft id:spatial-output "$DUMP" up 3 >/dev/null 2>&1 \
+            || ui_scroll_soft "text:window_ms:" "$DUMP" down 2 >/dev/null 2>&1 \
+            || ui_scroll_soft "text:window_ms:" "$DUMP" up 2 >/dev/null 2>&1 || true
+          ui_dump_to "$DUMP" || true
+          if validator uihas "$DUMP" "window_ms: 350" >/dev/null 2>&1; then SP_OK=1; break; fi
+        done
+      fi
+      if [ "$SP_OK" -eq 1 ]; then
         ui_scroll_soft "text:window_ms: 350" "$DUMP" down 4 >/dev/null 2>&1 || true
         ui_dump_to "$DUMP" || true
         SP_OUT="$(validator bridgeSpatial "$DUMP" 350 2>&1)" || SP_OUT=""

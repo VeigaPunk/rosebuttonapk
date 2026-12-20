@@ -814,9 +814,18 @@ try {
     return 0
   fi
   # Query the SEND targets once so a single-target guest (which auto-launches that target instead
-  # of showing a chooser, e.g. com.android.bips/.ImagePrintActivity on the bare ROM) is accepted.
-  SHARE_TARGET_PKGS="$(rom_timeout 20 shell 'cmd package query-activities -a android.intent.action.SEND -t image/png --brief 2>/dev/null' 2>/dev/null | tr -d '\r' | grep -oE '[A-Za-z0-9_.]+/\.[A-Za-z0-9_.$]+' | cut -d/ -f1 | sort -u | tr '\n' ' ' || true)"
-  if ! ui_tap_selector "texteq:Share" "$out" down 8 >/dev/null 2>&1; then
+  # of showing a chooser, e.g. com.android.bips/.ImagePrintActivity or
+  # com.android.printspooler/.ui.PrintActivity on the bare ROM) is accepted. r13 proved the
+  # guest's SEND resolver for the shared PNG is PrintActivity, which registers image/* rather
+  # than image/png, so union several MIME queries plus the untyped SEND query.
+  SHARE_TARGET_PKGS="$(for _m in image/png 'image/*' 'text/*' '*/*' ''; do
+      if [ -n "$_m" ]; then
+        rom_timeout 20 shell "cmd package query-activities -a android.intent.action.SEND -t '$_m' --brief 2>/dev/null"
+      else
+        rom_timeout 20 shell "cmd package query-activities -a android.intent.action.SEND --brief 2>/dev/null"
+      fi
+    done 2>/dev/null | tr -d '\r' | grep -oE '[A-Za-z0-9_.]+/\.[A-Za-z0-9_.$]+' | cut -d/ -f1 | sort -u | tr '\n' ' ' || true)"
+  if ! ui_tap_selector_center "texteq:Share" "$out" down 8 >/dev/null 2>&1; then
     r4_skip_or_fail studioShareTap "Share control not tappable"
     return 0
   fi
