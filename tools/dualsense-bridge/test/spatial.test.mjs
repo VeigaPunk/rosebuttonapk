@@ -10,11 +10,15 @@ import {
 	clampWindow,
 	directionOf,
 	dpadDirection,
+	filterSamplesByWindow,
 	fixed,
 	formatSpatialText,
+	isStale,
 	navDirection,
 	orientationQuaternion,
 	response,
+	STALE_AFTER_MS,
+	sampleAgeMs,
 	stickState,
 	touchInfo,
 	yawDeltaDeg,
@@ -524,4 +528,95 @@ test("CLI spatial --window-ms filters tail samples by sensor ticks (APK parity)"
 		assert.equal(body.spatial.reports, expectedReports, `window ${windowMs}`);
 		assert.match(body.text, new RegExp(`^space \\d+ Hz, ${expectedReports} reports`));
 	}
+});
+
+test("yawDeltaDeg skips duplicate, regressed and >50ms gap intervals", () => {
+	const mk = (sensorTicks, yawDps) => ({ sensorTicks: sensorTicks >>> 0, gyroDps: [0, yawDps, 0], accelG: [0, 1, 0] });
+	// duplicate timestamp contributes 0
+	assert.ok(Math.abs(yawDeltaDeg([mk(0, 90), mk(12000, 90), mk(12000, 90), mk(24000, 90)]) - 0.72) < 1e-12);
+	// exact 50 ms max integrates; one tick beyond is skipped
+	assert.ok(Math.abs(yawDeltaDeg([mk(0, 90), mk(150000, 90)]) - 4.5) < 1e-12);
+	assert.equal(yawDeltaDeg([mk(0, 90), mk(150001, 90)]), 0);
+	// 100 ms gap skipped
+	assert.equal(yawDeltaDeg([mk(0, 90), mk(300000, 90)]), 0);
+	// 1-tick regression skipped
+	assert.ok(Math.abs(yawDeltaDeg([mk(0, 90), mk(12000, 90), mk(11999, 90)]) - 0.36) < 1e-12);
+	assert.equal(yawDeltaDeg([mk(12000, 90), mk(11999, 90)]), 0);
+	// forward 32-bit wrap <= max integrates
+	assert.ok(Math.abs(yawDeltaDeg([mk(0xfffff000, 90), mk((0xfffff000 + 12000) >>> 0, 90)]) - 0.36) < 1e-12);
+	// mixed sequence: duplicate + regression + 276000-tick gap skipped, exact 150000-tick interval kept
+	const mixed = [
+		mk(0xfffff000, 90),
+		mk((0xfffff000 + 12000) >>> 0, 90),
+		mk((0xfffff000 + 24000) >>> 0, 0),
+		mk((0xfffff000 + 24000) >>> 0, 90),
+		mk((0xfffff000 + 23999) >>> 0, 90),
+		mk((0xfffff000 + 300000) >>> 0, 90),
+		mk((0xfffff000 + 450000) >>> 0, 90),
+	];
+	assert.ok(Math.abs(yawDeltaDeg(mixed) - 5.04) < 1e-12);
+});
+
+test("filterSamplesByWindow ignores out-of-order regressions and keeps wrapped tails", () => {
+	const mk = (sensorTicks) => ({ sensorTicks: sensorTicks >>> 0, gyroDps: [0, 0, 0], accelG: [0, 1, 0] });
+	const ordered = [];
+	for (let i = 0; i < 600; i++) ordered.push(mk(i * 1000));
+	const old = mk(500);
+	const filtered = filterSamplesByWindow([...ordered, old], 200);
+	assert.equal(filtered.length, 600);
+	assert.equal(filtered[filtered.length - 1].sensorTicks, 599000);
+	assert.equal(filtered.includes(old), false);
+	assert.deepEqual(
+		filtered.map((s) => s.sensorTicks),
+		ordered.map((s) => s.sensorTicks),
+	);
+
+	// regression in the middle is dropped; window is computed from the retained newest
+	const middle = [mk(0), mk(1000), mk(500), mk(2000)];
+	assert.deepEqual(filterSamplesByWindow(middle, 200).map((s) => s.sensorTicks), [0, 1000, 2000]);
+
+	// forward wrap around 2^32 remains ordered and accepted
+	const wrapped = [];
+	const start = 0xffff0000;
+	for (let i = 0; i < 600; i++) wrapped.push(mk((start + i * 1000) >>> 0));
+	const wrappedFiltered = filterSamplesByWindow(wrapped, 200);
+	assert.equal(wrappedFiltered.length, 600);
+	assert.equal(wrappedFiltered[0].sensorTicks, start);
+	assert.equal(wrappedFiltered[wrappedFiltered.length - 1].sensorTicks, (start + 599000) >>> 0);
+});
+
+test("sampleAgeMs, isStale and buildSnapshot injectable clock parity", () => {
+	const mk = (timeMs) => ({ timeMs, sensorTicks: 1000, gyroDps: [0, 0, 0], accelG: [0, 1, 0] });
+	assert.equal(STALE_AFTER_MS, 1000);
+	assert.equal(sampleAgeMs([], 5000), null);
+	assert.equal(sampleAgeMs(null, 5000), null);
+	assert.equal(sampleAgeMs([mk(1000)], Number.NaN), null);
+	assert.equal(sampleAgeMs([mk(Number.NaN)], 5000), null);
+	assert.equal(sampleAgeMs([{ sensorTicks: 1 }], 5000), null);
+	const unordered = [mk(500), mk(1000), mk(300)];
+	assert.equal(sampleAgeMs(unordered, 1250), 250);
+	assert.equal(sampleAgeMs(unordered, 1000), 0);
+	assert.ok(Object.is(sampleAgeMs(unordered, 1000), 0));
+	assert.equal(sampleAgeMs(unordered, 900), -100);
+
+	assert.equal(isStale([], 1000), false);
+	assert.equal(isStale([mk(1000)], 2000), false);
+	assert.equal(isStale([mk(1000)], 2001), true);
+	assert.equal(isStale([mk(1000)], 900), false);
+	assert.equal(isStale([mk(1000)], 1500, 400), true);
+	assert.equal(isStale([mk(1000)], 1400, 400), false);
+
+	const { latestInput, samples } = decodeFixture("rest");
+	const base = buildSnapshot(latestInput, samples);
+	const timed = samples.map((sample, i) => ({ ...sample, timeMs: 10_000 + i * 4 }));
+	const newestMs = 10_000 + (samples.length - 1) * 4;
+	assert.deepEqual(buildSnapshot(latestInput, timed, 200, { nowMs: newestMs + 1000 }), base);
+	assert.deepEqual(buildSnapshot(latestInput, timed, 200, { nowMs: newestMs - 500 }), base);
+	assert.deepEqual(buildSnapshot(latestInput, timed, 200, { nowMs: null }), base);
+	assert.deepEqual(buildSnapshot(latestInput, timed), base);
+	assert.equal(buildSnapshot(latestInput, timed, 200, { nowMs: newestMs + 1001 }), null);
+	assert.equal(buildSnapshot(latestInput, timed, 200, { nowMs: newestMs + 100, maxAgeMs: 50 }), null);
+	assert.deepEqual(buildSnapshot(latestInput, timed, 200, { nowMs: newestMs + 100, maxAgeMs: 100 }), base);
+	// Samples without finite timeMs have no age and bypass staleness.
+	assert.deepEqual(buildSnapshot(latestInput, samples, 200, { nowMs: 999_999 }), base);
 });

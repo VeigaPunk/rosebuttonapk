@@ -111,7 +111,8 @@ with null metrics.
   (`id,label,family,familyId,text,inGamut,mapped`, exact registry order) are canonicalized and
   compared against the baseline golden.
 - Canonical JSON rejects non-finite numbers, negative zero, `undefined`, functions, symbols,
-  accessors/non-enumerable properties, holes, non-plain objects and cycles. JSON digest is SHA-256.
+  accessors/non-enumerable properties, holes, non-plain objects, Proxy objects/arrays (including
+  nested proxies) and cycles. JSON digest is SHA-256.
 - Mutation safety: returned rows, returned parse results and colors are mutated between calls, and
   input colors are mutated between calls; stale cache hits, shared mutable rows or input mutation
   fail the guard. Guard input fixtures are also checked for mutation.
@@ -144,7 +145,8 @@ throwing candidate, input mutation, clock fraud (NaN/Infinity/-0/throw/backwards
 and validation, option/fixture rejection, pixel guards/invalid coordinates/tamper for cached,
 slice and sextet samplers, bad pixel candidate rejection (shared-mutable, wrong output,
 lenient invalid and stateful timed output) plus 2/3/4-round selection (when `fixtures.pixel` is
-given; otherwise reported as skipped) and fake-clock no-false-keep.
+given; otherwise reported as skipped), `fixtures.color.goldenSha256` pinning against the computed
+baseline golden (wrong pins fail closed), and fake-clock no-false-keep.
 
 ## Host driver — `tools/selfimprove/run.mjs`
 
@@ -165,11 +167,10 @@ node tools/selfimprove/gen-golden.mjs --check
 without `--extended` remains the original four strategies and summary keys, plus `cover: null`,
 `palette: null`, `extended: false` and the two golden digest fields under `fixtures`.
 
-Defaults: `--out selfimprove-out` under the repo root, synced
+`--out <dir>` is required; there is no default output directory and the driver refuses to write
+into the repository (missing `--out` exits 4 with `E_ARGUMENT`). Other defaults: synced
 `app/src/main/assets/rosebuttonxxt/src/color/index.js`, committed
 `app/src/main/assets/rosebuttonxxt/sample.png`, `--iterations 24`, `--timeout 5000` ms.
-`selfimprove-out/` is not in `.gitignore`; pass `--out` under a scratch directory in automated
-runs or clean it up.
 
 ### What a host run does
 
@@ -194,9 +195,12 @@ runs or clean it up.
    candidate import the worker snapshots full property descriptors (keys, order, values,
    accessors, prototype, attributes) of `Object`/`Function`/`Array`/`Number`/`String`/`Boolean`/
    `Symbol`/`BigInt`/`Math`/`JSON`/`Reflect`/`RegExp`/`Date`/`Map`/`Set`/`WeakMap`/`WeakSet`/
-   `Promise`/error types/typed arrays/`DataView`/`ArrayBuffer`/`Buffer`/`performance` and their
-   prototypes plus Node module bindings (`fs.readSync`/`writeSync`, `process.exit`) and the
-   listed globals. Replaced values, added or removed properties, descriptor/accessor changes and
+   `Promise`/error types/typed arrays/`DataView`/`ArrayBuffer`/`Buffer`/`performance`/crypto
+   (`crypto`, `createHash`, `Hash`, `Hash.prototype`) and their prototypes plus Node module
+   bindings (`fs.readSync`/`writeSync`, `process.exit`) and the listed globals. Protocol digest
+   helpers also snapshot `crypto.createHash` and the probe hash's original `update`/`digest`
+   methods at module load so post-import crypto monkey-patching cannot affect SHA-256 guards.
+   Replaced values, added or removed properties, descriptor/accessor changes and
    prototype swaps fail closed after init, after every guard, before `block-start` and after
    `block-done` (outside the parent-timed window so snapshot overhead never inflates a block).
 5. Parent asserts the committed corpus covers all 37 parseable notations (missing or unexpected
@@ -227,8 +231,9 @@ Candidate module contract (`--candidate <file>`): a single regular file ≤64 Ki
 `parseColor`/`formatAll`/`fromRgba8` exports (default export accepted too). Functions must be
 synchronous; Promise results are rejected. Built-ins under `tools/selfimprove/candidates/`:
 `good-memo.mjs` (default), `slow-pass.mjs`, `bad-guard.mjs`, `bad-cache.mjs`, `bad-timed.mjs`,
-`throwing.mjs`, `hang.mjs`, `spoof-stdout.mjs`, `spoof-blank.mjs`, `tamper-primitive.mjs`,
-`tamper-late.mjs`, `tamper-add-prop.mjs`, `tamper-unlisted.mjs` (test-only).
+`throwing.mjs`, `hang.mjs`, `spoof-stdout.mjs`, `spoof-blank.mjs`, `proxy-result.mjs`,
+`tamper-primitive.mjs`, `tamper-late.mjs`, `tamper-add-prop.mjs`, `tamper-unlisted.mjs`,
+`tamper-crypto.mjs`, `forge-digest.mjs` (test-only).
 
 Exit codes: `0` clean (candidate may be kept or rejected for no improvement), `1` guard failure /
 tamper / malformed protocol / corrupt history / baseline golden mismatch, `2` worker timeout, `3`
@@ -245,18 +250,25 @@ stateful timed-output rejection, fingerprint boundary-shift sensitivity, fake-fr
 stdout spoof rejection, import-time and call-time worker primitive tampering rejection
 (including added-property and unlisted-builtin mutations), throwing candidate rejection, timeout
 kill, 37-notation corpus coverage rejection for partial corpora, tampered color-core golden
-mismatch, missing required isolation, non-finite/negative-zero metric rejection, pixel fixture
-tamper/empty-probe rejection, corrupt history fail-closed, an extended six-round run keeping both
-`cover-grid-v1` and `palette-extract-v1`, and cover/palette golden-digest parity/tamper rejection
-(protocol digests accepted by the engine; wrong pins and malformed fixtures fail closed). Exits 0
-only when every check passes.
+mismatch, missing required isolation, `isolation_mode_reported` (the clean run's reported
+`isolation` matches the resolved mode and is `bwrap` when `--require-isolation` is set),
+non-finite/negative-zero metric rejection, pixel fixture tamper/empty-probe rejection, corrupt
+history fail-closed, an extended six-round run keeping both `cover-grid-v1` and
+`palette-extract-v1`, and cover/palette golden-digest parity/tamper rejection (protocol digests
+accepted by the engine; wrong pins and malformed fixtures fail closed). The selftest JSON (and
+`selftest.json`) includes `isolation` (resolved mode, or `null` when required isolation could not
+resolve), `isolation_required`, `bwrap_version` (string under bwrap, else `null`) and `exitCode`;
+an `E_ISOLATION` resolution failure records a failed `isolation_mode_reported` check instead of
+crashing and exits 3 (`--require-isolation` without usable bwrap). Exits 0 only when every check
+passes.
 
 ## Tests
 
 ```sh
 node --test tools/selfimprove/test/png.test.mjs \
   tools/selfimprove/test/engine.test.mjs \
-  tools/selfimprove/test/run.test.mjs
+  tools/selfimprove/test/run.test.mjs \
+  tools/selfimprove/test/guards.test.mjs
 ```
 
 Tests use Node's built-in test runner and keep temporary output under `tools/selfimprove/` then

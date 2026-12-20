@@ -105,6 +105,49 @@ test("calibration feature 0x05 parses with and without id", () => {
 	assert.throws(() => parseCalibration("not hex"), /invalid hex/);
 });
 
+test("calibration feature 0x05 validates optional Bluetooth CRC", () => {
+	const fixtureBytes = fromHex(fs.readFileSync(fixture("calibration.hex"), "utf8").trim(), "calibration");
+	assert.deepEqual(fixtureBytes.subarray(37), new Uint8Array(4));
+	const expected = parseCalibration(fixtureBytes);
+	assert.deepEqual(parseCalibration(fixtureBytes.subarray(1)), expected);
+
+	const featureBody = new Uint8Array(37);
+	featureBody[0] = 0x05;
+	featureBody.set(fixtureBytes.subarray(1, 37), 1);
+	const withCrc = appendCrc32(PS_FEATURE_CRC_SEED, featureBody);
+	assert.equal(withCrc.length, 41);
+	assert.deepEqual(parseCalibration(withCrc), expected);
+	const badPayload = new Uint8Array(withCrc);
+	badPayload[10] ^= 0x01;
+	assert.throws(() => parseCalibration(badPayload), /CRC mismatch/);
+	const badCrc = new Uint8Array(withCrc);
+	badCrc[40] ^= 0x01;
+	assert.throws(() => parseCalibration(badCrc), /CRC mismatch/);
+
+	const payloadBody = featureBody.subarray(1);
+	const withoutIdCrc = new Uint8Array(40);
+	withoutIdCrc.set(payloadBody, 0);
+	const crc = crc32Seeded(PS_FEATURE_CRC_SEED, Uint8Array.of(0x05), payloadBody);
+	withoutIdCrc[36] = crc & 0xff;
+	withoutIdCrc[37] = (crc >>> 8) & 0xff;
+	withoutIdCrc[38] = (crc >>> 16) & 0xff;
+	withoutIdCrc[39] = (crc >>> 24) & 0xff;
+	assert.equal(withoutIdCrc.length, 40);
+	assert.deepEqual(parseCalibration(withoutIdCrc), expected);
+	const badWithoutId = new Uint8Array(withoutIdCrc);
+	badWithoutId[5] ^= 0x01;
+	assert.throws(() => parseCalibration(badWithoutId), /CRC mismatch/);
+	const badWithoutIdCrc = new Uint8Array(withoutIdCrc);
+	badWithoutIdCrc[39] ^= 0x01;
+	assert.throws(() => parseCalibration(badWithoutIdCrc), /CRC mismatch/);
+
+	// All-zero trailing bytes are accepted as unknown/unused USB tail.
+	const zeroTail = new Uint8Array(41);
+	zeroTail[0] = 0x05;
+	zeroTail.set(payloadBody, 1);
+	assert.deepEqual(parseCalibration(zeroTail), expected);
+});
+
 test("calibrateImu kernel/sdl/accel formulas and degenerate fallbacks", () => {
 	const cal = {
 		gyroPitchBias: 10,
@@ -309,4 +352,40 @@ test("parseFixtureText rejects malformed fixtures", () => {
 	assert.throws(() => parseFixtureText("31" + "00".repeat(63), "len.hex"), /report id 0x31 does not match/);
 	const files = fs.readdirSync(FIXTURES_DIR).filter((f) => f.endsWith(".hex") && f !== "calibration.hex");
 	assert.equal(files.length, 39);
+});
+
+test("decoded input JSON parity flags across USB, BT, simple and audio frames", () => {
+	const restWire = parseFixtureText(fs.readFileSync(fixture("rest.hex"), "utf8"), "rest.hex")[0];
+	const calibration = loadCalibrationFile(fixture("calibration.hex"));
+	for (const [label, wire] of [
+		["usb", restWire],
+		["bt", buildBtFullWireFromUsb(restWire, { btHeader: 0x00 })],
+	]) {
+		const input = decodeInputWire(wire, { calibration });
+		assert.equal(typeof input.fields.calibration_applied, "boolean", label);
+		assert.equal(input.fields.calibration_applied, true, label);
+		assert.equal(input.fields["buttons2.edge_bits_reported_by_kernel"], false, label);
+		assert.equal(Object.hasOwn(input, "simple"), false, label);
+		assert.equal(Object.hasOwn(input, "audio_variant"), false, label);
+	}
+	const uncalibratedBt = decodeInputWire(buildBtFullWireFromUsb(restWire, { btHeader: 0x00 }));
+	assert.equal(typeof uncalibratedBt.fields.calibration_applied, "boolean");
+	assert.equal(uncalibratedBt.fields.calibration_applied, false);
+
+	const simpleWire = Uint8Array.from([0x01, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x54, 0x00, 0x00]);
+	const simple = decodeInputWire(simpleWire);
+	assert.equal(simple.simple, true);
+	assert.equal(simple.fields["buttons2.edge_bits_reported_by_kernel"], false);
+	assert.equal(Object.hasOwn(simple.controls, "mute"), false);
+	assert.equal(simple.controls["edge.fn1"], undefined);
+	assert.equal(simple.buttons.includes("mute"), false);
+	const edgeSimple = decodeInputWire(simpleWire, { productId: 0x0df2 });
+	assert.equal(edgeSimple.simple, true);
+	assert.equal(edgeSimple.fields["buttons2.edge_bits_reported_by_kernel"], true);
+	assert.equal(Object.hasOwn(edgeSimple.controls, "mute"), false);
+
+	const audioWire = buildBtFullWireFromUsb(restWire, { btHeader: 0x02 });
+	const audio = decodeInputWire(audioWire, { calibration });
+	assert.equal(audio.audio_variant, true);
+	assert.equal(audio.fields["bt_header.audio_variant_community"], true);
 });

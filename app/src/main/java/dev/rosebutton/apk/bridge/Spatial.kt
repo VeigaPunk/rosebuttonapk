@@ -15,6 +15,9 @@ object SpatialComputer {
     const val TOUCH_PANEL_WIDTH = 1920
     const val TOUCH_PANEL_HEIGHT = 1080
     const val MAX_TEXT_CHARS = 600
+    const val STALE_AFTER_MS = 1000.0
+    const val MAX_INTEGRATION_DT_SECONDS = 0.05
+    private const val MAX_INTEGRATION_DT_TICKS = 150_000L
 
     private val SECTOR_DIRECTIONS = arrayOf(
         "right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right",
@@ -120,16 +123,45 @@ object SpatialComputer {
         return rounded.toPlainString()
     }
 
-    /** Trapezoidal integral of calibrated gyro yaw rate (axis 1, deg/s) over sample timestamps. */
+    /**
+     * Trapezoidal integral of calibrated gyro yaw rate (axis 1, deg/s) over sample timestamps.
+     * Intervals that are non-forward (duplicate/regression, dtTicks <= 0) or longer than
+     * [MAX_INTEGRATION_DT_SECONDS] (0.05 s = 150000 ticks) are skipped, matching JS
+     * `sensorTimeStep` / `DEFAULT_MAX_INTEGRATION_DT_SECONDS`.
+     */
     fun yawDeltaDeg(samples: List<MotionSample>): Double {
         if (samples.size < 2) return 0.0
         var yaw = 0.0
         for (i in 1 until samples.size) {
             val dtTicks = (samples[i].sensorTicks - samples[i - 1].sensorTicks) and 0xFFFFFFFFL
+            if (dtTicks <= 0L || dtTicks > MAX_INTEGRATION_DT_TICKS) continue
             val dt = dtTicks.toDouble() / Physics.SENSOR_TICKS_PER_SECOND
             yaw += 0.5 * (samples[i - 1].gyroDps[1] + samples[i].gyroDps[1]) * dt
         }
         return cleanZero(yaw)
+    }
+
+    /**
+     * Age of the newest sample (by [MotionSample.timeMs]) relative to [nowMs] in milliseconds.
+     * Non-finite per-sample timestamps are ignored (matching JS `sampleAgeMs`); returns null when
+     * [samples] is empty, [nowMs] is non-finite, or no sample has a finite timestamp.
+     * Negative/skewed ages are returned as-is (and are not stale).
+     */
+    fun sampleAgeMs(samples: List<MotionSample>, nowMs: Double): Double? {
+        if (samples.isEmpty() || !nowMs.isFinite()) return null
+        var newest = Double.NEGATIVE_INFINITY
+        for (sample in samples) {
+            if (!sample.timeMs.isFinite()) continue
+            if (sample.timeMs > newest) newest = sample.timeMs
+        }
+        if (!newest.isFinite()) return null
+        return cleanZero(nowMs - newest)
+    }
+
+    /** True when the sample age exceeds [maxAgeMs] (`age > maxAgeMs`); empty/non-finite is not stale. */
+    fun isStale(samples: List<MotionSample>, nowMs: Double, maxAgeMs: Double = STALE_AFTER_MS): Boolean {
+        val age = sampleAgeMs(samples, nowMs)
+        return age != null && age > maxAgeMs
     }
 
     /**
@@ -157,25 +189,37 @@ object SpatialComputer {
 
     /**
      * Build the rb_spatial snapshot from the latest decoded input + motion window.
-     * Returns null when the input is missing/unusable (simple BT, audio variant, zero timestamp) or
-     * when the sample window is empty.
+     * Returns null when the input is missing/unusable (simple BT, audio variant, zero timestamp),
+     * when the sample window is empty, or when [nowMs] is supplied and the newest sample (by
+     * [MotionSample.timeMs]) is older than [maxAgeMs] (staleness, which callers/route turn into
+     * E_NO_DATA). BridgeRuntime must pass `nowMs().toDouble()` to enable the wall-clock guard;
+     * the default null [nowMs] bypasses it for JS parity and goldens.
      */
     fun snapshot(
         input: DecodedInput?,
         samples: List<MotionSample>,
         windowMs: Int = Physics.DEFAULT_WINDOW_MS,
+        nowMs: Double? = null,
+        maxAgeMs: Double = STALE_AFTER_MS,
     ): LinkedHashMap<String, Any?>? {
         if (!isUsableInput(input) || samples.isEmpty()) return null
+        if (nowMs != null && isStale(samples, nowMs, maxAgeMs)) return null
         return snapshotInternal(input!!, samples, clampWindow(windowMs.toDouble()))
     }
 
-    /** Nullable Double-window overload: clamps safely in the Double domain before Int conversion. */
+    /**
+     * Nullable Double-window overload: clamps safely in the Double domain before Int conversion.
+     * [nowMs]/[maxAgeMs] apply the same staleness guard (null snapshot -> E_NO_DATA) as above.
+     */
     fun snapshot(
         input: DecodedInput?,
         samples: List<MotionSample>,
         windowMs: Double?,
+        nowMs: Double? = null,
+        maxAgeMs: Double = STALE_AFTER_MS,
     ): LinkedHashMap<String, Any?>? {
         if (!isUsableInput(input) || samples.isEmpty()) return null
+        if (nowMs != null && isStale(samples, nowMs, maxAgeMs)) return null
         return snapshotInternal(input!!, samples, clampWindow(windowMs))
     }
 

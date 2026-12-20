@@ -187,13 +187,37 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null;
 }
 
+const NATIVE_STRUCTURED_CLONE = typeof structuredClone === "function" ? structuredClone : null;
+
+// Called only AFTER descriptor-safe structural validation has walked the value, so no getter
+// can run before rejection. When the runtime lacks structuredClone (browser/WebView or Node),
+// fail closed for object graphs instead of accepting unverifiable Proxy wrappers.
+function isProxyLike(value) {
+  if (value === null || typeof value !== "object") return false;
+  if (NATIVE_STRUCTURED_CLONE === null) return true;
+  try {
+    NATIVE_STRUCTURED_CLONE(value);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function isFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value);
 }
 
 // ---------------------------------------------------------------- canonical JSON + SHA-256
 
-function canonicalJSON(value, seen = new Set()) {
+function canonicalJSON(value) {
+  const text = canonicalJSONValue(value, new Set());
+  if (typeof value === "object" && value !== null && isProxyLike(value)) {
+    throw new GuardFailure("Proxy objects are not allowed in guarded output");
+  }
+  return text;
+}
+
+function canonicalJSONValue(value, seen = new Set()) {
   if (value === null) return "null";
   const kind = typeof value;
   if (kind === "boolean") return value ? "true" : "false";
@@ -224,7 +248,7 @@ function canonicalJSON(value, seen = new Set()) {
       for (let index = 0; index < value.length; index += 1) {
         const desc = Object.getOwnPropertyDescriptor(value, String(index));
         if (!desc || !("value" in desc)) throw new GuardFailure("accessor or hole in array");
-        parts.push(canonicalJSON(desc.value, seen));
+        parts.push(canonicalJSONValue(desc.value, seen));
       }
       return `[${parts.join(",")}]`;
     }
@@ -236,7 +260,7 @@ function canonicalJSON(value, seen = new Set()) {
       if (!desc || !("value" in desc) || !desc.enumerable) {
         throw new GuardFailure(`accessor, non-enumerable or missing property ${name}`);
       }
-      parts.push(`${JSON.stringify(name)}:${canonicalJSON(desc.value, seen)}`);
+      parts.push(`${JSON.stringify(name)}:${canonicalJSONValue(desc.value, seen)}`);
     }
     return `{${parts.join(",")}}`;
   } finally {
@@ -400,6 +424,7 @@ function requireColorApi(color, label = "color") {
 
 function validateColorValue(color, where, errors) {
   if (!isPlainObject(color)) { errors.push(`${where}: color must be a plain object`); return; }
+  try { canonicalJSON(color); } catch (error) { errors.push(`${where}: ${error?.message ?? error}`); return; }
   const keys = Object.keys(color).sort();
   if (keys.join(",") !== "alpha,coordinates,space") { errors.push(`${where}: color keys must be space,coordinates,alpha`); return; }
   if (typeof color.space !== "string") errors.push(`${where}: color.space must be a string`);
@@ -418,6 +443,7 @@ function validateColorValue(color, where, errors) {
 
 function validateParseResult(parsed, where, errors) {
   if (!isPlainObject(parsed)) { errors.push(`${where}: parse result must be a plain object`); return false; }
+  try { canonicalJSON(parsed); } catch (error) { errors.push(`${where}: ${error?.message ?? error}`); return false; }
   if (parsed.ok === true) {
     const keys = Object.keys(parsed).sort().join(",");
     if (keys !== "color,notation,ok") { errors.push(`${where}: parse result keys must be ok,color,notation`); return false; }
@@ -443,6 +469,7 @@ function validateParseResult(parsed, where, errors) {
 
 function validateFormatRows(rows, where, errors) {
   if (!Array.isArray(rows)) { errors.push(`${where}: formatAll must return an array`); return; }
+  try { canonicalJSON(rows); } catch (error) { errors.push(`${where}: ${error?.message ?? error}`); return; }
   if (rows.length !== EXPECTED_ROW_COUNT) {
     errors.push(`${where}: formatAll must return ${EXPECTED_ROW_COUNT} rows, got ${rows.length}`);
     return;
@@ -1210,66 +1237,65 @@ function createSextetSampler(fixture) {
   const vals = new Uint32Array(1024);
   return {
     sample(x, y) {
-      if (
-        (x & 0x1ffffff) === x && x < width && (x !== 0 || 1 / x > 0) &&
-        (y & 0x1ffffff) === y && y < height && (y !== 0 || 1 / y > 0)
-      ) {
-        const key = y * width + x;
-        const slot = ((x * 31) ^ (y * 17)) & HASH_MASK;
-        if (keys[slot] === key) {
-          const packed = vals[slot];
-          return { ok: true, x, y, rgba: [(packed >>> 24) & 255, (packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255] };
-        }
-        const offset = key * 4;
-        let r, g, b, a;
-        if (raw !== null) {
-          r = raw[offset]; g = raw[offset + 1]; b = raw[offset + 2]; a = raw[offset + 3];
-        } else {
-          const quantum = Math.floor(offset / 3);
-          const base = quantum * 4;
-          const t0 = decodeQuad(base);
-          const t1 = decodeQuad(base + 4);
-          const rem = offset - quantum * 3;
-          if (rem === 0) {
-            r = (t0 >>> 16) & 255; g = (t0 >>> 8) & 255; b = t0 & 255; a = (t1 >>> 16) & 255;
-          } else if (rem === 1) {
-            r = (t0 >>> 8) & 255; g = t0 & 255; b = (t1 >>> 16) & 255; a = (t1 >>> 8) & 255;
-          } else {
-            r = t0 & 255; g = (t1 >>> 16) & 255; b = (t1 >>> 8) & 255; a = t1 & 255;
-          }
-        }
-        keys[slot] = key;
-        vals[slot] = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
-        return { ok: true, x, y, rgba: [r, g, b, a] };
-      }
       if (typeof x !== "number" || typeof y !== "number" || !Number.isInteger(x) || !Number.isInteger(y) || Object.is(x, -0) || Object.is(y, -0)) {
         return { ok: false, error: { kind: "invalid_coordinate", message: "Pixel coordinates must be whole numbers." } };
       }
-      return { ok: false, error: { kind: "out_of_bounds", message: `Pixel (${x}, ${y}) is outside the ${width}×${height} image.` } };
+      if (x < 0 || y < 0 || x >= width || y >= height) {
+        return { ok: false, error: { kind: "out_of_bounds", message: `Pixel (${x}, ${y}) is outside the ${width}×${height} image.` } };
+      }
+      const key = y * width + x;
+      const slot = ((x * 31) ^ (y * 17)) & HASH_MASK;
+      if (keys[slot] === key) {
+        const packed = vals[slot];
+        return { ok: true, x, y, rgba: [(packed >>> 24) & 255, (packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255] };
+      }
+      const offset = key * 4;
+      let r, g, b, a;
+      if (raw !== null) {
+        r = raw[offset]; g = raw[offset + 1]; b = raw[offset + 2]; a = raw[offset + 3];
+      } else {
+        const quantum = Math.floor(offset / 3);
+        const base = quantum * 4;
+        const t0 = decodeQuad(base);
+        const t1 = decodeQuad(base + 4);
+        const rem = offset - quantum * 3;
+        if (rem === 0) {
+          r = (t0 >>> 16) & 255; g = (t0 >>> 8) & 255; b = t0 & 255; a = (t1 >>> 16) & 255;
+        } else if (rem === 1) {
+          r = (t0 >>> 8) & 255; g = t0 & 255; b = (t1 >>> 16) & 255; a = (t1 >>> 8) & 255;
+        } else {
+          r = t0 & 255; g = (t1 >>> 16) & 255; b = (t1 >>> 8) & 255; a = t1 & 255;
+        }
+      }
+      keys[slot] = key;
+      vals[slot] = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+      return { ok: true, x, y, rgba: [r, g, b, a] };
     },
   };
 }
 
 function validatePixelCandidateResult(result, where, errors) {
-  if (!isPlainObject(result)) { errors.push(`${where}: sample result must be a plain object`); return; }
+  if (!isPlainObject(result)) { errors.push(`${where}: sample result must be a plain object`); return false; }
+  try { canonicalJSON(result); } catch (error) { errors.push(`${where}: ${error?.message ?? error}`); return false; }
   if (result.ok === true) {
     const keys = Object.keys(result).sort().join(",");
-    if (keys !== "ok,rgba,x,y") { errors.push(`${where}: ok sample keys must be ok,x,y,rgba`); return; }
+    if (keys !== "ok,rgba,x,y") { errors.push(`${where}: ok sample keys must be ok,x,y,rgba`); return true; }
     if (!Number.isInteger(result.x) || !Number.isInteger(result.y)) errors.push(`${where}: x,y must be integers`);
     if (!Array.isArray(result.rgba) || result.rgba.length !== 4 || result.rgba.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) {
       errors.push(`${where}: rgba must be 4 bytes`);
     }
   } else if (result.ok === false) {
     const keys = Object.keys(result).sort().join(",");
-    if (keys !== "error,ok") { errors.push(`${where}: error sample keys must be ok,error`); return; }
-    if (!isPlainObject(result.error)) { errors.push(`${where}: error must be a plain object`); return; }
+    if (keys !== "error,ok") { errors.push(`${where}: error sample keys must be ok,error`); return true; }
+    if (!isPlainObject(result.error)) { errors.push(`${where}: error must be a plain object`); return true; }
     const ekeys = Object.keys(result.error).sort().join(",");
-    if (ekeys !== "kind,message") { errors.push(`${where}: error keys must be kind,message`); return; }
+    if (ekeys !== "kind,message") { errors.push(`${where}: error keys must be kind,message`); return true; }
     if (!["invalid_coordinate", "out_of_bounds"].includes(result.error.kind)) errors.push(`${where}: unknown error kind`);
     if (typeof result.error.message !== "string") errors.push(`${where}: error.message must be a string`);
   } else {
     errors.push(`${where}: sample result ok must be boolean`);
   }
+  return true;
 }
 
 function computePixelGolden(fixture) {
@@ -1331,8 +1357,8 @@ function guardedPixelCheck(candidate, golden) {
     try { result = candidate.sample(point.x, point.y); } catch (error) {
       errors.push(`pixel point (${point.x},${point.y}): candidate threw: ${error?.message ?? error}`); continue;
     }
-    validatePixelCandidateResult(result, `pixel point (${point.x},${point.y})`, errors);
-    if (result && result.ok === true && Array.isArray(result.rgba) && result.rgba.join(",") !== point.rgba.join(",")) {
+    const validResult = validatePixelCandidateResult(result, `pixel point (${point.x},${point.y})`, errors);
+    if (validResult && result.ok === true && Array.isArray(result.rgba) && result.rgba.join(",") !== point.rgba.join(",")) {
       errors.push(`pixel point (${point.x},${point.y}): rgba differs from golden`);
     }
     records.push({ kind: "point", x: point.x, y: point.y, result });
@@ -1344,9 +1370,9 @@ function guardedPixelCheck(candidate, golden) {
     try { result = candidate.sample(entry.x, entry.y); } catch (error) {
       errors.push(`pixel invalid[${i}]: candidate threw: ${error?.message ?? error}`); continue;
     }
-    validatePixelCandidateResult(result, `pixel invalid[${i}]`, errors);
-    if (result && result.ok !== false) errors.push(`pixel invalid[${i}]: expected failure`);
-    if (entry.kind !== undefined && result && result.ok === false && result.error.kind !== entry.kind) {
+    const validResult = validatePixelCandidateResult(result, `pixel invalid[${i}]`, errors);
+    if (validResult && result.ok !== false) errors.push(`pixel invalid[${i}]: expected failure`);
+    if (validResult && entry.kind !== undefined && result.ok === false && result.error.kind !== entry.kind) {
       errors.push(`pixel invalid[${i}]: kind expected ${entry.kind} got ${result.error.kind}`);
     }
     records.push({ kind: "invalid", x: pixelCoordToken(entry.x), y: pixelCoordToken(entry.y), expectedKind: entry.kind ?? null, result });
@@ -1500,6 +1526,7 @@ function cloneCoverGrid(grid) {
 
 function validateCoverGrid(grid, where, errors) {
   if (!Array.isArray(grid)) { errors.push(`${where}: cover grid must be an array`); return false; }
+  try { canonicalJSON(grid); } catch (error) { errors.push(`${where}: ${error?.message ?? error}`); return false; }
   if (grid.length !== COVER_GRID * COVER_GRID) {
     errors.push(`${where}: cover grid must have ${COVER_GRID * COVER_GRID} cells`);
     return false;
@@ -1688,6 +1715,7 @@ function clonePalette(entries) {
 
 function validatePalette(entries, where, errors, maxPixels) {
   if (!Array.isArray(entries)) { errors.push(`${where}: palette must be an array`); return false; }
+  try { canonicalJSON(entries); } catch (error) { errors.push(`${where}: ${error?.message ?? error}`); return false; }
   if (entries.length < 1 || entries.length > PALETTE_K) {
     errors.push(`${where}: palette must have 1..${PALETTE_K} entries`);
     return false;
@@ -2344,6 +2372,31 @@ function evaluatePaletteRound({ golden, candidate, makeCandidate, iterations, cl
 
 // ---------------------------------------------------------------- history + public API
 
+function validateHistoryCoherence(entry, index, candidateMs) {
+  const where = `history[${index}]`;
+  if (entry.reason !== "kept" && entry.reason !== "no_improvement" && entry.reason !== "guard_failed") {
+    throw new EngineFailure("E_HISTORY", `${where}.reason must be kept, no_improvement or guard_failed`);
+  }
+  if (entry.guard_pass !== (entry.reason !== "guard_failed")) {
+    throw new EngineFailure("E_HISTORY", `${where}.guard_pass must match reason ${entry.reason}`);
+  }
+  if (entry.kept !== (entry.reason === "kept")) {
+    throw new EngineFailure("E_HISTORY", `${where}.kept must match reason ${entry.reason}`);
+  }
+  const threshold = entry.baseline_ms * (1 - NOISE_MARGIN);
+  if (entry.reason === "kept") {
+    if (candidateMs === null) throw new EngineFailure("E_HISTORY", `${where}.candidate_ms is required when kept`);
+    if (entry.best_ms !== candidateMs) throw new EngineFailure("E_HISTORY", `${where}.best_ms must equal candidate_ms when kept`);
+    if (!(candidateMs < threshold)) throw new EngineFailure("E_HISTORY", `${where}.kept violates the 5% keep rule`);
+  } else if (entry.reason === "no_improvement") {
+    if (candidateMs === null) throw new EngineFailure("E_HISTORY", `${where}.candidate_ms is required for no_improvement`);
+    if (entry.best_ms !== entry.baseline_ms) throw new EngineFailure("E_HISTORY", `${where}.best_ms must equal baseline_ms for no_improvement`);
+    if (!(candidateMs >= threshold)) throw new EngineFailure("E_HISTORY", `${where}.no_improvement violates the 5% keep rule`);
+  } else if (entry.best_ms !== entry.baseline_ms) {
+    throw new EngineFailure("E_HISTORY", `${where}.best_ms must equal baseline_ms when guard_failed`);
+  }
+}
+
 function sanitizeHistory(history) {
   if (history === undefined || history === null) return [];
   if (!Array.isArray(history)) throw new EngineFailure("E_HISTORY", "history must be an array");
@@ -2374,6 +2427,7 @@ function sanitizeHistory(history) {
     if (!isFiniteNumber(entry.timestamp) || entry.timestamp < 0 || Object.is(entry.timestamp, -0)) {
       throw new EngineFailure("E_HISTORY", `history[${i}].timestamp must be a finite non-negative number`);
     }
+    validateHistoryCoherence(entry, i, entry.candidate_ms ?? null);
     out.push({
       round: entry.round,
       target: entry.target,
@@ -2684,6 +2738,17 @@ export async function adversarialSelfTest(options = {}) {
       record("baseline_golden", false, golden.errors.slice(0, 3).join("; "));
       return { ok: false, checks };
     }
+    if (fixtures && fixtures.color && fixtures.color.goldenSha256 !== undefined) {
+      const expected = fixtures.color.goldenSha256;
+      if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)) {
+        record("baseline_golden", false, "fixtures.color.goldenSha256 must be a lowercase hex SHA-256");
+        return { ok: false, checks };
+      }
+      if (golden.digest !== expected) {
+        record("baseline_golden", false, "baseline color golden digest does not match fixtures.color.goldenSha256");
+        return { ok: false, checks };
+      }
+    }
     const workloadTexts = selectColorWorkload(golden);
     const tinyFixtures = {
       color: {
@@ -2735,13 +2800,118 @@ export async function adversarialSelfTest(options = {}) {
           cyclic.self = cyclic;
           return canonicalJSON(cyclic);
         },
+        () => canonicalJSON(new Proxy({ a: 1 }, {})),
+        () => canonicalJSON({ a: new Proxy({ b: 1 }, {}) }),
+        () => canonicalJSON(new Proxy([1, 2], {})),
       ];
       const rejected = rejects.every((fn) => {
         try { fn(); return false; } catch { return true; }
       });
+      let getterReads = 0;
+      const sneaky = { a: 1 };
+      Object.defineProperty(sneaky, "extra", {
+        enumerable: true,
+        configurable: true,
+        get() { getterReads += 1; delete sneaky.extra; return 1; },
+      });
+      let sneakyRejected = false;
+      try { canonicalJSON(sneaky); } catch { sneakyRejected = true; }
+      const noGetterReads = getterReads === 0;
       const stable = canonicalJSON({ b: [null, "x"], a: 1 }) === '{"a":1,"b":[null,"x"]}';
       const stringNegZero = canonicalJSON("-0") === '"-0"';
-      return { ok: rejected && stable && stringNegZero, detail: "rejects NaN/Infinity/-0/undefined/function/hole/getter/cycle; stable key order" };
+      return {
+        ok: rejected && stable && stringNegZero && sneakyRejected && noGetterReads,
+        detail: noGetterReads
+          ? "rejects NaN/Infinity/-0/undefined/function/hole/getter/cycle/Proxy without invoking getters; stable key order"
+          : "self-deleting getter was invoked before rejection",
+      };
+    });
+
+    await runCheck("proxy_guard_rejected", async () => {
+      const proxyCore = {
+        parseColor(text) {
+          return new Proxy(cloneParseResult(color.parseColor(text)), {});
+        },
+        formatAll: color.formatAll,
+        fromRgba8: color.fromRgba8,
+      };
+      const colorGuard = guardedColorCheck(color, proxyCore, corpus, golden);
+      const colorRun = await runSelfImprove({
+        color: proxyCore,
+        fixtures: tinyFixtures,
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const colorOk = !colorGuard.pass && colorGuard.errors.length > 0 &&
+        colorRun.ok === false && colorRun.error && colorRun.error.code === "E_BASELINE_GUARD";
+      let getterReads = 0;
+      const getterCore = {
+        parseColor(text) {
+          const result = cloneParseResult(color.parseColor(text));
+          Object.defineProperty(result, "extra", {
+            enumerable: true,
+            configurable: true,
+            get() { getterReads += 1; delete result.extra; return 1; },
+          });
+          return result;
+        },
+        formatAll: color.formatAll,
+        fromRgba8: color.fromRgba8,
+      };
+      const getterGuard = guardedColorCheck(color, getterCore, corpus, golden);
+      const getterRun = await runSelfImprove({
+        color: getterCore,
+        fixtures: tinyFixtures,
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const getterOk = !getterGuard.pass && getterGuard.errors.length > 0 && getterReads === 0 &&
+        getterRun.ok === false && getterRun.error && getterRun.error.code === "E_BASELINE_GUARD";
+      let pixelOk = true;
+      if (pixelFixture) {
+        const pixelGolden = computePixelGolden(pixelFixture);
+        if (pixelGolden.errors.length > 0) return { ok: false, detail: pixelGolden.errors.join("; ") };
+        const proxySampler = {
+          sample(x, y) {
+            return new Proxy(pixelGolden.baseline.sample(x, y), {});
+          },
+        };
+        const pixelGuard = guardedPixelCheck(proxySampler, pixelGolden);
+        pixelOk = !pixelGuard.pass && pixelGuard.errors.length > 0;
+      }
+      let coverOk = true;
+      if (coverFixture) {
+        const coverGolden = computeCoverGolden(coverFixture);
+        if (coverGolden.errors.length > 0) return { ok: false, detail: coverGolden.errors.join("; ") };
+        const sampler = createCoverGridSampler(coverFixture);
+        const proxyCover = {
+          grid() {
+            return new Proxy(sampler.grid(), {});
+          },
+        };
+        const coverGuard = guardedCoverCheck(proxyCover, coverGolden);
+        coverOk = !coverGuard.pass && coverGuard.errors.length > 0;
+      }
+      let paletteOk = true;
+      if (paletteFixture) {
+        const paletteGolden = computePaletteGolden(paletteFixture);
+        if (paletteGolden.errors.length > 0) return { ok: false, detail: paletteGolden.errors.join("; ") };
+        const sampler = createPaletteSampler(paletteFixture);
+        const proxyPalette = {
+          palette() {
+            return new Proxy(sampler.palette(), {});
+          },
+        };
+        const paletteGuard = guardedPaletteCheck(proxyPalette, paletteGolden);
+        paletteOk = !paletteGuard.pass && paletteGuard.errors.length > 0;
+      }
+      const ok = colorOk && pixelOk && coverOk && paletteOk && getterOk;
+      return {
+        ok,
+        detail: ok
+          ? "proxy parse result, pixel sample result, cover grid and palette entries rejected by guards and runSelfImprove; self-deleting getters rejected without invocation"
+          : JSON.stringify({ colorOk, pixelOk, coverOk, paletteOk, getterOk, getterReads, colorErrors: colorGuard.errors.slice(0, 2) }),
+      };
     });
 
     await runCheck("sha256_vectors", () => {
@@ -2754,6 +2924,37 @@ export async function adversarialSelfTest(options = {}) {
     await runCheck("baseline_guard_passes", () => {
       const result = guardedColorCheck(color, color, corpus, golden);
       return { ok: result.pass && /^[0-9a-f]{64}$/.test(golden.digest), detail: `digest ${golden.digest.slice(0, 16)}…` };
+    });
+
+    await runCheck("color_golden_pin_enforced", async () => {
+      const matching = await runSelfImprove({
+        color,
+        fixtures: { color: { ...tinyFixtures.color, goldenSha256: tinyGolden.digest } },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const wrong = await runSelfImprove({
+        color,
+        fixtures: { color: { ...tinyFixtures.color, goldenSha256: "0".repeat(64) } },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const malformed = await runSelfImprove({
+        color,
+        fixtures: { color: { ...tinyFixtures.color, goldenSha256: "not-a-digest" } },
+        iterations: 2,
+        now: syntheticClock(),
+      });
+      const ok = /^[0-9a-f]{64}$/.test(tinyGolden.digest) &&
+        matching.ok === true && matching.rounds.length === 1 && matching.rounds[0].guard_pass === true &&
+        wrong.ok === false && wrong.error && wrong.error.code === "E_BASELINE_GUARD" &&
+        malformed.ok === false && malformed.error && malformed.error.code === "E_FIXTURE";
+      return {
+        ok,
+        detail: ok
+          ? "matching color golden pin accepted; wrong and malformed pins fail closed"
+          : JSON.stringify({ matchingOk: matching.ok, matchingError: matching.error, wrong: wrong.error, malformed: malformed.error }),
+      };
     });
 
     await runCheck("fingerprint_boundary_unambiguous", () => {

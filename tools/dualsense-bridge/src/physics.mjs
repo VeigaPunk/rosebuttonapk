@@ -173,6 +173,11 @@ export class RollingWindow {
 
 	add(sample) {
 		if (!sample) return;
+		if (this.samples.length > 0) {
+			const last = this.samples[this.samples.length - 1];
+			const delta = (sample.sensorTicks - last.sensorTicks) >>> 0;
+			if (delta > 0x80000000) return;
+		}
 		this.samples.push(sample);
 		if (this.samples.length > this.maxSamples) this.samples.splice(0, this.samples.length - this.maxSamples);
 		this.trim();

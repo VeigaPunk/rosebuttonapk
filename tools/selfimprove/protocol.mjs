@@ -1,8 +1,19 @@
 // Host-side shared protocol helpers: canonical guard serialization, guard record building,
 // timed-block fingerprints and pixel sampler helpers. Imported by both the parent driver and the
-// isolated worker; the worker never receives parent goldens. Node ESM (node:crypto only).
+// isolated worker; the worker never receives parent goldens. Node ESM (node:crypto + node:util).
 
 import { createHash } from "node:crypto";
+import { types as nodeUtilTypes } from "node:util";
+
+// Capture isProxy at module load; candidate code must not be able to neuter proxy detection
+// by mutating node:util's types object after import.
+const utilTypes = Object.freeze({ isProxy: nodeUtilTypes.isProxy });
+
+const nativeCreateHash = createHash;
+const probe = nativeCreateHash("sha256");
+const nativeUpdate = probe.update;
+const nativeDigest = probe.digest;
+const nativeReflectApply = Reflect.apply;
 
 export const ROW_KEYS = ["family", "familyId", "id", "inGamut", "label", "mapped", "text"];
 export const EXPECTED_ROW_COUNT = 43;
@@ -61,7 +72,9 @@ export function checkNotationCoverage(records) {
 }
 
 export function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  if (value === null || typeof value !== "object") return false;
+  if (utilTypes.isProxy(value)) return false;
+  if (Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
@@ -82,6 +95,7 @@ export function canonicalJSON(value, seen = new Set()) {
   if (kind === "string") return JSON.stringify(value);
   if (kind === "undefined") throw new Error("undefined is not allowed in guarded output");
   if (kind !== "object") throw new Error(`non-plain value of type ${kind}`);
+  if (utilTypes.isProxy(value)) throw new Error("proxy objects are not allowed in guarded output");
   if (seen.has(value)) throw new Error("cyclic value in guarded output");
   if (Object.getOwnPropertySymbols(value).length > 0) throw new Error("symbol keys are not allowed");
   seen.add(value);
@@ -117,7 +131,9 @@ export function canonicalJSON(value, seen = new Set()) {
 }
 
 export function sha256Hex(text) {
-  return createHash("sha256").update(String(text), "utf8").digest("hex");
+  const hash = nativeCreateHash("sha256");
+  nativeReflectApply(nativeUpdate, hash, [String(text), "utf8"]);
+  return nativeReflectApply(nativeDigest, hash, ["hex"]);
 }
 
 export function requireColorApi(color, label = "color") {
@@ -156,11 +172,14 @@ export function cloneColor(color) {
 }
 
 function validateColorValue(color, where, errors) {
+  if (utilTypes.isProxy(color)) { errors.push(`${where}: color must not be a Proxy`); return; }
   if (!isPlainObject(color)) { errors.push(`${where}: color must be a plain object`); return; }
   const keys = Object.keys(color).sort();
   if (keys.join(",") !== "alpha,coordinates,space") { errors.push(`${where}: color keys must be space,coordinates,alpha`); return; }
   if (typeof color.space !== "string") errors.push(`${where}: color.space must be a string`);
-  if (!Array.isArray(color.coordinates) || (color.coordinates.length !== 3 && color.coordinates.length !== 4)) {
+  if (utilTypes.isProxy(color.coordinates)) {
+    errors.push(`${where}: color.coordinates must not be a Proxy`);
+  } else if (!Array.isArray(color.coordinates) || (color.coordinates.length !== 3 && color.coordinates.length !== 4)) {
     errors.push(`${where}: color.coordinates must have 3 or 4 entries`);
   } else {
     for (let i = 0; i < color.coordinates.length; i += 1) {
@@ -174,17 +193,21 @@ function validateColorValue(color, where, errors) {
 }
 
 function validateParseResult(parsed, where, errors) {
+  if (utilTypes.isProxy(parsed)) { errors.push(`${where}: parse result must not be a Proxy`); return false; }
   if (!isPlainObject(parsed)) { errors.push(`${where}: parse result must be a plain object`); return false; }
   if (parsed.ok === true) {
     const keys = Object.keys(parsed).sort().join(",");
     if (keys !== "color,notation,ok") { errors.push(`${where}: parse result keys must be ok,color,notation`); return false; }
     if (typeof parsed.notation !== "string") errors.push(`${where}: notation must be a string`);
     validateColorValue(parsed.color, where, errors);
+    if (utilTypes.isProxy(parsed.color)) return false;
+    if (isPlainObject(parsed.color) && utilTypes.isProxy(parsed.color.coordinates)) return false;
     return true;
   }
   if (parsed.ok === false) {
     const keys = Object.keys(parsed).sort().join(",");
     if (keys !== "error,ok") { errors.push(`${where}: error parse result keys must be ok,error`); return false; }
+    if (utilTypes.isProxy(parsed.error)) { errors.push(`${where}: error must not be a Proxy`); return false; }
     if (!isPlainObject(parsed.error)) { errors.push(`${where}: error must be a plain object`); return false; }
     const ekeys = Object.keys(parsed.error).sort().join(",");
     if (ekeys !== "kind,message") { errors.push(`${where}: error keys must be kind,message`); return false; }
@@ -197,6 +220,7 @@ function validateParseResult(parsed, where, errors) {
 }
 
 function validateFormatRows(rows, where, errors) {
+  if (utilTypes.isProxy(rows)) { errors.push(`${where}: formatAll rows must not be a Proxy`); return; }
   if (!Array.isArray(rows)) { errors.push(`${where}: formatAll must return an array`); return; }
   if (rows.length !== EXPECTED_ROW_COUNT) {
     errors.push(`${where}: formatAll must return ${EXPECTED_ROW_COUNT} rows, got ${rows.length}`);
@@ -205,6 +229,7 @@ function validateFormatRows(rows, where, errors) {
   const ids = new Set();
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
+    if (utilTypes.isProxy(row)) { errors.push(`${where}: row ${i} must not be a Proxy`); continue; }
     if (!isPlainObject(row)) { errors.push(`${where}: row ${i} must be a plain object`); continue; }
     const keys = Object.keys(row).sort();
     if (keys.join(",") !== ROW_KEYS.join(",")) { errors.push(`${where}: row ${i} must have exactly 7 fields`); continue; }
@@ -256,11 +281,11 @@ export function runColorGuardPass(impl, corpus) {
       }
       validateFormatRows(rows, where, errors);
       refs.parsed.push(parsed);
-      if (Array.isArray(rows)) {
+      if (!utilTypes.isProxy(rows) && Array.isArray(rows)) {
         refs.rows.push(rows);
-        for (const row of rows) if (row && typeof row === "object") refs.colors.push(row);
+        for (const row of rows) if (!utilTypes.isProxy(row) && row && typeof row === "object") refs.colors.push(row);
       }
-    } else if (parsed && parsed.error && typeof parsed.error === "object") {
+    } else if (!utilTypes.isProxy(parsed) && parsed && !utilTypes.isProxy(parsed.error) && parsed.error && typeof parsed.error === "object") {
       refs.parsed.push(parsed);
     }
     records.push({ kind: "parse", text, parsed, rows });
@@ -292,9 +317,9 @@ export function runColorGuardPass(impl, corpus) {
     }
     validateFormatRows(rows, where, errors);
     refs.parsed.push(wrapped);
-    if (Array.isArray(rows)) {
+    if (!utilTypes.isProxy(rows) && Array.isArray(rows)) {
       refs.rows.push(rows);
-      for (const row of rows) if (row && typeof row === "object") refs.colors.push(row);
+      for (const row of rows) if (!utilTypes.isProxy(row) && row && typeof row === "object") refs.colors.push(row);
     }
     records.push({ kind: "rgba8", args: canonicalArgs(args), color: colorResult, rows });
   }
@@ -733,6 +758,9 @@ export function createSextetPixelSampler(fixture) {
   const vals = new Uint32Array(1024);
   return {
     sample(x, y) {
+      if (typeof x !== "number" || typeof y !== "number" || !Number.isInteger(x) || !Number.isInteger(y) || Object.is(x, -0) || Object.is(y, -0)) {
+        return { ok: false, error: { kind: "invalid_coordinate", message: "Pixel coordinates must be whole numbers." } };
+      }
       if (
         (x & 0x1ffffff) === x && x < width && (x !== 0 || 1 / x > 0) &&
         (y & 0x1ffffff) === y && y < height && (y !== 0 || 1 / y > 0)
@@ -764,9 +792,6 @@ export function createSextetPixelSampler(fixture) {
         keys[slot] = key;
         vals[slot] = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
         return { ok: true, x, y, rgba: [r, g, b, a] };
-      }
-      if (typeof x !== "number" || typeof y !== "number" || !Number.isInteger(x) || !Number.isInteger(y) || Object.is(x, -0) || Object.is(y, -0)) {
-        return { ok: false, error: { kind: "invalid_coordinate", message: "Pixel coordinates must be whole numbers." } };
       }
       return { ok: false, error: { kind: "out_of_bounds", message: `Pixel (${x}, ${y}) is outside the ${width}×${height} image.` } };
     },
@@ -861,6 +886,7 @@ function clonePalette(entries) {
 }
 
 export function validateCoverGrid(grid, where, errors) {
+  if (utilTypes.isProxy(grid)) { errors.push(`${where}: cover grid must not be a Proxy`); return false; }
   if (!Array.isArray(grid)) { errors.push(`${where}: cover grid must be an array`); return false; }
   if (grid.length !== COVER_GRID * COVER_GRID) {
     errors.push(`${where}: cover grid must have ${COVER_GRID * COVER_GRID} cells`);
@@ -870,12 +896,15 @@ export function validateCoverGrid(grid, where, errors) {
   for (let i = 0; i < grid.length; i += 1) {
     const cell = grid[i];
     const row = Math.floor(i / COVER_GRID), col = i % COVER_GRID;
+    if (utilTypes.isProxy(cell)) { errors.push(`${where}: cell ${i} must not be a Proxy`); ok = false; continue; }
     if (!isPlainObject(cell)) { errors.push(`${where}: cell ${i} must be a plain object`); ok = false; continue; }
     const keys = Object.keys(cell).sort().join(",");
     if (keys !== "col,rgba,row") { errors.push(`${where}: cell ${i} keys must be row,col,rgba`); ok = false; continue; }
     if (cell.row !== row || cell.col !== col) { errors.push(`${where}: cell ${i} has wrong row/col`); ok = false; }
     const rgba = cell.rgba;
-    if (!Array.isArray(rgba) || rgba.length !== 4 || rgba.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) {
+    if (utilTypes.isProxy(rgba)) {
+      errors.push(`${where}: cell ${i} rgba must not be a Proxy`); ok = false;
+    } else if (!Array.isArray(rgba) || rgba.length !== 4 || rgba.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) {
       errors.push(`${where}: cell ${i} rgba must be 4 bytes`); ok = false;
     }
   }
@@ -883,6 +912,7 @@ export function validateCoverGrid(grid, where, errors) {
 }
 
 export function validatePalette(entries, where, errors, maxPixels) {
+  if (utilTypes.isProxy(entries)) { errors.push(`${where}: palette must not be a Proxy`); return false; }
   if (!Array.isArray(entries)) { errors.push(`${where}: palette must be an array`); return false; }
   if (entries.length < 1 || entries.length > PALETTE_K) {
     errors.push(`${where}: palette must have 1..${PALETTE_K} entries`);
@@ -894,10 +924,14 @@ export function validatePalette(entries, where, errors, maxPixels) {
   const seen = new Set();
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
+    if (utilTypes.isProxy(entry)) { errors.push(`${where}: palette[${i}] must not be a Proxy`); ok = false; continue; }
     if (!isPlainObject(entry)) { errors.push(`${where}: palette[${i}] must be a plain object`); ok = false; continue; }
     const keys = Object.keys(entry).sort().join(",");
     if (keys !== "count,rgba") { errors.push(`${where}: palette[${i}] keys must be count,rgba`); ok = false; continue; }
     const rgba = entry.rgba;
+    if (utilTypes.isProxy(rgba)) {
+      errors.push(`${where}: palette[${i}].rgba must not be a Proxy`); ok = false; continue;
+    }
     if (!Array.isArray(rgba) || rgba.length !== 4 || rgba.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) {
       errors.push(`${where}: palette[${i}].rgba must be 4 bytes`); ok = false; continue;
     }

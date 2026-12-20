@@ -467,4 +467,93 @@ class SpatialTest {
         assertEquals(0.0, zeroExt["motion_magnitude_g"])
         assertEquals(0.0, zeroExt["yaw_delta_deg"])
     }
+
+    @Test
+    fun yawDeltaSkipsGapsRegressionsAndDuplicates() {
+        fun sample(ticks: Long, yawDps: Double = 90.0) =
+            MotionSample(ticks, doubleArrayOf(0.0, yawDps, 0.0), doubleArrayOf(0.0, 1.0, 0.0))
+
+        // Duplicate timestamp: 0 ticks contributes 0.
+        assertEquals(0.0, SpatialComputer.yawDeltaDeg(listOf(sample(1000L), sample(1000L))), 0.0)
+        // 1-tick regression wraps to 0xFFFFFFFF ticks (past max dt) and must be skipped.
+        assertEquals(0.0, SpatialComputer.yawDeltaDeg(listOf(sample(2000L), sample(1999L))), 0.0)
+        // 100 ms gap (300000 ticks) exceeds 0.05 s max dt: skipped rather than 9 deg.
+        assertEquals(0.0, SpatialComputer.yawDeltaDeg(listOf(sample(0L), sample(300_000L))), 0.0)
+        // Exact 0.05 s boundary still integrates: 90 dps * 0.05 s = 4.5 deg.
+        assertEquals(4.5, SpatialComputer.yawDeltaDeg(listOf(sample(0L), sample(150_000L))), 1e-12)
+        // Forward wrap within max dt still integrates: 90 dps * 4 ms = 0.36 deg.
+        val wrapStart = 0xFFFFFF00L
+        assertEquals(
+            90.0 * (12_000.0 / 3_000_000.0),
+            SpatialComputer.yawDeltaDeg(listOf(sample(wrapStart), sample((wrapStart + 12_000L) and 0xFFFFFFFFL))),
+            1e-12,
+        )
+        // Mixed valid / gap / duplicate / regression / valid steps only integrate the valid ones.
+        val mixed = listOf(
+            sample(0L),
+            sample(12_000L), // +0.36
+            sample(312_000L), // 100 ms gap -> skip
+            sample(312_000L), // duplicate -> skip
+            sample(311_999L), // 1-tick regression -> skip
+            sample(323_999L), // +0.36
+        )
+        assertEquals(0.72, SpatialComputer.yawDeltaDeg(mixed), 1e-12)
+    }
+
+    @Test
+    fun snapshotStalenessUsesNewestSampleTimeAndInjectableClock() {
+        val (input, baseSamples) = decodeFixture("rest.hex")
+        val samples = baseSamples.map { it.copy(timeMs = 5_000.0) }
+
+        assertEquals(999.0, SpatialComputer.sampleAgeMs(samples, 5_999.0)!!, 0.0)
+        assertEquals(1000.0, SpatialComputer.sampleAgeMs(samples, 6_000.0)!!, 0.0)
+        assertEquals(1001.0, SpatialComputer.sampleAgeMs(samples, 6_001.0)!!, 0.0)
+        assertFalse(SpatialComputer.isStale(samples, 5_999.0))
+        assertFalse(SpatialComputer.isStale(samples, 6_000.0))
+        assertTrue(SpatialComputer.isStale(samples, 6_001.0))
+
+        assertNotNull(SpatialComputer.snapshot(input, samples, 200, 5_999.0))
+        assertNotNull(SpatialComputer.snapshot(input, samples, 200, 6_000.0))
+        assertNull(SpatialComputer.snapshot(input, samples, 200, 6_001.0))
+        assertNotNull(SpatialComputer.snapshot(input, samples, 200.0, 6_000.0))
+        assertNull(SpatialComputer.snapshot(input, samples, 200.0, 6_001.0))
+
+        // Null clock bypasses the staleness guard (goldens/JS parity); no age/stale keys added.
+        val fresh = SpatialComputer.snapshot(input, samples, 200, 6_001.0, 5_000.0)!!
+        assertFalse(fresh.containsKey("age_ms"))
+        assertFalse(fresh.containsKey("stale"))
+        assertNotNull(SpatialComputer.snapshot(input, samples, 200, null))
+        assertNotNull(SpatialComputer.snapshot(input, samples))
+        assertNotNull(SpatialComputer.snapshot(input, samples, null))
+
+        // Negative/skewed age (clock behind newest sample) is never stale.
+        assertEquals(-1.0, SpatialComputer.sampleAgeMs(samples, 4_999.0)!!, 0.0)
+        assertFalse(SpatialComputer.isStale(samples, 4_999.0))
+        assertNotNull(SpatialComputer.snapshot(input, samples, 200, 4_999.0))
+        assertNotNull(SpatialComputer.snapshot(input, samples, 200.0, 4_999.0))
+
+        // Custom maxAgeMs and newest-by-maxOf selection across uneven sample timestamps.
+        assertNull(SpatialComputer.snapshot(input, samples, 200, 5_500.0, 400.0))
+        assertNotNull(SpatialComputer.snapshot(input, samples, 200, 5_400.0, 400.0))
+        val withNewer = samples + MotionSample(
+            samples.last().sensorTicks,
+            samples.last().gyroDps,
+            samples.last().accelG,
+            7_000.0,
+        )
+        assertEquals(1000.0, SpatialComputer.sampleAgeMs(withNewer, 8_000.0)!!, 0.0)
+        assertNotNull(SpatialComputer.snapshot(input, withNewer, 200, 8_000.0))
+        assertNull(SpatialComputer.snapshot(input, withNewer, 200, 8_001.0))
+
+        // Empty/non-finite inputs are not stale and yield null age. Non-finite per-sample
+        // timestamps are ignored (matches JS sampleAgeMs); all non-finite yields null.
+        assertNull(SpatialComputer.sampleAgeMs(emptyList(), 1_000.0))
+        assertNull(SpatialComputer.sampleAgeMs(samples, Double.NaN))
+        assertNull(SpatialComputer.sampleAgeMs(samples, Double.POSITIVE_INFINITY))
+        assertNull(SpatialComputer.sampleAgeMs(listOf(MotionSample(1L, doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(0.0, 1.0, 0.0), Double.NaN)), 1_000.0))
+        val mixedTimes = samples + MotionSample(1L, doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(0.0, 1.0, 0.0), Double.NaN)
+        assertEquals(1_000.0, SpatialComputer.sampleAgeMs(mixedTimes, 6_000.0)!!, 0.0)
+        assertFalse(SpatialComputer.isStale(emptyList(), 1_000.0))
+        assertFalse(SpatialComputer.isStale(samples, Double.NaN))
+    }
 }

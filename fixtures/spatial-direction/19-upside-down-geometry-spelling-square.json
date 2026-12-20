@@ -1,0 +1,76 @@
+{
+  "name": "19-upside-down-geometry-spelling-square",
+  "description": "Non-exact tilt spelling falls back to pose geometry: -180/180 is upside down, zeroing pan",
+  "input": {
+    "snapshot": {
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -180,
+        "roll_deg": 180,
+        "tilt": "Upside Down"
+      }
+    },
+    "target": {
+      "width": 1080,
+      "height": 1080
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "dualsense",
+    "focal": {
+      "x": 0.5,
+      "y": 0.5
+    },
+    "crop": {
+      "x": 270,
+      "y": 270,
+      "w": 540,
+      "h": 540
+    },
+    "zoom": 2,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": null,
+    "target": {
+      "width": 1080,
+      "height": 1080
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"dualsense\",\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":270,\"y\":270,\"w\":540,\"h\":540},\"zoom\":2,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"target\":{\"width\":1080,\"height\":1080}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "crop": {
+        "x": 270,
+        "y": 270,
+        "w": 540,
+        "h": 540
+      },
+      "zoom": 2,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": null,
+      "source": "dualsense"
+    },
+    "snapshot": {
+      "reports": 50,
+      "pose": {
+        "pitch_deg": -180,
+        "roll_deg": 180,
+        "tilt": "Upside Down"
+      }
+    }
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":270,\"y\":270,\"w\":540,\"h\":540},\"zoom\":2,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"source\":\"dualsense\"},\"snapshot\":{\"reports\":50,\"pose\":{\"pitch_deg\":-180,\"roll_deg\":180,\"tilt\":\"Upside Down\"}}}"
+}

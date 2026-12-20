@@ -257,6 +257,81 @@ test("BridgeState skips zero-tick samples, expires raw frames, and refreshes inp
 	assert.deepEqual(ttlState.snapshot().input, freshTwo.snapshot().input);
 });
 
+test("BridgeState skips simple, audio-variant and zero-timestamp frames without polluting state", () => {
+	const calHex = fs.readFileSync(fixture("calibration.hex"), "utf8").trim();
+	const wires = parseFixtureText(fs.readFileSync(fixture("rest.hex"), "utf8"), "rest.hex");
+	const state = new BridgeState({ calibration: parseCalibration(fromHex(calHex, "calibration")) });
+	for (let i = 0; i < 5; i++) state.ingestWire(wires[i]);
+	const before = state.snapshot().physics;
+	assert.equal(state.rawFrames.length, 5);
+	assert.equal(state.window.count, 5);
+
+	const simple = state.ingestWire(fromHex("01808080800800000000", "simple"));
+	assert.equal(simple.input.decoder, "dualsense-bt-simple-0x01");
+	assert.equal(simple.input.simple, true);
+	assert.deepEqual(state.snapshot().physics, before);
+	assert.equal(state.rawFrames.length, 5);
+
+	const audio = state.ingestWire(buildBtFullWireFromUsb(wires[0], { btHeader: 0x02 }));
+	assert.equal(audio.input.audio_variant, true);
+	assert.deepEqual(state.snapshot().physics, before);
+	assert.equal(state.rawFrames.length, 5);
+
+	const zeroWire = Uint8Array.from(wires[1]);
+	zeroWire.fill(0, 28, 32);
+	const zero = state.ingestWire(zeroWire);
+	assert.equal(zero.input.timestamp_ticks, 0);
+	assert.deepEqual(state.snapshot().physics, before);
+	assert.equal(state.rawFrames.length, 5);
+	assert.equal(state.window.count, 5);
+});
+
+test("BridgeState calibration replay rebuilds only usable frames and refreshes input", () => {
+	const calHex = fs.readFileSync(fixture("calibration.hex"), "utf8").trim();
+	const wires = parseFixtureText(fs.readFileSync(fixture("rest.hex"), "utf8"), "rest.hex");
+	const zeroCalBytes = fromHex(`05${"00".repeat(40)}`, "calibration");
+	const realCalBytes = fromHex(calHex, "calibration");
+	const simpleWire = fromHex("01808080800800000000", "simple");
+	const audioWire = buildBtFullWireFromUsb(wires[0], { btHeader: 0x02 });
+	const zeroWire = Uint8Array.from(wires[2]);
+	zeroWire.fill(0, 28, 32);
+
+	const state = new BridgeState({ calibration: parseCalibration(zeroCalBytes) });
+	state.ingestWire(wires[0]);
+	state.ingestWire(simpleWire);
+	state.ingestWire(wires[1]);
+	state.ingestWire(audioWire);
+	state.ingestWire(zeroWire);
+	assert.equal(state.window.count, 2);
+	assert.equal(state.rawFrames.length, 2);
+	assert.equal(state.input.timestamp_ticks, 0);
+
+	state.setCalibration(realCalBytes);
+	const fresh = new BridgeState({ calibration: parseCalibration(realCalBytes) });
+	fresh.ingestWire(wires[0]);
+	fresh.ingestWire(wires[1]);
+	assert.equal(state.window.count, 2);
+	assert.equal(state.rawFrames.length, 2);
+	assert.equal(state.input.fields.calibration_applied, true);
+	assert.notEqual(state.input.timestamp_ticks, 0);
+	assert.deepEqual(state.snapshot().physics, fresh.snapshot().physics);
+	assert.deepEqual(state.snapshot().input, fresh.snapshot().input);
+});
+
+test("BridgeState out-of-order ingestWire does not collapse the rolling window", () => {
+	const calHex = fs.readFileSync(fixture("calibration.hex"), "utf8").trim();
+	const wires = parseFixtureText(fs.readFileSync(fixture("rest.hex"), "utf8"), "rest.hex");
+	const state = new BridgeState({ calibration: parseCalibration(fromHex(calHex, "calibration")) });
+	for (const wire of wires) state.ingestWire(wire);
+	const before = state.snapshot().physics;
+	assert.equal(state.window.count, 50);
+	const older = state.ingestWire(wires[10]);
+	assert.ok(older.input);
+	assert.equal(state.window.count, 50);
+	assert.deepEqual(state.snapshot().physics, before);
+	assert.equal(state.rawFrames.length, 51);
+});
+
 test("POST /calibration and GET/POST /correlation", async () => {
 	await withServer({}, async ({ url }) => {
 		const calHex = fs.readFileSync(fixture("calibration.hex"), "utf8").trim();

@@ -1,0 +1,80 @@
+{
+  "name": "21-upside-down-extension-only-16x9",
+  "description": "Extension tilt alone corroborates upside down even when pose geometry is upright",
+  "input": {
+    "snapshot": {
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 60,
+        "roll_deg": 0
+      },
+      "extensions": {
+        "tilt_from_flat_deg": 143.13
+      }
+    },
+    "target": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "expected": {
+    "ok": true,
+    "source": "dualsense",
+    "focal": {
+      "x": 0.5,
+      "y": 0.5
+    },
+    "crop": {
+      "x": 360,
+      "y": 203,
+      "w": 1200,
+      "h": 675
+    },
+    "zoom": 1.6,
+    "nav": "none",
+    "pan": {
+      "dx": 0,
+      "dy": 0
+    },
+    "grid": null,
+    "target": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "expected_json": "{\"ok\":true,\"source\":\"dualsense\",\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":360,\"y\":203,\"w\":1200,\"h\":675},\"zoom\":1.6,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"target\":{\"width\":1920,\"height\":1080}}",
+  "expected_response": {
+    "ok": true,
+    "spatial": {
+      "focal": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "crop": {
+        "x": 360,
+        "y": 203,
+        "w": 1200,
+        "h": 675
+      },
+      "zoom": 1.6,
+      "nav": "none",
+      "pan": {
+        "dx": 0,
+        "dy": 0
+      },
+      "grid": null,
+      "source": "dualsense"
+    },
+    "snapshot": {
+      "reports": 50,
+      "pose": {
+        "pitch_deg": 60,
+        "roll_deg": 0
+      },
+      "extensions": {
+        "tilt_from_flat_deg": 143.13
+      }
+    }
+  },
+  "expected_response_json": "{\"ok\":true,\"spatial\":{\"focal\":{\"x\":0.5,\"y\":0.5},\"crop\":{\"x\":360,\"y\":203,\"w\":1200,\"h\":675},\"zoom\":1.6,\"nav\":\"none\",\"pan\":{\"dx\":0,\"dy\":0},\"grid\":null,\"source\":\"dualsense\"},\"snapshot\":{\"reports\":50,\"pose\":{\"pitch_deg\":60,\"roll_deg\":0},\"extensions\":{\"tilt_from_flat_deg\":143.13}}}"
+}

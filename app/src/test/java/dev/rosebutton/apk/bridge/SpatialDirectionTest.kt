@@ -394,6 +394,147 @@ class SpatialDirectionTest {
     }
 
     @Test
+    fun upsideDownPoleUsesExtensionAndPoseGeometry() {
+        val spelling = SpatialDirection.direction(
+            mapOf("pose" to mapOf("pitch_deg" to -180.0, "roll_deg" to 180.0, "tilt" to "Upside Down")),
+            100,
+            100,
+        )
+        val spellingFocal = spelling["focal"] as Map<*, *>
+        assertEquals(0.5, (spellingFocal["x"] as Number).toDouble(), 0.0)
+        assertEquals(0.5, (spellingFocal["y"] as Number).toDouble(), 0.0)
+
+        val geom = SpatialDirection.direction(
+            mapOf(
+                "pose" to mapOf("pitch_deg" to -146.98, "roll_deg" to 20.56),
+                "extensions" to mapOf("tilt_from_flat_deg" to 143.13),
+            ),
+            100,
+            100,
+        )
+        val geomFocal = geom["focal"] as Map<*, *>
+        assertEquals(0.5, (geomFocal["x"] as Number).toDouble(), 0.0)
+        assertEquals(0.5, (geomFocal["y"] as Number).toDouble(), 0.0)
+
+        val upright = SpatialDirection.direction(
+            mapOf("pose" to mapOf("pitch_deg" to 120.0, "roll_deg" to 0.0)),
+            100,
+            100,
+        )
+        assertTrue((((upright["focal"] as Map<*, *>)["y"] as Number).toDouble()) < 0.5)
+
+        val extBelow = SpatialDirection.direction(
+            mapOf(
+                "pose" to mapOf("pitch_deg" to 60.0, "roll_deg" to 0.0),
+                "extensions" to mapOf("tilt_from_flat_deg" to 134.4),
+            ),
+            100,
+            100,
+        )
+        assertEquals(0.35, (((extBelow["focal"] as Map<*, *>)["y"] as Number).toDouble()), 1e-12)
+
+        val extAt = SpatialDirection.direction(
+            mapOf(
+                "pose" to mapOf("pitch_deg" to 60.0, "roll_deg" to 0.0),
+                "extensions" to mapOf("tilt_from_flat_deg" to 134.43),
+            ),
+            100,
+            100,
+        )
+        assertEquals(0.5, (((extAt["focal"] as Map<*, *>)["y"] as Number).toDouble()), 0.0)
+    }
+
+    @Test
+    fun jsTrimParityForWhitespaceAndCaseFolding() {
+        for (ch in listOf('\u001C', '\u001D', '\u001E', '\u001F')) {
+            val out = SpatialDirection.direction(mapOf("nav" to "${ch}next"), 100, 100)
+            assertEquals("none", out["nav"])
+            assertEquals("default", out["source"])
+            assertInvalid {
+                SpatialDirection.direction(emptyMap(), 100, 100, mapOf("norm_x" to 0.2, "norm_y" to 0.8), "${ch}cell")
+            }
+        }
+        val feffNav = SpatialDirection.direction(mapOf("nav" to "\uFEFFnext"), 100, 100)
+        assertEquals("next", feffNav["nav"])
+        assertEquals("dualsense", feffNav["source"])
+        val feffCell = SpatialDirection.direction(
+            emptyMap(),
+            100,
+            100,
+            mapOf("norm_x" to 0.2, "norm_y" to 0.8),
+            "\uFEFFcell",
+        )
+        assertEquals("touch", feffCell["source"])
+        assertEquals(1.0 / 6.0, (((feffCell["focal"] as Map<*, *>)["x"]) as Number).toDouble(), 0.0)
+        assertEquals(5.0 / 6.0, (((feffCell["focal"] as Map<*, *>)["y"]) as Number).toDouble(), 0.0)
+        for (ws in listOf("\u00A0", "\u2028", "\u2029", "\u3000")) {
+            val out = SpatialDirection.direction(mapOf("nav" to "${ws}NEXT${ws}"), 100, 100)
+            assertEquals("next", out["nav"])
+            val modeOut = SpatialDirection.direction(
+                emptyMap(),
+                100,
+                100,
+                mapOf("norm_x" to 0.2, "norm_y" to 0.8),
+                "${ws}CELL${ws}",
+            )
+            assertEquals("touch", modeOut["source"])
+            assertEquals(1.0 / 6.0, (((modeOut["focal"] as Map<*, *>)["x"]) as Number).toDouble(), 0.0)
+        }
+    }
+
+    @Test
+    fun subnormalNumberFormattingMatchesEcmaScript() {
+        val expected = listOf(
+            1 to "5e-324",
+            2 to "1e-323",
+            10 to "5e-323",
+            12 to "6e-323",
+            14 to "7e-323",
+            16 to "8e-323",
+            18 to "9e-323",
+            20 to "1e-322",
+        )
+        for ((k, text) in expected) {
+            assertEquals("MIN_VALUE*$k", text, SpatialDirection.stringify(Double.MIN_VALUE * k))
+        }
+        val inputJson =
+            """{"snapshot":{},"target":{"width":100,"height":100},"touch":{"norm_x":5e-324,"norm_y":1e-323}}"""
+        assertEquals(
+            """{"ok":true,"source":"touch","focal":{"x":5e-324,"y":1e-323},"crop":{"x":0,"y":0,"w":100,"h":100},"zoom":1,"nav":"none","pan":{"dx":0,"dy":0},"grid":{"col":0,"row":0},"target":{"width":100,"height":100}}""",
+            SpatialDirection.stringify(SpatialDirection.fromJson(inputJson)),
+        )
+        val responseJson = SpatialDirection.responseJson(inputJson)
+        assertTrue(responseJson.contains("\"focal\":{\"x\":5e-324,\"y\":1e-323}"))
+        assertTrue(responseJson.contains("\"snapshot\":{}"))
+    }
+
+    @Test
+    fun randomizedParityCorpusMatchesJsOutputExactly() {
+        val root = OpenDesignJson.parseObject(Fixtures.read("spatial-direction/random/cases.json"))
+        assertEquals("rosebutton.spatial-direction.random.v1", root["schema"])
+        assertEquals(1500.0, (root["count"] as Number).toDouble(), 0.0)
+        @Suppress("UNCHECKED_CAST")
+        val cases = root["cases"] as List<Map<String, Any?>>
+        assertEquals(1500, cases.size)
+        for ((index, case) in cases.withIndex()) {
+            val input = case["input"]
+            val expectedJson = case["expected_json"] as String
+            val expectedResponseJson = case["expected_response_json"] as String
+            val inputJson = Json.stringify(input)
+            assertEquals(
+                "case $index expected_json",
+                expectedJson,
+                SpatialDirection.stringify(SpatialDirection.fromJson(inputJson)),
+            )
+            assertEquals(
+                "case $index expected_response_json",
+                expectedResponseJson,
+                SpatialDirection.responseJson(inputJson),
+            )
+        }
+    }
+
+    @Test
     fun invalidInputsThrowTypedArgumentErrors() {
         assertInvalid { SpatialDirection.fromJson("[]") }
         assertInvalid { SpatialDirection.fromJson("""{"target":{"width":0,"height":100}}""") }

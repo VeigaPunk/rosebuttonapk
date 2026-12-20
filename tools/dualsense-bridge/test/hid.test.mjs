@@ -7,12 +7,31 @@ import {
 	FixtureReplay,
 	identifyDevicePath,
 	parseHidrawIdentity,
+	readFeature05,
 	readHidrawOnce,
 	verifySonyDevicePath,
 	writeOutputFrame,
 } from "../src/hid.mjs";
 import { buildUsbOutputFrame } from "../src/force.mjs";
+import { appendCrc32, fromHex, PS_FEATURE_CRC_SEED, toHex } from "../src/reports.mjs";
 import { fixture, scratchDir } from "./helpers.mjs";
+
+function makeFeatureStub(outputHex, { bus = "0003" } = {}) {
+	const dir = scratchDir("hid-feature-");
+	const sysfsDir = path.join(dir, "sys");
+	const nodeDir = path.join(sysfsDir, "hidraw42", "device");
+	fs.mkdirSync(nodeDir, { recursive: true });
+	const uevent = bus === "0005"
+		? "HID_ID=0005:0000054C:00000CE6\nHID_NAME=BT DualSense\nHID_PHYS=bluetooth-feature\n"
+		: "HID_ID=0003:0000054C:00000CE6\nHID_NAME=DualSense Wireless Controller\nHID_PHYS=usb-feature\n";
+	fs.writeFileSync(path.join(nodeDir, "uevent"), uevent);
+	const devicePath = path.join(dir, "hidraw42");
+	fs.writeFileSync(devicePath, "");
+	const pythonBin = path.join(dir, "python-stub");
+	fs.writeFileSync(pythonBin, `#!/bin/sh\nprintf '%s' '${outputHex}'\nexit 0\n`);
+	fs.chmodSync(pythonBin, 0o755);
+	return { devicePath, pythonBin, sysfsDir };
+}
 
 test("parseHidrawIdentity filters Sony 054c:0ce6/0df2 USB and BT", () => {
 	const usb = parseHidrawIdentity("HID_ID=0003:0000054C:00000CE6\nHID_NAME=DualSense Wireless Controller\nHID_PHYS=usb-0000:00:14.0-3/input3\n");
@@ -87,4 +106,52 @@ test("FixtureReplay cycles wire reports", () => {
 	assert.deepEqual(replay.next(), a);
 	assert.equal(replay.all().length, 50);
 	assert.throws(() => new FixtureReplay("", { isText: true }), /no reports/);
+});
+
+test("readFeature05 enforces 41-byte framing, report id and optional CRC", () => {
+	const fixtureHex = fs.readFileSync(fixture("calibration.hex"), "utf8").trim();
+	const fixtureBytes = fromHex(fixtureHex, "calibration");
+	const accepted = makeFeatureStub(fixtureHex);
+	const bytes = readFeature05(accepted.devicePath, {
+		pythonBin: accepted.pythonBin,
+		sysfsDir: accepted.sysfsDir,
+	});
+	assert.deepEqual([...bytes], [...fixtureBytes]);
+
+	const short = makeFeatureStub(toHex(fixtureBytes.subarray(0, 40)));
+	assert.throws(
+		() => readFeature05(short.devicePath, { pythonBin: short.pythonBin, sysfsDir: short.sysfsDir }),
+		/expected 41/,
+	);
+
+	const wrongIdBytes = Uint8Array.from(fixtureBytes);
+	wrongIdBytes[0] = 0x06;
+	const wrongId = makeFeatureStub(toHex(wrongIdBytes));
+	assert.throws(
+		() => readFeature05(wrongId.devicePath, { pythonBin: wrongId.pythonBin, sysfsDir: wrongId.sysfsDir }),
+		/report id 0x05/,
+	);
+
+	const usbPaddingBytes = Uint8Array.from(fixtureBytes);
+	for (let index = 37; index < 41; index++) usbPaddingBytes[index] = 0x5a;
+	const usbPadding = makeFeatureStub(toHex(usbPaddingBytes));
+	const normalized = readFeature05(usbPadding.devicePath, {
+		pythonBin: usbPadding.pythonBin,
+		sysfsDir: usbPadding.sysfsDir,
+	});
+	assert.deepEqual([...normalized], [...fixtureBytes]);
+
+	const withCrc = appendCrc32(PS_FEATURE_CRC_SEED, fixtureBytes.subarray(0, 37));
+	const validCrc = makeFeatureStub(toHex(withCrc), { bus: "0005" });
+	assert.deepEqual(
+		[...readFeature05(validCrc.devicePath, { pythonBin: validCrc.pythonBin, sysfsDir: validCrc.sysfsDir })],
+		[...withCrc],
+	);
+	const badCrcBytes = Uint8Array.from(withCrc);
+	badCrcBytes[40] ^= 0xff;
+	const badCrc = makeFeatureStub(toHex(badCrcBytes), { bus: "0005" });
+	assert.throws(
+		() => readFeature05(badCrc.devicePath, { pythonBin: badCrc.pythonBin, sysfsDir: badCrc.sysfsDir }),
+		/CRC mismatch/,
+	);
 });
