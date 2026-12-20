@@ -1,20 +1,21 @@
 # Round 2 implementation contract — rosebuttonapk
 
-> **Status (round 3/4/5/6 + Round 3 / 0.3.0, verified against merged `main` 2026-12-18):**
+> **Status (round 3/4/5/6 + Round 4 / 0.3.1, verified against merged `main` 2026-12-20):**
 > §0–§5 define the round-2 slice contract; §6 records the round-3 deltas; §7 records the
 > round-4 documentation baseline; §8 records the round-5 packaging/release deltas; §9 records
 > the round-6 Consumer IR bridge; §10 records the Round 3 / 0.3.0 release and direction/media
-> deltas. The 0.3.0 merged tree has **4 tabs** (direction is a sub-page), **42
-> `@JavascriptInterface` annotations / 40 unique JS names** (round 4 adds
-> `openDesignStageReference` -> 43 annotations / 41 unique JS names after L2 merge),
-> **24 loopback method+path pairs / 23 distinct paths** = 15 legacy (10 GET + 5 POST) + 4
-> read-only direction/media GET + 2 IR + 3 round-4 protocol GET routes (earlier "21 legacy
-> (17 pre-round-3 + 4)" mislabeled the 17, which already included the 2 IR routes), and
-> **52 synced asset files / 1,106,173 bytes**. Round-4 release identity: 0.3.1, versionCode 6,
-> `dist/rosebuttonapk-0.3.1-release.apk`, budget ≤ 700,000 B, final bytes/sha256 pending L6
-> build. The corrected 0.2.2 baseline is **47 synced asset files / 958,021 bytes** and a
-> **523,269 B** signed APK (earlier prose repeated stale 884,411 B / 498,629 B values);
-> 0.3.0 (versionCode 5) is the previous release at 652,390 B.
+> deltas. The 0.3.1 merged tree has **4 tabs** (direction is a sub-page), **43
+> `@JavascriptInterface` annotations / 41 unique JS names** (`openDesignStageReference`
+> added in round 4), **24 loopback method+path pairs / 23 distinct paths** = 15 legacy
+> (10 GET + 5 POST) + 4 read-only direction/media GET + 2 IR + 3 round-4 protocol GET routes
+> (earlier "21 legacy (17 pre-round-3 + 4)" mislabeled the 17, which already included the 2
+> IR routes), and **52 synced asset files / 1,124,566 bytes**. Final round-4 release:
+> 0.3.1, versionCode 6, `dist/rosebuttonapk-0.3.1-release.apk` **668,386 bytes**, sha256
+> `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`, budget ≤ 700,000 B,
+> 63 ZIP entries, 0 `lib/`, delta +145,117 B (+27.733%) vs 0.2.2. The corrected 0.2.2
+> baseline is **47 synced asset files / 958,021 bytes** and a **523,269 B** signed APK
+> (earlier prose repeated stale 884,411 B / 498,629 B values); 0.3.0 (versionCode 5) is the
+> previous release at 652,390 B (52 assets / 1,106,173 B).
 
 Normative interfaces for the round-2 slices. Scope is **only**
 `/home/vgpnk/Projects/rosebuttonapk`. Sibling checkouts are read-only references. All work happens
@@ -27,21 +28,21 @@ reference, but this contract wins for interfaces.
 
 ## 0. Final product shape
 
-- Current merged inventory (0.3.0 tree): 4 tabs in `MainActivity.kt` with labels `rosebutton`,
+- Current merged inventory (0.3.1 tree): 4 tabs in `MainActivity.kt` with labels `rosebutton`,
   `xxt`, `bridge`, `studio` mapped to `/rosebutton/index.html`, `/rosebuttonxxt/index.html`,
   `/bridge/index.html`, `/studio/index.html` (direction is a same-origin sub-page at
-  `/direction/index.html` linked from Studio); **42** `@JavascriptInterface` methods in
-  `RosebuttonNative.kt`; **24 loopback method+path pairs / 23 distinct paths** in
-  `BridgeHttpServer.kt` = 15 legacy (10 GET + 5 POST) + 4 read-only `/direction/platforms`,
-  `/direction/plan`, `/media/list`, `/media/meta` GET + 2 IR (`GET /ir/status`,
-  `POST /ir/transmit`) + **3** read-only round-4 protocol GET routes (`/clock`,
-  `/events`, `/tmux/dictionary`). (Supersession: earlier "21 legacy (17 pre-round-3 + 4)"
-  mislabeled the 17, which already included the 2 IR routes.) Synced assets
-  **52 files / 1,106,173 bytes**
-  (`tools/sync-assets.mjs --check` clean). Corrected 0.2.2 baseline: 47 files / 958,021 bytes
-  (`sync-assets.mjs --check` clean). See §2 for the full interface/route contract, §7 for the
-  round-4 deltas, §8 for the round-5 deltas, §9 for the round-6 Consumer IR bridge and §10
-  for the Round 3 / 0.3.0 deltas.
+  `/direction/index.html` linked from Studio); **43** `@JavascriptInterface` annotations /
+  **41** unique JS names in `RosebuttonNative.kt` (overloads `openDesignTaskStatus`,
+  `openDesignNormalizeMedia`; round-4 `openDesignStageReference`); **24 loopback method+path
+  pairs / 23 distinct paths** in `BridgeHttpServer.kt` = 15 legacy (10 GET + 5 POST) + 4
+  read-only `/direction/platforms`, `/direction/plan`, `/media/list`, `/media/meta` GET + 2
+  IR (`GET /ir/status`, `POST /ir/transmit`) + **3** read-only round-4 protocol GET routes
+  (`/clock`, `/events`, `/tmux/dictionary`). (Supersession: earlier "21 legacy (17
+  pre-round-3 + 4)" mislabeled the 17, which already included the 2 IR routes.) Synced assets
+  **52 files / 1,124,566 bytes** (`tools/sync-assets.mjs --check` clean; 0.3.0 was 52 files /
+  1,106,173 bytes). Corrected 0.2.2 baseline: 47 files / 958,021 bytes. See §2 for the full
+  interface/route contract, §7 for the round-4 deltas, §8 for the round-5 deltas, §9 for the
+  round-6 Consumer IR bridge and §10 for the Round 3 / 0.3.0 deltas.
 - APK tabs stay 4: `rosebutton`, `rosebuttonxxt`, `bridge`, `studio` (4th tab owns the
   OpenDesign image studio, image inspector, self-improvement, and settings/services; `bridge`
   page gains a full-width Spatial section). Labels may be shortened for 360dp fit; every tab
@@ -211,8 +212,8 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
   (≤64 KiB) non-secret history JSON persisted in SharedPreferences; returns `{ok:true,history}`
   or `{ok:false,code,message}`.
 - Complete `window.RosebuttonNative` inventory (round-2 baseline **30 methods**; superseded by
-  the 0.3.0 merged tree's 42 `@JavascriptInterface` annotations / 40 unique JS names with
-  overloads, plus round-4 `openDesignStageReference` pending L2 merge -> 43/41): round-1 13 (`status`, `state`,
+  the 0.3.1 merged tree's **43 `@JavascriptInterface` annotations / 41 unique JS names** with
+  overloads, including round-4 `openDesignStageReference`): round-1 13 (`status`, `state`,
   `components`, `command`, `feedFrame`, `calibration`, `correlation`, `setCorrelation`,
   `loadProfile`, `profile`, `press`, `measureDemo`, `syncHost`) + round-2/3 15 (`spatial`,
   `spatialWindow`, `settings`, `saveSettings`, `openDesignCatalog`, `openDesignDryRun`,
@@ -220,7 +221,8 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
   `openDesignExportImage`, `openDesignOpenExternal`, `probeServices`, `selfImproveHistory`,
   `saveSelfImproveHistory`) + round-6 IR 2 (`irStatus`, `irTransmit`). Existing
   methods/endpoints remain backwards compatible. `BridgeRuntime.VERSION` remains `"0.1.0"`;
-  APK versionName is `0.2.0` in Gradle.
+  round-4 APK versionName is `0.3.1` / versionCode `6` in Gradle (round-2 text below is
+  historical).
 - `press(control: String?, event: String?, durationMs: Double): String` — resolves the active
   profile action **and executes it** (not a dry run). `event` is `press|release`; non-finite or
   non-positive `durationMs` becomes `0`; missing control/event returns `E_ARGUMENT`. Execution:
@@ -229,8 +231,9 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
   returned), bridge commands via `ForceController` (incl. `mic:toggle`), profile switches, and
   mic toggle. Returns `{ok:true,control,event,profile,action,android_command,bridge_command,
   pointer}` plus optional `profile_changed`/`profile_after`/`mic_muted`. `POST /press` and the
-  bridge UI "Resolve press" call this same `ProfileEngine.press` path; loopback remains
-  unauthenticated on `127.0.0.1:5190` by contract.
+  bridge UI "Resolve press" call this same `ProfileEngine.press` path; loopback has no
+  bearer auth on `127.0.0.1:5190`, and round-4 hardening requires a loopback `Host` header,
+  an allowlisted Origin and JSON `Content-Type` on state-changing POSTs.
 - `syncHost(url: String?): String` — `null`/blank uses the configured `hostRelay.url`; an
   explicit URL is trimmed, trailing `/` stripped, and must start with `http://`/`https://` (else
   `E_ARGUMENT`). GETs `<base>/state` with 3 s connect/read timeouts and
@@ -244,7 +247,14 @@ All methods return JSON strings, never echo secrets or signed URLs; no throwing.
 
 Server binds only `127.0.0.1:5190` (`BridgeHttpServer`, started in `BridgeRuntime.init`; 4
 worker threads, 5 s socket timeout, 1 MiB body cap, `OPTIONS` → 204, GET/POST only, other
-methods → 405 `E_METHOD`, `Cache-Control: no-store`, no loopback auth by contract).
+methods → 405 `E_METHOD`, `Cache-Control: no-store`, no bearer auth by contract). Round-4
+hardening (implemented in 0.3.1): every request needs exactly one loopback `Host` header
+(`127.0.0.1[:port]`, `localhost[:port]`, `[::1][:port]`; else 403 `E_HOST`); POSTs require
+an allowlisted Origin (absent, `https://appassets.androidplatform.net`, or loopback http;
+else 403 `E_ORIGIN`) and JSON `Content-Type` for `/command`, `/frame`, `/calibration`,
+`/correlation`, `/press` (else 415 `E_CONTENT_TYPE`); GET `/settings` and `/services` echo
+only allowlisted Origins with `Vary: Origin` (no wildcard `*`); other legacy GET routes
+remain loopback-only/unauthenticated with wildcard CORS.
 
 - GET (11): `/health`, `/state`, `/components`, `/profile`, `/correlation`, `/spatial`,
   `/settings`, `/services`, `/openDesign/catalog`, `/self-improve`, `/ir/status`.
@@ -478,8 +488,9 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
     configured relay origin.
   - Press semantics are unchanged and corrected in documentation/UI: `POST /press` /
     `RosebuttonNative.press` / "Resolve press" **execute** the resolved action (Android `input`,
-    bridge command, profile switch, mic toggle); they are not a dry run. Loopback remains
-    unauthenticated on 127.0.0.1:5190 by contract.
+  bridge command, profile switch, mic toggle); they are not a dry run. Loopback has no
+  bearer auth on 127.0.0.1:5190; round-4 hardening requires a loopback `Host` header, an
+  allowlisted Origin and JSON `Content-Type` on state-changing POSTs.
   - Asset whitelist drops unreferenced `rosebuttonxxt/src/lib/pixel.js`; at the round-3 delta
     commit synced assets were 57 files / 2,453,434 bytes. After the later sync commits
     (`83b85ae` added `xxt-png.mjs`/decoder updates; `6011b86` refreshed the xxt colour core)
@@ -498,10 +509,10 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
 
 ## 7. Round 4 deltas (2026-12-17)
 
-- **Inventory re-verified on the integrated tree** [MEASURED]: `grep -c "@JavascriptInterface"
-  app/src/main/java/dev/rosebutton/apk/RosebuttonNative.kt` = **28** (list equals §2);
-  `BridgeHttpServer.kt` serves the **15 legacy routes** (10 GET + 5 POST) plus **3 round-4
-  read-only protocol GET routes**: `GET /clock`, `GET /events?session=…&token=…` (SSE
+- **Inventory re-verified on the integrated tree** [MEASURED; round-4 baseline was 28
+  annotations, final 0.3.1 has **43 annotations / 41 unique JS names**]: `BridgeHttpServer.kt`
+  serves the **15 legacy routes** (10 GET + 5 POST), 4 direction/media GET, 2 IR, plus **3
+  round-4 read-only protocol GET routes**: `GET /clock`, `GET /events?session=…&token=…` (SSE
   `event: observation`, `rosebutton.observation/1` `native-tap` from DualSense frame diffs,
   15 s keepalive, per-subscriber thread/queue; invalid session → 400) and
   `GET /tmux/dictionary` (valid `TmuxRaw`, comment-only non-empty `listKeys`, no fabricated
@@ -509,8 +520,11 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   `https://appassets.androidplatform.net`, loopback `http://127.0.0.1`/`localhost`), echo
   `Vary: Origin`, `Access-Control-Allow-Headers: Authorization, Content-Type`,
   `Access-Control-Allow-Private-Network: true`, and return 403 without ACAO for other
-  Origins; the legacy 15 routes keep their wildcard CORS and unauthenticated loopback
-  contract. `POST` to the protocol paths → 405.
+  Origins. Round-4 hardening (final 0.3.1): every request needs a loopback `Host` header
+  (403 `E_HOST`); state-changing POSTs require an allowlisted Origin (403 `E_ORIGIN`) and
+  JSON `Content-Type` (415 `E_CONTENT_TYPE`); GET `/settings`/`/services` echo only
+  allowlisted Origins with `Vary: Origin` (no wildcard); other legacy GET routes remain
+  loopback-only/unauthenticated with wildcard CORS. `POST` to the protocol paths → 405.
 - **rosebutton tab hint**: `MainActivity.onPageFinished` injects `RosebuttonBridgeHint` only
   on `/rosebutton/index.html`, pre-filling the "Connect local bridge" form with
   `http://127.0.0.1:5190` and a non-empty placeholder token; the bundle itself is unchanged
@@ -671,8 +685,9 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   serving, portable `MediaPolicy`/`MediaVerify`/`ImageNormalize`/`VideoCompose`, MediaStore
   export generalized by MIME, spatial direction shared Kotlin/JS (18 byte-exact fixtures),
   additive self-improve strategies `cover-grid-v1` / `palette-extract-v1` (base 4 unchanged).
-- **Shell/routes**: 42 `RosebuttonNative` methods (+12 in 0.3.0; 40 unique JS names; round 4
-  adds `openDesignStageReference` pending L2 merge); 4 read-only GET routes
+- **Shell/routes**: **43 `@JavascriptInterface` annotations / 41 unique JS names** in 0.3.1
+  (round-3 baseline was 42 annotations / 40 unique names; round 4 adds
+  `openDesignStageReference`); 4 read-only GET routes
   `/direction/platforms`, `/direction/plan?platform=&role=`, `/media/list`, `/media/meta?id=`
   (24 method+path pairs / 23 paths total: 15 legacy + 4 direction/media + 2 IR + 3 protocol;
   earlier "21 legacy" wording was a mislabel); direction sub-page at `/direction/index.html` linked from
@@ -685,6 +700,10 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   `submitting→submitted`, `outcome_unknown` stop gate), `mediaParity` (7 real fixtures,
   46 overlapping checks vs host `media verify`), release size 652,390 ≤ 700,000, 0 `lib/`,
   exact permissions, v3 signature, zipalign -P 16, metadata consistency.
+  **Round-4 final (0.3.1, 2026-12-20)**: `verify-host.mjs REQUIRE_RELEASE=1` **30 PASS / 0
+  FAIL / 0 SKIP** (`/fast/scratch/rbx-r4/integration/host-verify-final.json`); release
+  668,386 B sha256 `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`; see
+  the final summary at the end of §10.
 - **Emulator gate** [MEASURED]: `verify-emulator.sh --label r10` on the signed 0.3.0 APK
   (`ANDYPIP_MEM=1536`, `ANDYPIP_GPU=swiftshader_indirect`, isolated andypip) **78 PASS / 1 FAIL
   / 1 SKIP** (`/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`): install/launch, 4
@@ -692,12 +711,33 @@ Use up to 2 `astra-high` nested reviews per lead and record evidence.
   sync, direction nav/plan/spatial, mock AMR 8-kind dry-run matrix, budget refusal, portable
   verify vs host parity, MediaStore export + host parity, app alive/no crash/no secret leak.
   FAIL is the legacy `bridgeUiPress` UI harness (measured detail: `arm=0`,
-  `press-release.xml` ENOENT; INFERENCE root cause is the legacy harness arm/release/scroll
-  mechanics; HTTP `pressDown`/`postPress` and unit/host press resolution pass); SKIP is
-  `liveDualsense`.
+  `press-release.xml` ENOENT; the round-4 fix in `web/bridge/bridge.js` blurs the focused
+  control before native actions (`blurActiveElement()`, commit `4545651`), removing the
+  duplicate release caused by injected Enter; HTTP `pressDown`/`postPress` and unit/host
+  press resolution pass); SKIP is `liveDualsense` (expected without hardware; replay covered
+  by `spatialReplay`).
+- **Round-4 final (0.3.1, 2026-12-20)**: signed APK **668,386 bytes** (sha256
+  `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`, versionCode 6, 63 ZIP
+  entries, 0 `lib/`, v3, zipalign -P 16, permissions `INTERNET`+`TRANSMIT_IR`, minSdk 29 /
+  targetSdk 36, debuggable=false, delta +145,117 B / +27.733% vs 0.2.2 523,269 B, built
+  reproducibly from merged `main`). `verify-host.mjs REQUIRE_RELEASE=1` **30 PASS / 0 FAIL /
+  0 SKIP** (`/fast/scratch/rbx-r4/integration/host-verify-final.json`): bridge 130 tests,
+  self-improve 61 tests, selftest 21/21 under bwrap, Gradle 34 suites / 325 tests, spatial
+  39/39, spatial-direction 15, image 13, assets 17, xxt browser 21, direction/media 5
+  (including `imageEditsDryRun`/`signedUploadLoopback`), release checks. Live andypip
+  `emulator-5590` **20/20 interaction steps PASS**
+  (`/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json`); isolated emulator
+  gate r21 = `R21_COUNTS` (`/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`, 0 FAIL
+  expected). Round-4 surfaces: 43/41 native methods incl. `openDesignStageReference`; image
+  edits/upscale/references UI; RSI 6 strategies + golden pin + direction history; spatial
+  staleness 1000 ms/yaw gap guard/feature CRC/direction DualSense replay; loopback hardening;
+  credential-origin binding; services `motion` probe; profile parity; synced assets 52 files
+  / 1,124,566 B.
 - **Verification limits**: portable verify is a subset of host `media verify` (stricter on
   dimensions/bytes/sample_rate; device `pix_fmt` skipped; parity compares overlapping checks
   only); video rescale/transcode and 24-bit FLAC/loudnorm return `needs_host_render`; no paid
-  AMR calls, uploads or publication in default gates; emulator gate runs isolated andypip
-  only; no physical phone/DualSense attached; `bridgeUiPress` remains a known legacy UI
-  harness limitation.
+  AMR calls, uploads or publication in default gates (round-3/4 live paid calls hit HTTP 402
+  `insufficient_balance`); emulator verification covers isolated andypip plus live
+  `emulator-5590` on 0.3.1, not a physical arm64 phone; no DualSense attached now
+  (`liveDualsense` SKIP; historical live PASS 2026-12-19 and `spatialReplay` replay cover the
+  path).

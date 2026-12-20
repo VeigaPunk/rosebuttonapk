@@ -4,13 +4,13 @@ Owner: the coordinating parent. Slices implement against this file; they do not 
 Source of truth for byte layouts: `/home/vgpnk/Projects/rosebutton/docs/recon/07-dualsense-reports.md`
 and `/home/vgpnk/Projects/rosebutton/src/capture/hid/dualsense.ts`.
 
-> **Status (round 3/4/5/6 + Round 3 / 0.3.0, verified against merged `main` 2026-12-18):** this
+> **Status (round 3/4/5/6 + Round 4 / 0.3.1, verified against merged `main` 2026-12-20):** this
 > file is the round-1 v1 baseline. Round-2 additions and later deltas live in
 > [`docs/CONTRACT-ROUND2.md`](docs/CONTRACT-ROUND2.md) (§0–§10). The Android APK section below is
 > updated to the current merged tree: **4 tabs** (direction is a same-origin sub-page linked from
-> Studio), **42 `@JavascriptInterface` annotations / 40 unique JS names** at base (round 4 adds
-> `openDesignStageReference` -> 43 annotations / 41 unique JS names after L2 merge; supersedes
-> older 28/30/42 counts below), **24 loopback method+path pairs / 23 distinct paths** = 15
+> Studio), **43 `@JavascriptInterface` annotations / 41 unique JS names** (round 4 adds
+> `openDesignStageReference`; supersedes older 28/30/42 counts below), **24 loopback
+> method+path pairs / 23 distinct paths** = 15
 > legacy (10 GET + 5 POST) + 4 read-only `/direction/*` / `/media/*` GET routes + 2 IR
 > (`GET /ir/status`, `POST /ir/transmit`) + **3 protocol GET routes** (`/clock`, `/events`,
 > `/tmux/dictionary`); supersedes the "21 legacy" wording below and in
@@ -462,8 +462,9 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     logged and still returned), bridge commands are applied through `ForceController` (incl.
     `mic:toggle`), profile switches change the active profile, and `mic` actions toggle the
     output mic-mute state. `POST /press` and the bridge UI "Resolve press" call the same
-    `ProfileEngine.press` path. It is not a dry run; loopback remains unauthenticated on
-    `127.0.0.1:5190` by contract.
+    `ProfileEngine.press` path. It is not a dry run; loopback has no bearer auth on
+    `127.0.0.1:5190`, but round-4 hardening requires a loopback `Host` header, an allowlisted
+    Origin and JSON `Content-Type` on state-changing POSTs (including `/press`).
   - `syncHost(url?)`: `null`/blank uses the configured `hostRelay.url`; otherwise the trimmed,
     trailing-slash-stripped URL must start with `http://` or `https://` (else
     `{ok:false,code:"E_ARGUMENT",...}`). GETs `<base>/state` with 3 s connect/read timeouts and
@@ -483,27 +484,39 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     `hostRelay.token` are **write-only secrets**: stored encrypted with Android KeyStore
     AES-256-GCM (`AndroidSettingsBackend`), omitted/`null` on save keeps the stored value, `""`
     clears it, and responses/logs/HTTP never echo them — only `hasApiKey` / `hasToken` booleans
-    and the sanitized non-secret fields are returned.
+    and the sanitized non-secret fields are returned. Round-4 credential-origin binding clears
+    the stored API key when `openDesign.baseUrl` origin changes and the relay token when
+    `hostRelay.url` origin changes, fail-closed, returning `secretCleared`/`ok`; tokens are
+    sent only to the configured origin.
   - Self-improvement: `selfImproveHistory()` / `saveSelfImproveHistory(json)` persist bounded
     (≤64 KiB, `rosebutton.selfimprove` SharedPreferences) non-secret history. The bundled engine
     (`web/self-improve/engine.mjs`, synced to `assets/self-improve/engine.mjs`) evaluates
-    **four frozen strategies** — `color-memo-v1` (target `color`), `pixel-cache-v1` (target
-    `pixel`), `pixel-slice-v1` (target `pixel`) and `pixel-sextet-v1` (target `pixel`, round 4)
-    — against canonical-JSON/SHA-256 guards, mutation-safety/tamper checks and a 5% noise margin
-    (rounds ≤4). The colour guard corpus is **77 texts** plus 5 `fromRgba8` cases; host golden
-    digest `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`, canonical bytes
-    `506724`.
+    **six frozen strategies** — base `color-memo-v1` (target `color`), `pixel-cache-v1`,
+    `pixel-slice-v1`, `pixel-sextet-v1` (target `pixel`) plus extended `cover-grid-v1` and
+    `palette-extract-v1` — against canonical-JSON/SHA-256 guards, mutation-safety/tamper checks,
+    a committed colour golden pin and a 5% noise margin (rounds ≤4, ≤6 with extended fixtures).
+    The colour guard corpus is **77 texts** plus 5 `fromRgba8` cases; host golden digest
+    `94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35`, canonical bytes `506724`.
+    Studio and Direction persist bounded native history (`si-history`/`si-storage`).
 - Native loopback HTTP server on `127.0.0.1:5190` (`BridgeHttpServer`, started in
   `BridgeRuntime.init`; 4 worker threads, 5 s socket timeout, 1 MiB body cap, `OPTIONS` → 204,
-  no loopback auth by contract, `Cache-Control: no-store`, CORS `*`; GET/POST only, other
-  methods → 405 `E_METHOD`). **15 endpoints**:
+  no bearer auth by contract, `Cache-Control: no-store`; GET/POST only, other methods → 405
+  `E_METHOD`). Round-4 hardening: every request must carry exactly one loopback `Host` header
+  (`127.0.0.1[:port]`, `localhost[:port]`, `[::1][:port]`; else 403 `E_HOST`); state-changing
+  POSTs require an allowlisted Origin (absent, `https://appassets.androidplatform.net`, or
+  loopback http; else 403 `E_ORIGIN`) and JSON `Content-Type` (else 415 `E_CONTENT_TYPE`);
+  GET `/settings` and `/services` echo only allowlisted Origins with `Vary: Origin` (no
+  wildcard `*`); other legacy GET routes remain loopback-only/unauthenticated with wildcard
+  CORS. WebView `shouldInterceptRequest` exempts exact `http://127.0.0.1:5190/...` and
+  `http://localhost:5190/...` (GET/POST/HEAD/OPTIONS) with
+  `MIXED_CONTENT_COMPATIBILITY_MODE`. **15 endpoints**:
   - GET (10): `/health`, `/state`, `/components`, `/profile`, `/correlation`,
     `/spatial` (optional `?window_ms=N`, alias `?windowMs=N`: positive numeric window rounded and
     clamped to 20..2000 ms; plain GET uses the 200 ms default; non-numeric/non-finite/non-positive
     -> 400 `E_ARGUMENT`), `/settings` (sanitized), `/services`, `/openDesign/catalog`
     (offline bundled catalog), `/self-improve` (history).
-  - POST (5): `/command` (text/plain or JSON `{command}`), `/frame` (hex or JSON
-    `{hex}`/`{reportId,payload}`), `/calibration` (hex or JSON `{hex}`), `/correlation` (JSON),
+  - POST (5, JSON `Content-Type` required): `/command` (JSON `{command}`), `/frame` (JSON
+    `{hex}`/`{reportId,payload}`), `/calibration` (JSON `{hex}`), `/correlation` (JSON),
     `/press` (JSON `{control,event,duration_ms}` or `durationMs` — resolves **and executes** the
     action).
   - POST to the 5 GET-only round-2 paths (`/spatial`, `/settings`, `/services`,
@@ -511,11 +524,12 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     round-1 GET-only paths (`/health`, `/state`, `/components`, `/profile`) → 404 `E_NOT_FOUND`.
     No HTTP routes for secret writes, paid OpenDesign submit/task/export/external opens,
     `selfImproveHistory` save, or `spatialWindow` other than the `/spatial` query.
-  - Round-4 read-only host-bridge protocol GET routes (separate Origin policy: no Origin,
+  - Round-4 read-only host-bridge protocol GET routes (separate strict Origin policy: no Origin,
     `https://appassets.androidplatform.net` or loopback http Origin only; echoed with
     `Vary: Origin`, `Access-Control-Allow-Headers: Authorization, Content-Type`,
-    `Access-Control-Allow-Private-Network: true`; other Origins 403 without ACAO; legacy 15
-    routes keep wildcard CORS): `/clock` (clock JSON), `/events?session=…&token=…` (SSE
+    `Access-Control-Allow-Private-Network: true`; other Origins 403 without ACAO; legacy GET
+    routes stay loopback-only/unauthenticated with wildcard CORS, while POSTs and
+    `/settings`/`/services` follow the round-4 hardening above): `/clock` (clock JSON), `/events?session=…&token=…` (SSE
     `event: observation`, `rosebutton.observation/1` `native-tap`, 15 s keepalive, per-subscriber
     thread/queue, invalid session 400), `/tmux/dictionary` (valid `TmuxRaw`, comment-only
     non-empty `listKeys`). `POST` to these paths → 405. `MainActivity.onPageFinished` injects
@@ -540,11 +554,10 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     generated `models-data.js` (28-model all-kind catalog); `direction`: `web/direction/{index.html,
     direction.js,direction.css,platforms.json}` plus generated `platforms-data.js`;
     `self-improve`: only `web/self-improve/engine.mjs`; `profiles`: `profiles/android.toml`.
-  - Synced tree (0.3.0): **52 files / 1,106,173 bytes** (`node tools/sync-assets.mjs --check`
-    clean). Round-4 `tools/sync-assets.mjs` additionally strips trailing `sourceMappingURL`
-    comments and behavior-safe CSS/HTML comments (expected 52 files / 1,101,650 B before L3
-    web additions); `app/src/main/assets/**` is intentionally not committed by L5 and must be
-    resynced after L3 web changes land (parent/L3 handles resync, then update counts/hashes).
+  - Synced tree (round-4 / 0.3.1): **52 files / 1,124,566 bytes** (`node tools/sync-assets.mjs --check`
+    clean; round-4 `tools/sync-assets.mjs` strips trailing `sourceMappingURL` comments and
+    behavior-safe CSS/HTML comments, then L3 web additions were synced; the 0.3.0 tree was
+    52 files / 1,106,173 bytes).
     Corrected 0.2.2 baseline: **47 files / 958,021 bytes** (earlier docs repeated stale
     884,411 bytes; round-4 recorded 48 files / 1,295,942 bytes and post-tag sync 1,299,484
     bytes; round-3 base was 58 files / 2,469,308 bytes; icon font subset to 54 PUA glyphs, xxt
@@ -647,15 +660,32 @@ no su); `bridge_command` is the bridge command string for bridge/rumble actions;
   `/health`/`/state`/`/frame`/`/command`/`/spatial`/`/settings`/`/services`/
   `/openDesign/catalog`/`/self-improve`/`/direction/platforms`/`/direction/plan`/`/media/list`/
   `/media/meta` respond, profile resolution works, screenshots saved under
-  `/fast/scratch/rbx-r3/evidence/`.
-- Round 4 (0.3.1, versionCode 6) release identity: `dist/rosebuttonapk-0.3.1-release.apk`
-  (+ `.sha256` / `.json`), budget ≤ 700,000 B; final bytes/sha256 **pending L6 release build**
-  (do not invent). Build/command update: `node tools/package-release.mjs` now targets 0.3.1.
-  Round-4 host gate (`verify-host.mjs`) runs **30 checks** (baseline 26 plus `assetsVerify`,
-  `xxtBrowserVerify`, `imageEditsDryRun`, `signedUploadLoopback`; selftest runs
-  `--require-isolation`); `verify-image.mjs` runs **13 checks**, `verify-direction-media.mjs`
-  **5 checks** (adds explicit `/images/edits` dry-run + signed-PUT upload loopback),
-  `verify-assets.mjs` 17, `verify-xxt-browser.mjs` 21.
+  `/fast/scratch/rbx-r4/evidence/` (gate defaults now `rbx-r4`).
+- Round 4 (0.3.1, versionCode 6) release gate [MEASURED 2026-12-20]: signed APK
+  `dist/rosebuttonapk-0.3.1-release.apk` **668,386 bytes** (sha256
+  `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`, budget ≤ 700,000 B,
+  headroom 31,614 B, delta +145,117 B / +27.733% vs 0.2.2 523,269 B; 63 ZIP entries, 0 `lib/`,
+  v3 signature, `zipalign -P 16`, permissions `INTERNET`+`TRANSMIT_IR`, minSdk 29 / targetSdk 36,
+  debuggable=false; built reproducibly from merged `main` with the same sha256 as the L6 build).
+  `verify-host.mjs REQUIRE_RELEASE=1` **30 PASS / 0 FAIL / 0 SKIP**
+  (`/fast/scratch/rbx-r4/integration/host-verify-final.json`: bridge 130 tests, self-improve 61
+  tests, selftest **21/21** under bwrap `--require-isolation`, Gradle 34 suites / **325 tests**,
+  fixtures 40, spatial 39/39, spatial-direction 15, image 13, assets 17, xxt browser 21,
+  direction/media 5 incl. `imageEditsDryRun`/`signedUploadLoopback`, release checks).
+  Live andypip `emulator-5590` (0.3.1 installed over 0.3.0, sha match) **20/20 interaction steps
+  PASS** (`/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json`); isolated
+  emulator gate r21 = `R21_COUNTS` (`/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`,
+  0 FAIL expected; `liveDualsense` SKIP acceptable without hardware, replay covered by
+  `spatialReplay`). `bridgeUiPress` root cause/fix: injected Enter from `android:key:enter`
+  re-activated the focused `press-run` button, producing a duplicate release with null action;
+  fixed by `blurActiveElement()` before native actions in `web/bridge/bridge.js` (commit
+  `4545651`), gate stays strict and now passes. Round-4 implemented surfaces: 43/41 native
+  methods incl. `openDesignStageReference`; image edits/upscale/refs UI (`gen-edit-toggle`,
+  `gen-ref-file`, `gen-ref-list`, `gen-mask-file`, `gen-markup-file`, `gen-task`); RSI 6
+  strategies + golden pin + direction history; spatial staleness 1000 ms, yaw gap guard,
+  feature CRC, direction DualSense replay; loopback hardening; credential-origin binding;
+  services `motion` probe (6 probes); profile parity; `verify-image.mjs` 13 checks,
+  `verify-direction-media.mjs` 5 checks, `verify-assets.mjs` 17, `verify-xxt-browser.mjs` 21.
 - Round 3 (0.3.0) previous release gate [MEASURED 2026-12-18]: signed APK **652,390 bytes** (sha256
   `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`, versionCode 5, 63 ZIP
   entries, 0 `lib/`, permissions INTERNET+TRANSMIT_IR, v3, zipalign -P 16, debuggable=false,

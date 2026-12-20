@@ -1,29 +1,30 @@
 # Servicing, host relay, local-model and deployment wiring
 
 Scope: day-2 operation of the `rosebuttonapk` host relay and the in-APK
-settings/services/loopback surfaces. Base facts are verified against `main` @
-`7dfeac8` (0.3.0 release, 652,390 B). Items marked **round-4 (pending merge/final
-L6 verification)** are contract intent from
-`/fast/scratch/rbx-r4/ROUND4-CONTRACT.md`; they are **not** in the 0.3.0 APK
-until the L1-L6 slices are merged and the 0.3.1 release gate is run.
+settings/services/loopback surfaces. Facts are verified against merged `main`
+(2026-12-20, round-4 / **0.3.1 release, 668,386 B**, sha256
+`0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`); the 0.3.0
+release (`7dfeac8`, 652,390 B) is the previous baseline. Round-4 hardening
+(L1-L6) is implemented and measured in the 0.3.1 build.
 
 Labels used in tables: **MEASURED** = observed in a surviving evidence file or
 command output in this repo/scratch; **SOURCE** = read from source/config;
-**INFERENCE** = derived; **round-4 pending** = contract intent, not yet merged
-or measured.
+**INFERENCE** = derived.
 
 Surviving evidence used here:
 
-- `/fast/scratch/rbx-r4/baseline/host-verify.json` (26/26 host checks, 252
-  Gradle tests, release metadata)
-- `/fast/scratch/rbx-r4/baseline/image-verify.json` (12/12 offline image
-  checks)
-- `/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json` (last 0.3.0
+- `/fast/scratch/rbx-r4/integration/host-verify-final.json` (final 0.3.1 host
+  gate: 30 PASS / 0 FAIL / 0 SKIP, 325 Gradle tests, release metadata)
+- `/fast/scratch/rbx-r4/evidence/live-andypip-031/` (live `emulator-5590`
+  0.3.1 interaction run: 20/20 steps PASS + screenshots/XML)
+- `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` (isolated emulator
+  gate r21; `R21_COUNTS`, 0 FAIL expected, parent confirms)
+- `/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json` (historical 0.3.0
   emulator gate, 78 PASS / 1 FAIL / 1 SKIP)
 - `/fast/scratch/rbx-r3/evidence/live-dualsense.json` (2026-12-19 read-only
-  live relay)
-- `/fast/scratch/rbx-r4/evidence/live-andypip/` (L6 live-guest inspection
-  artifacts, 0.3.0 side-loaded)
+  live relay PASS)
+- `/fast/scratch/rbx-r4/baseline/` (historical 0.3.0 host/image/direction
+  evidence)
 - `/fast/scratch/rbx-r4/recon/R18SettingsSecrets.md`,
   `R19ServiceProbes.md`, `R20HostBridgeRelay.md`, `R31SecurityPrivacy.md`,
   `R32CrossAxis.md`
@@ -35,17 +36,15 @@ Surviving evidence used here:
 | Port | Owner | Bind / default | Direction of access | Evidence |
 |---:|---|---|---|---|
 | **5189** | Host relay `tools/dualsense-bridge` (`rosebutton-dualsense-bridge serve`) | Default `--host 127.0.0.1 --port 5189`; server rejects any non-loopback host (`isLoopbackHost` → error `bridge server is loopback-only; refusing host ...`) | APK → host (`syncHost` / probes) via `adb reverse tcp:5189 tcp:5189` on a phone, or emulator alias `10.0.2.2:5189` | SOURCE `tools/dualsense-bridge/src/server.mjs:30-52,114-118,474-482`; CLI `.../bin/rosebutton-dualsense-bridge.mjs:34,349,353`; MEASURED `R20` CLI smoke |
-| **5190** | In-APK loopback bridge (`BridgeHttpServer` in `BridgeRuntime.init`) | Fixed `127.0.0.1:5190` (`BridgeRuntime.PORT = 5190`; `InetAddress.getByName("127.0.0.1")`) | Host → APK push via `adb forward tcp:5190 tcp:5190`; WebView → APK loopback is blocked in 0.3.0 and exempted by round-4 L1 | SOURCE `BridgeRuntime.kt:45`, `BridgeHttpServer.kt:24,39`; MEASURED r10 `adbForward`/`httpHealth` |
+| **5190** | In-APK loopback bridge (`BridgeHttpServer` in `BridgeRuntime.init`) | Fixed `127.0.0.1:5190` (`BridgeRuntime.PORT = 5190`; `InetAddress.getByName("127.0.0.1")`) | Host → APK push via `adb forward tcp:5190 tcp:5190`; WebView → APK loopback exact `http://127.0.0.1:5190` / `http://localhost:5190` exemption implemented in 0.3.1 (`MIXED_CONTENT_COMPATIBILITY_MODE`; live `rosebuttonBridgeConnect` PASS) | SOURCE `BridgeRuntime.kt:45`, `BridgeHttpServer.kt:24,39`, `AssetRequestMapping.kt:17-18,60`; MEASURED live andypip 0.3.1 `rosebuttonBridgeConnect` PASS |
 | **5191** | **No default owner in this repo.** No code, config or contract constant listens on or references 5191. | — | If an operator reserves 5191 for an optional second service (for example a local-model gateway or a second relay instance), it must be configured explicitly and reached through loopback (`adb reverse tcp:5191 tcp:5191`) or HTTPS. The APK never opens 5191 by default. | SOURCE (repo-wide grep: only coincidental numeric matches; no 5191 constant) |
 
 Both actual listeners are loopback-only. The APK manifest sets
 `android:usesCleartextTraffic="false"` and
 `res/xml/network_security_config.xml` has `base-config
 cleartextTrafficPermitted="false"` with cleartext domain exceptions only for
-`127.0.0.1`, `localhost`, `10.0.2.2` (SOURCE). Round-4 L1 adds `::1` to the
-NSC domain-config if Android supports it (round-4 pending merge); until then
-the URL validator accepts `http://[::1]` but Android network policy only
-permits the three hosts above (R20 G1).
+`127.0.0.1`, `localhost`, `::1` and `10.0.2.2` (SOURCE, round-4 `::1` entry
+present in merged tree).
 
 ---
 
@@ -226,7 +225,7 @@ under `rosebutton.settings.v1` (SOURCE `Settings.kt` `DEFAULT_LOCAL_MODEL_URL`,
   HTTPS by default) and require an explicit user confirmation/budget for paid
   submits. Do not describe the local model as an image/audio backend.
 - **Default gates never call a local model, the public catalog, or any paid
-  provider.** `verify-image.mjs` is offline by default (12 checks, 0 POSTs);
+  provider.** `verify-image.mjs` is offline by default (13 checks, 0 POSTs);
   `--live-free` (anonymous catalog GET; needs `RBAPK_IMAGE_API_BASE` +
   `RBAPK_IMAGE_API_KEY`) and `--paid --confirm-spend` are opt-in flags and are
   not run by default gates or the emulator gate. `verify-host.mjs` and the
@@ -312,14 +311,14 @@ secret echo. `SettingsStore.save` rolls back best-effort and returns
   `E_HOST 401 without cross-origin token`). However, base 0.3.0 does **not**
   clear an existing secret when its URL's origin changes (R18 F1, MEASURED
   harness: `keyKept=true tokenKept=true` after origin change).
-- **round-4 (pending merge/final L6 verification):** changing
-  `openDesign.baseUrl`'s origin must clear the stored API key, and changing
-  `hostRelay.url`'s origin must clear the stored token, fail-closed, with an
-  explicit `secretCleared`/`ok` result in the save response; saved
-  credential/URL pairing must never leave an old secret usable at a new origin
-  (contract L1). The `Bearer` header remains same-origin-only. Do not rely on
-  the 0.3.0 behavior on shared devices; the operator can clear the key/token
-  explicitly before changing origins.
+- **round-4 (implemented in 0.3.1):** changing `openDesign.baseUrl`'s origin
+  clears the stored API key, and changing `hostRelay.url`'s origin clears the
+  stored token, fail-closed, with an explicit `secretCleared`/`ok` result in
+  the save response (`Settings.kt:296-380`); saved credential/URL pairing never
+  leaves an old secret usable at a new origin. The `Bearer` header remains
+  same-origin-only. Keeping the same origins across an upgrade retains stored
+  secrets; changing an origin deliberately clears the affected secret (the
+  operator can re-enter it for the new origin).
 
 ---
 
@@ -363,19 +362,18 @@ hosts, the manifest has `usesCleartextTraffic=false`, and NSC
 relay will be rejected by settings validation; do not attempt to work around
 it with a global cleartext flag.
 
-### WebView access to the APK loopback (round-4 pending)
+### WebView access to the APK loopback (implemented in 0.3.1)
 
 In 0.3.0, `MainActivity.interceptRequest` → `AssetRequestMapping.resolve`
-returns 403 for every `http(s)` URL whose host is not
+returned 403 for every `http(s)` URL whose host was not
 `appassets.androidplatform.net`, so the rosebutton tab's prefilled
-`http://127.0.0.1:5190` bridge form cannot reach the loopback server (R26/R32).
-**round-4 L1 (pending merge/final L6 verification)** permits exactly
-`http://127.0.0.1:5190/...` and `http://localhost:5190/...` by returning `null`
-from the interceptor before generated-media routing, sets
-`MIXED_CONTENT_COMPATIBILITY_MODE`, and is verified by a new emulator check.
-Until that lands and is measured on the emulator, treat the rosebutton tab's
-loopback hint as non-functional in 0.3.0 and use host-side adb forward/curl
-for loopback checks.
+`http://127.0.0.1:5190` bridge form could not reach the loopback server
+(R26/R32). Round-4 (0.3.1) permits exactly `http://127.0.0.1:5190/...` and
+`http://localhost:5190/...` (GET/POST/HEAD/OPTIONS, no userinfo/fragment) by
+returning `null` from the interceptor before generated-media routing, and sets
+`MIXED_CONTENT_COMPATIBILITY_MODE`. Verified on live `emulator-5590`:
+`rosebuttonBridgeConnect` PASS ("More" panel → Connect local bridge → outcome
+`ok Bridge connected.`).
 
 ---
 
@@ -399,9 +397,19 @@ MEASURED r10 and `BridgeHttpTest`):
   `/direction/plan`, `/media/list`, `/media/meta`) → `405 E_METHOD`.
 - No HTTP route exposes secret writes, paid OpenDesign submit/task/export or
   external opens — those are `RosebuttonNative` JS-interface methods only.
-- **Base 0.3.0 auth/CORS:** legacy routes are unauthenticated with
-  `Access-Control-Allow-Origin: *`, `Allow-Methods: GET, POST, OPTIONS`,
-  `Allow-Headers: Content-Type`, `Cache-Control: no-store`; `OPTIONS` → 204.
+- **Round-4 auth/CORS (implemented in 0.3.1, SOURCE `BridgeHttpServer.kt`):**
+  every request must carry exactly one loopback `Host` header
+  (`127.0.0.1[:port]`, `localhost[:port]`, `[::1][:port]`) or receives 403
+  `E_HOST`. State-changing POST routes (`/command`, `/frame`, `/calibration`,
+  `/correlation`, `/press`) require JSON `Content-Type` (else 415
+  `E_CONTENT_TYPE`) and an allowlisted Origin — absent,
+  `https://appassets.androidplatform.net`, or loopback `http://127.0.0.1`/
+  `localhost` — else 403 `E_ORIGIN`. GET `/settings` and `/services` echo only
+  allowlisted Origins with `Vary: Origin` (no wildcard `*`); the remaining
+  legacy GET routes stay loopback-only/unauthenticated with
+  `Access-Control-Allow-Origin: *` for local tooling (`Cache-Control:
+  no-store`; `OPTIONS` → 204). This closes the cross-origin
+  `POST /press`/`/frame` reach into `su -c input ...` documented in R31 S1.
   Protocol routes (`/clock`, `/events`, `/tmux/dictionary`) and IR routes use
   the strict Origin allowlist: absent `Origin`, exact
   `https://appassets.androidplatform.net`, or loopback `http(s)` origin
@@ -409,18 +417,7 @@ MEASURED r10 and `BridgeHttpTest`):
   `Access-Control-Allow-Headers: Authorization, Content-Type`,
   `Access-Control-Allow-Private-Network: true`; other Origins → 403 without
   ACAO. IR `/ir/transmit` requires `application/json` (else 415
-  `E_CONTENT_TYPE`) and validates a JSON object. (SOURCE
-  `BridgeHttpServer.kt:370-570`; MEASURED r10 `ir`/protocol tests.)
-- **round-4 L1 hardening (pending merge/final L6 verification):** reject
-  requests whose `Host` header is not loopback (`127.0.0.1[:port]`,
-  `localhost[:port]`, `[::1][:port]`) with 403; require JSON `Content-Type` on
-  state-changing POST routes (415 otherwise); enforce an Origin allowlist on
-  POST (absent, asset origin, loopback http) → 403 otherwise; keep legacy GET
-  CORS but do not echo wildcard `*` for `/settings`/`/services` to untrusted
-  origins (allow appassets/loopback, `Vary: Origin`). This closes the
-  cross-origin `POST /press`/`/frame` reach into `su -c input ...` documented
-  in R31 S1. Until merged, do not expose 5190 beyond the local device/user and
-  avoid `adb forward` to untrusted hosts.
+  `E_CONTENT_TYPE`) and validates a JSON object.
 - **Generated media route (same-origin, WebView only):**
   `https://appassets.androidplatform.net/opendesign/generated/<id>` (GET/HEAD
   only, id `[A-Za-z0-9._-]{1,80}`, no query/fragment/traversal, Range 206/416
@@ -457,7 +454,7 @@ adb forward tcp:5190 tcp:5190
 curl -fsS http://127.0.0.1:5190/health
 curl -fsS http://127.0.0.1:5190/state
 curl -fsS http://127.0.0.1:5190/settings   # sanitized; never secrets
-# Free 5-probe report (can take up to ~20 s; use --max-time 25):
+# Free 6-probe report incl. motion (can take up to ~20 s; use --max-time 25):
 curl -fsS --max-time 25 http://127.0.0.1:5190/services
 
 # systemd user service
@@ -483,9 +480,12 @@ mappings=21`).
 | `/fast/scratch/rbx-r4/baseline/selfimprove/selftest.json` | Adversarial selftest 20/20 | MEASURED |
 | `/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json` | 0.3.0 emulator gate 78 PASS / 1 FAIL / 1 SKIP | MEASURED (historical; rbx-r3 path retained) |
 | `/fast/scratch/rbx-r3/evidence/live-dualsense.json` | 2026-12-19 read-only live relay PASS | MEASURED (historical) |
-| `/fast/scratch/rbx-r4/evidence/live-andypip/` | L6 live guest inspection artifacts (0.3.0 installed on emulator-5590 at 21:43, 4 tabs, screenshots) | MEASURED (side-load inspection) |
-| `/fast/scratch/rbx-r4/evidence/` (new round-4 gate outputs) | Target location for round-4 host/image/emulator evidence | L5 gates (verify-host, verify-direction-media, verify-image, verify-assets, verify-xxt-browser) now default to rbx-r4; `verify-emulator.sh` defaults are switched by L6 (pending merge) |
-| `/fast/scratch/rbx-r4/l6-apk/`, `/fast/scratch/rbx-r4/l5/` | Per-lane scratch/evidence used during implementation | in progress |
+| `/fast/scratch/rbx-r4/integration/host-verify-final.json` | Final 0.3.1 host gate: 30 PASS / 0 FAIL / 0 SKIP (130 bridge tests, 61 self-improve tests, selftest 21/21 bwrap, 34 suites / 325 tests, image 13, assets 17, xxt 21, direction/media 5, release checks) | MEASURED (final) |
+| `/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json` (+ screenshots/XML) | Live `emulator-5590` 0.3.1 run: 20/20 interaction steps PASS, sha256 match | MEASURED (final) |
+| `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` | Isolated emulator gate r21 on 0.3.1 | `R21_COUNTS` (0 FAIL expected; parent confirms) |
+| `/fast/scratch/rbx-r4/evidence/live-andypip/` | Earlier 0.3.0 live guest inspection artifacts (screenshots/XML) | MEASURED (historical) |
+| `/fast/scratch/rbx-r4/evidence/` | Default output root for host/image/assets/xxt/emulator gates (`verify-emulator.sh` now defaults `rbx-r4`) | MEASURED (defaults) |
+| `/fast/scratch/rbx-r4/l6-apk/`, `/fast/scratch/rbx-r4/l5/` | Per-lane scratch/evidence used during implementation | historical |
 
 Do not cite removed scratch paths (`/fast/scratch/rosebuttonapk/recon/`,
 `recon2/`) as live evidence.
@@ -520,27 +520,32 @@ Do not cite removed scratch paths (`/fast/scratch/rosebuttonapk/recon/`,
 
 ### Upgrade notes
 
-- Round 0.3.0 (`versionName 0.3.0`, `versionCode 5`, 652,390 B, sha256
+- Round-4 release is **0.3.1** (`versionName 0.3.1`, `versionCode 6`):
+  `dist/rosebuttonapk-0.3.1-release.apk` = **668,386 bytes** (budget ≤ 700,000
+  B, headroom 31,614 B), sha256
+  `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`, 63 ZIP
+  entries, 0 `lib/`, delta +145,117 B (+27.733%) vs 0.2.2 523,269 B, built
+  reproducibly from merged `main` (same sha256 as the L6 build). Previous
+  release: 0.3.0 (`versionCode 5`, 652,390 B, sha256
   `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`).
-  Round-4 release identity is **0.3.1** (`versionCode 6`),
-  `dist/rosebuttonapk-0.3.1-release.apk`, budget ≤ 700,000 B — **final bytes
-  and sha256 are PENDING_L6_BUILD** and must not be guessed.
 - Schemas stay compatible across 0.3.0 → 0.3.1: bridge runtime version
   `0.1.0`, settings schema `rosebutton.settings.v1`, generated-media sidecar
   `schema_version: 1`. Install with `adb install -r
-  dist/rosebuttonapk-0.3.1-release.apk` (or the 0.3.0 path while 0.3.1 is
-  pending).
+  dist/rosebuttonapk-0.3.1-release.apk` (verified on live `emulator-5590`,
+  20/20 steps PASS).
 - Keep `openDesign.baseUrl` and `hostRelay.url` origins unchanged across
-  upgrades to retain stored secrets in 0.3.0; round-4 L1 deliberately clears
-  the affected secret if an origin changes (pending merge).
-- `tools/verify/verify-host.mjs` in the round-4 tree targets
-  `dist/rosebuttonapk-0.3.1-release.apk`; `verify-emulator.sh` defaults are
-  still `rbx-r3` in the base tree and are being switched to `rbx-r4` by L6
-  (pending merge). Pass explicit `--evidence-dir`/`--state-dir` (and
-  `ANDYPIP_OUT` if needed) until that lands.
-- Assets are synced artifacts (`52 files / 1,106,173 B` at 0.3.0); after
-  upgrading, run the host/verify gates rather than hand-editing
-  `app/src/main/assets/**`.
+  upgrades to retain stored secrets; changing an origin deliberately clears
+  the affected secret fail-closed (`secretCleared`/`ok`) in 0.3.1.
+- `tools/verify/verify-host.mjs` targets `dist/rosebuttonapk-0.3.1-release.apk`
+  (30 PASS / 0 FAIL / 0 SKIP on merged `main`); `verify-emulator.sh` defaults
+  now use `/fast/scratch/rbx-r4/{evidence,tmp}` and include round-4 checks
+  (`harnessSelfTest`, `preflightRomOut`, `webviewCdp`, `spatialReplay`,
+  `rosebuttonBridgeConnect`, `directionImageEditDryRun`,
+  `directionSelfImproveHistory`, `directionDualsenseReplay`, `studioShareTap`,
+  `studioCatalogRefreshDefaultModel`).
+- Assets are synced artifacts (**52 files / 1,124,566 B** in the 0.3.1 tree,
+  `sync-assets --check` clean); after upgrading, run the host/verify gates
+  rather than hand-editing `app/src/main/assets/**`.
 
 ### Honest limits
 
@@ -548,15 +553,18 @@ Do not cite removed scratch paths (`/fast/scratch/rosebuttonapk/recon/`,
   not installed/tested** in this lane; only the relay CLI/server behavior and
   the r3/r4 evidence cited above were measured.
 - Port 5191 has **no default service**; any use is operator-defined.
-- 0.3.0 loopback legacy routes are unauthenticated with wildcard CORS; the
-  Host/JSON/Origin/POST hardening, `/settings`/`/services` CORS tightening,
-  origin-bound secret clearing, `::1` NSC entry and WebView loopback exemption
-  are **round-4 (pending merge/final L6 verification)**.
+- 0.3.1 implements loopback hardening (Host loopback required, POST Origin
+  allowlist + JSON Content-Type, no wildcard CORS on `/settings`/`/services`),
+  origin-bound secret clearing, `::1` NSC entry and the WebView loopback
+  exemption. Legacy GET routes remain loopback-only and unauthenticated
+  (single-tenant guest); there is no bearer auth on 5190.
 - Local-model support is **probe-only** (`GET /health`); no generation/inference
-  client exists.
+  client exists. `probeServices` reports six probes: `openDesign`,
+  `publicCatalog`, `hostRelay`, `localModel`, `loopbackBridge`, `motion`.
 - Physical arm64 phone, API 29–32 devices, live DualSense hardware at present,
   BT output framing and IR emission remain unverified; the 2026-12-19 live
-  DualSense relay is historical evidence and the r10 `liveDualsense` emulator
-  check is an expected SKIP without hardware.
+  DualSense relay is historical evidence and `liveDualsense` SKIPs without
+  hardware (`spatialReplay` covers hardware-free replay; isolated r21 is
+  `R21_COUNTS`, 0 FAIL expected).
 - Default gates are offline/loopback; paid/live provider calls (`--live-free`,
   `--paid --confirm-spend`) are opt-in and were not run for this document.

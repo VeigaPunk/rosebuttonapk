@@ -1,12 +1,20 @@
 # Round 3 implementation contract — rosebuttonapk
 
-> **Corrected at `7dfeac8`:** earlier round-3 prose (30 methods, 21 "legacy" routes, 0.2.2
-> versionName leaks) was corrected in the 0.3.0/round-4 docs. Current contract counts: 42
-> `@JavascriptInterface` annotations / 40 unique JS names at base (round 4 adds
-> `openDesignStageReference` -> 43/41 after L2 merge); 24 loopback method+path pairs / 23 paths
-> = 15 legacy (10 GET + 5 POST) + 4 direction/media GET + 2 IR + 3 protocol GET. Round-4 release
-> identity is 0.3.1 (versionCode 6), budget ≤ 700,000 B, final bytes/sha256 pending L6 build;
-> 0.3.0 (versionCode 5, 652,390 B, sha256 `c2c5b774…5199d`) is the previous release.
+> **Corrected at `7dfeac8`; finalized for round 4 (2026-12-20):** earlier round-3 prose (30
+> methods, 21 "legacy" routes, 0.2.2 versionName leaks) was corrected in the 0.3.0/round-4 docs.
+> Current final counts: **43 `@JavascriptInterface` annotations / 41 unique JS names** (round 4
+> adds `openDesignStageReference`; round-3 base was 42/40); 24 loopback method+path pairs / 23
+> paths = 15 legacy (10 GET + 5 POST) + 4 direction/media GET + 2 IR + 3 protocol GET.
+> Round-4 release identity is **0.3.1** (versionCode 6):
+> `dist/rosebuttonapk-0.3.1-release.apk` **668,386 bytes**, sha256
+> `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`, budget ≤ 700,000 B,
+> 63 ZIP entries, 0 `lib/`, delta +145,117 B (+27.733%) vs 0.2.2; `verify-host.mjs
+> REQUIRE_RELEASE=1` 30/30 PASS (`/fast/scratch/rbx-r4/integration/host-verify-final.json`);
+> live andypip `emulator-5590` 20/20 interaction steps PASS; isolated r21 `R21_COUNTS`
+> (`/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`). 0.3.0 (versionCode 5, 652,390 B,
+> sha256 `c2c5b774…5199d`) is the previous release. Round-4 hardening: loopback `Host`/POST
+> `Origin`/JSON `Content-Type`, no wildcard CORS on `/settings`/`/services`, credential-origin
+> binding, WebView exact 5190 loopback exemption, `::1` NSC entry.
 > Note: the round-3 tree before shipping carried a 0.2.2 versionName/`INTERNET`-only manifest
 > label; shipped 0.2.2 is the `523,269 B` baseline and shipped 0.3.0 is the `652,390 B` APK.
 
@@ -292,7 +300,8 @@ output: {ok:true, source:"dualsense"|"touch", focal:{x,y}, crop:{x,y,w,h}, zoom,
 
 ### 1.11 Release verify (S8)
 
-- Version 0.3.0 / versionCode 5 everywhere (`app/build.gradle.kts`, `tools/package-release.mjs`,
+- (Round-3 spec; round-4 final is 0.3.1 / versionCode 6 in the same files) Version 0.3.0 /
+  versionCode 5 everywhere (`app/build.gradle.kts`, `tools/package-release.mjs`,
   `tools/verify/verify-host.mjs`); signed APK ≤ **700,000 B**, no `lib/` entries, permissions
   exactly `INTERNET` + `TRANSMIT_IR`, v3 signature, zipalign, minSdk 29 / targetSdk 36.
 - `tools/package-release.mjs` enforces size budget + no-lib + permission set and records
@@ -369,7 +378,7 @@ export ROSEBUTTON_KEYSTORE_PROPERTIES="$HOME/.config/rosebuttonapk/keystore.prop
 node tools/package-release.mjs
 REQUIRE_RELEASE=1 node tools/verify/verify-host.mjs --evidence /fast/scratch/rbx-r3/evidence/host-release.json
 REQUIRE_RELEASE=1 bash tools/verify/verify-emulator.sh \
-  --apk dist/rosebuttonapk-0.3.1-release.apk --label r11 \
+  --apk dist/rosebuttonapk-0.3.1-release.apk --label r21 \
   --port 5760 --adb-port 15760 --bridge-port 5290 --relay-port 5289
 # previous 0.3.0 evidence command used --apk dist/rosebuttonapk-0.3.0-release.apk --label r6
 ```

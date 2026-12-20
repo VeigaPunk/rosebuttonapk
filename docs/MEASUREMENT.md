@@ -640,7 +640,7 @@ getfacl /dev/hidrawN 2>/dev/null
 6. **Safety**: only write Sony `054c:0ce6/0df2` nodes; never write during fixture replay; use the
    explicit command grammar/wire frames and record `wire_hex`/`valid_flags`.
 
-### 6.3 Current hardware limitation (2026-12-16, recon-measured)
+### 6.3 Current hardware limitation (historical 2026-12-16/2026-12-19; no controller attached now)
 
 Live hardware steps **cannot be executed now** and must be re-run when the controller is attached:
 
@@ -666,8 +666,13 @@ Live hardware steps **cannot be executed now** and must be re-run when the contr
   callbacks (exact v2 USB/BT frames + CRC, timing, sample counts, synthetic correlation r,
   non-Sony refusal, missing-path and auto-no-device notes) [MEASURED: `node --test
   tools/dualsense-bridge/test/*.test.mjs`, `test/live.test.mjs`]. Physical motor-to-sensor
-  coupling remains unmeasured; live hardware runs are **pending** until the controller is
-  attached and any live run is unverified until re-run.
+  coupling was measured on 2026-12-16 (`hidraw12`, 501 reports, r=0.8675 @ 100 ms) and the
+  read-only spatial relay passed on 2026-12-19 (`live-dualsense.json`, 250 reports at
+  250.43 Hz, `/spatial` matches reference); no controller is attached now, so these are
+  historical results and a fresh live hardware run is unverified until a controller is
+  attached again. Round-4 emulator verification covers the hardware-free path with
+  `spatialReplay` (fixture replay, 50..1000 Hz sanity band) and `directionDualsenseReplay`;
+  `liveDualsense` SKIP is acceptable without hardware.
 - Limitations on the live path: host-poll timestamps (4 ms cadence) align samples to the schedule
   rather than the sensor hardware clock (poll timestamps are clamped to the capture timeline);
   hidraw output writes send the USB 48 B frame for both transports (BT output frame
@@ -679,8 +684,10 @@ Live hardware steps **cannot be executed now** and must be re-run when the contr
   explicitly (`measure` writes stop frames at every OFF window/end, and `stop-all`/`rumble stop`
   are available via `command`).
 
-All items in §6.1-§6.2 are **pending** hardware verification until hardware is attached; treat any
-live run as unverified until re-run.
+§6.1-§6.2 hardware procedure was measured on 2026-12-16 (USB `hidraw12`) and the read-only relay
+on 2026-12-19; no DualSense is attached now, so re-run §6.2 when hardware is attached. The
+round-4 0.3.1 gates cover hardware-free replay (`spatialReplay` + `directionDualsenseReplay`) and
+record `liveDualsense` as an expected SKIP without hardware.
 
 ---
 
@@ -931,7 +938,7 @@ AFT_NOTIFY=0 aft status --json; echo "aft status rc=$?"
 # 4) Host bridge HTTP server on loopback
 node "$BRIDGE" serve --port 5189 --host 127.0.0.1
 
-# 5) Live hardware discovery and measurement (pending until a DualSense is attached)
+# 5) Live hardware discovery and measurement (historical 2026-12-16/2026-12-19; re-run when attached)
 lsusb -d 054c:
 for f in /sys/class/hidraw/*/device/uevent; do
   grep -qE '^HID_ID=000[35]:0000054C:00000(CE6|DF2)' "$f" && { echo "== $f"; cat "$f"; }

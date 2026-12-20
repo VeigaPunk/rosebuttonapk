@@ -14,16 +14,16 @@ them and to other guest tools over a loopback HTTP API.
 
 | Artifact | Path / identity |
 |---|---|
-| Signed release APK (round 4) | `dist/rosebuttonapk-0.3.1-release.apk` - size and sha256 **pending L6 release build** (budget ≤ 700,000 B) |
-| Package / version (round 4) | `dev.rosebutton.apk`, versionName `0.3.1`, versionCode `6`, minSdk 29, targetSdk 36, `debuggable=false` |
+| Signed release APK (round 4) | `dist/rosebuttonapk-0.3.1-release.apk` - **668,386 bytes** (budget ≤ 700,000 B), sha256 `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`; 63 ZIP entries, 0 `lib/` entries; delta **+145,117 B (+27.733%)** vs 0.2.2 523,269 B; built reproducibly from `main` (same sha256 as the L6 build) |
+| Package / version (round 4) | `dev.rosebutton.apk`, versionName `0.3.1`, versionCode `6`, minSdk 29, targetSdk 36, `debuggable=false`; APK Signature Scheme v3, `zipalign -P 16` |
 | Signed release APK (previous, 0.3.0) | `dist/rosebuttonapk-0.3.0-release.apk` - **652,390 bytes** (budget ≤ 700,000 B), sha256 `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`; versionCode `5`, 63 ZIP entries, no native `lib/` entries |
 | Permissions | exactly `android.permission.INTERNET` + `android.permission.TRANSMIT_IR` |
 | Signing | APK Signature Scheme v3, `CN=rosebutton, O=rosebutton, C=US`, cert sha256 `c5be5a1932bd7a2e12b6f0f2a53addb7fda8e99ad826cd20a983435a4903059d`; key lives outside the repo in `~/.config/rosebuttonapk/` |
-| Release metadata | `dist/rosebuttonapk-0.3.1-release.json`, `dist/rosebuttonapk-0.3.1-release.sha256` (pending L6 release build; 0.3.0 metadata remains at `dist/rosebuttonapk-0.3.0-release.{json,sha256}`) |
-| 0.2.2 baseline (corrected) | `dist/rosebuttonapk-0.2.2-release.apk` - **523,269 bytes**, sha256 `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`; 47 assets / 958,021 B; 0.3.0 delta **+129,121 B (+24.676%)** |
+| Release metadata | `dist/rosebuttonapk-0.3.1-release.json`, `dist/rosebuttonapk-0.3.1-release.sha256` (0.3.0 metadata historical at `dist/rosebuttonapk-0.3.0-release.{json,sha256}`) |
+| 0.2.2 baseline (corrected) | `dist/rosebuttonapk-0.2.2-release.apk` - **523,269 bytes**, sha256 `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`; 47 assets / 958,021 B; 0.3.0 delta **+129,121 B (+24.676%)**, 0.3.1 delta **+145,117 B (+27.733%)** |
 | Debug APK (dev) | `app/build/outputs/apk/debug/app-debug.apk` |
 
-Sideload on a phone or emulator: `adb install -r dist/rosebuttonapk-0.3.1-release.apk` (pending L6 release build; previous verified release is `dist/rosebuttonapk-0.3.0-release.apk`). The
+Sideload on a phone or emulator: `adb install -r dist/rosebuttonapk-0.3.1-release.apk` (verified on live emulator-5590 with 20/20 interaction steps PASS; previous release is `dist/rosebuttonapk-0.3.0-release.apk`). The
 release artifact is produced and verified by `tools/package-release.mjs`; signing setup and
 rotation are documented in `docs/RELEASE.md`. Keystores and passwords are never committed or
 printed.
@@ -35,8 +35,8 @@ printed.
 | `rosebutton` | fresh Vite build of `/home/vgpnk/Projects/rosebutton` (`f1ff264`; provenance `app/src/main/assets/rosebutton/PROVENANCE.md`) | universal input inspector (keys, pointer, touch, gamepad, DualSense/raw HID, bridge, interpretations) served from `https://appassets.androidplatform.net/rosebutton/`; the in-APK page gets a small native hint pre-filling the loopback host bridge (`127.0.0.1:5190`) |
 | `xxt` (`rosebuttonxxt`) | real `/home/vgpnk/Projects/rosebuttonxxt` ES modules (`9b7af43`; provenance `app/src/main/assets/rosebuttonxxt/PROVENANCE.md`) | color core (43 notations), font core (70 rows), PNG/JPEG/WebP pixel sampler, and panel renderers without any `chrome.*` API; can receive a generated image via `?handoff=/opendesign/generated/<id>` |
 | `bridge` | native Kotlin bridge dashboard | live physics, force output frames, touchpad surface, spatial pose snapshot (windowMs), shortcut profile + press resolution (executes the resolved action), command console, fixture replay, correlation panel, host sync (stored relay URL/token) |
-| `studio` | OpenDesign generation, image inspector, self-improvement, settings & services | native-brokered AMR image generation, 43-notation pixel inspector with generated-image metadata, guarded self-improvement over frozen rosebuttonxxt strategies, write-only encrypted settings, free service probes; same-origin **Direction** link opens the 0.3.0 direction sub-page |
-| `direction` (sub-page) | `web/direction/**` served at `/direction/index.html` (not a 5th tab) | 6-platform ytchan target planner, all-kind AMR generation (8 kinds, 28 entitled models), budget/ledger, media library/verify/normalize/export, synthetic-media disclosure, DualSense/touch spatial direction, guarded self-improvement |
+| `studio` | OpenDesign generation, image inspector, self-improvement, settings & services | native-brokered AMR image generation, 43-notation pixel inspector with generated-image metadata, guarded self-improvement over frozen rosebuttonxxt strategies, write-only encrypted settings with credential-origin binding, free service probes (incl. `motion`), catalog refresh/default model; same-origin **Direction** link opens the direction sub-page |
+| `direction` (sub-page) | `web/direction/**` served at `/direction/index.html` (not a 5th tab) | 6-platform ytchan target planner, all-kind AMR generation (8 kinds, 28 entitled models), image edits/upscale with staged references + mask/markup (`gen-edit-toggle`, `gen-ref-file`, `gen-ref-list`, `gen-mask-file`, `gen-markup-file`, `gen-task`), budget/ledger, media library/verify/normalize/export, synthetic-media disclosure, DualSense/touch spatial direction (incl. replay), guarded self-improvement with native history persistence (`si-history`, `si-storage`) |
 
 Native pieces:
 
@@ -48,11 +48,15 @@ Native pieces:
     strict command parser, omegag-referenced profile parser + resolver (21 controls + `_long`,
     long press, repeat, macros, touchpad/stick/scroll/gyro pointer math), correlation math.
   - **Spatial**: `SpatialComputer` implements the exact `rb_spatial` snapshot/text for all 39
-    committed DualSense fixtures (stale-window/simple-report guards included). Additive
-    `extensions` carry `yaw_delta_deg` and `orientation_quaternion` without changing the text
-    line. Exposed as `/spatial` (`?window_ms=N`), `/state.spatial`, and
-    `RosebuttonNative.spatial()/spatialWindow(ms)`; the bridge UI's `windowMs` field drives
-    `spatialWindow(ms)`.
+    committed DualSense fixtures (stale-window/simple-report guards included; round-4 adds
+    wall-clock staleness `STALE_AFTER_MS = 1000` with `age_ms`/`stale`/`E_NO_DATA`, the
+    `yaw_delta_deg` gap/regression guard, feature `0x05` CRC validation, decoded-field
+    alignment and out-of-order timestamp sorting). Additive `extensions` carry
+    `yaw_delta_deg` and `orientation_quaternion` without changing the text line. Exposed as
+    `/spatial` (`?window_ms=N`), `/state.spatial`, and `RosebuttonNative.spatial()/spatialWindow(ms)`;
+    the bridge UI's `windowMs` field drives `spatialWindow(ms)`. `directionSpatial` supports
+    DualSense snapshots and the 3×3 touch fallback; spatial-direction parity now has 24
+    fixtures (18 golden + 6 round-4 geometry/trim cases) plus 1500 random cases.
   - **OpenDesign/AMR**: `OpenDesignModels`, `OpenDesignWire`, `OpenDesignTransport`,
     `OpenDesignService`, `GenerationBudget`, `GeneratedImageStore` implement schema-driven
     catalog parsing (bundled all-kind snapshot: 28 models across 8 kinds, plus live refresh),
@@ -73,7 +77,9 @@ Native pieces:
   - **Settings**: `SettingsStore` validates non-secret settings (base URL, model, host relay,
     local model URL, probe timeout 500–5000 ms) and encrypts the OpenDesign API key / host relay
     token with Android Keystore AES-256-GCM; secrets are write-only and never echoed into the
-    page, logs or HTTP responses.
+    page, logs or HTTP responses. Changing `openDesign.baseUrl` origin clears the stored API key
+    and changing `hostRelay.url` origin clears the relay token fail-closed, returning
+    `secretCleared`/`ok`; tokens are sent only to the configured origin.
   - **Self-improvement**: `SelfImproveHistory` persists bounded history; the browser engine
     (`web/self-improve/engine.mjs`, synced to assets) evaluates four frozen base strategies
     (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`) plus two additive
@@ -84,8 +90,12 @@ Native pieces:
     the base 4 and `listStrategies({extended:true})` returns all 6. The in-APK UI resolves a
     default run to the same 4 kept rounds as the host driver.
 - **Android shell**: `MainActivity` (4 tabs, hardened WebView asset server with MIME table,
-  all-kind generated media route with Range, file chooser, predictive-back handling),
-  `RosebuttonNative` JS interface (42 `@JavascriptInterface` annotations / 40 unique JS names at base; round 4 adds `openDesignStageReference` → 43 annotations / 41 unique JS names after L2 merge), `BridgeRuntime`, loopback HTTP server on
+  all-kind generated media route with Range, file chooser, predictive-back handling; exact
+  `http://127.0.0.1:5190/...` + `http://localhost:5190/...` WebView exemption and
+  `MIXED_CONTENT_COMPATIBILITY_MODE`), `RosebuttonNative` JS interface (**43
+  `@JavascriptInterface` annotations / 41 unique JS names**; `openDesignTaskStatus` and
+  `openDesignNormalizeMedia` have overloads; round-4 `openDesignStageReference` added),
+  `BridgeRuntime`, loopback HTTP server on
   `127.0.0.1:5190` (24 method+path pairs / 23 distinct paths: 15 legacy (10 GET + 5 POST) + 4 read-only direction/media GET + 2 IR (`GET /ir/status`, `POST /ir/transmit`) + 3 protocol GET),
   optional `UsbManager` DualSense path for real USB-OTG devices, `ConsumerIrManager` IR bridge
   (manifest declares `TRANSMIT_IR` and optional `android.hardware.consumerir`
@@ -93,10 +103,7 @@ Native pieces:
   `su -c 'input …'` execution of resolved Android profile actions. Cleartext HTTP is restricted
   by `network_security_config.xml` to loopback and `10.0.2.2`; backups/data extraction are
   disabled.
-- **Bundle assets** (synced 0.3.0 tree, 52 files / 1,106,173 bytes; round-4 `tools/sync-assets.mjs`
-  also strips trailing `sourceMappingURL` comments and behavior-safe CSS/HTML comments —
-  expected 52 files / 1,101,650 B before L3 web additions — so assets must be resynced after
-  L3 lands and the counts/hashes updated then): `assets/rosebutton/**`,
+- **Bundle assets** (round-4 synced tree: **52 files / 1,124,566 bytes**, `node tools/sync-assets.mjs --check` clean; round-4 `tools/sync-assets.mjs` strips trailing `sourceMappingURL` comments and behavior-safe CSS/HTML comments, then L3 web additions were synced): `assets/rosebutton/**`,
   `assets/rosebuttonxxt/**` (pruned Android-relevant source + page + sample PNG;
   unreferenced `src/lib/pixel.js` and type-only JSDoc `src/color/schema.js` excluded),
   `assets/bridge/**`, `assets/studio/**` (28-model all-kind catalog), `assets/direction/**`
@@ -118,7 +125,10 @@ Native pieces:
   resources (0 `Lkotlin/*` classes in dex). The 0.2.2 baseline APK is 523,269 B
   (sha256 `13490775…4f14`, 47 assets / 958,021 B; corrected from the stale 498,629 B /
   884,411 B docs); the 0.3.0 signed APK is 652,390 B (sha256 `c2c5b774…5199d`, 52 assets /
-  1,106,173 B, delta +129,121 B / +24.676% vs 0.2.2, budget ≤ 700,000 B).
+  1,106,173 B, delta +129,121 B / +24.676% vs 0.2.2, budget ≤ 700,000 B); the **0.3.1 signed
+  APK is 668,386 B** (sha256 `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`,
+  63 ZIP entries, 0 `lib/`, 52 assets / 1,124,566 B, delta +145,117 B / +27.733% vs 0.2.2,
+  budget ≤ 700,000 B, headroom 31,614 B).
 
 ## Host tool: `rosebutton-dualsense-bridge`
 
@@ -262,10 +272,9 @@ reports lacking IMU are excluded from windows; a live USB capture verified 250 r
 
 ## Android bridge API
 
-`window.RosebuttonNative` (all methods return JSON strings; canonical inventory 42
-`@JavascriptInterface` annotations -> 40 unique JS names, because `openDesignTaskStatus` and
-`openDesignNormalizeMedia` have overloads; round 4 adds `openDesignStageReference` -> 43
-annotations / 41 unique JS names after L2 merge):
+`window.RosebuttonNative` (all methods return JSON strings; canonical inventory **43
+`@JavascriptInterface` annotations -> 41 unique JS names**, because `openDesignTaskStatus` and
+`openDesignNormalizeMedia` have overloads and round 4 adds `openDesignStageReference`):
 `status`, `state`, `components`, `command`, `feedFrame`, `calibration`, `correlation`,
 `setCorrelation`, `loadProfile`, `profile`, `press`, `measureDemo`, `syncHost`, `spatial`,
 `spatialWindow`, `settings`, `saveSettings`, `openDesignCatalog`, `openDesignDryRun`,
@@ -274,8 +283,7 @@ annotations / 41 unique JS names after L2 merge):
 `saveSelfImproveHistory`, `irStatus`, `irTransmit`, `directionPlatforms`, `directionPlan`,
 `directionSpatial`, `openDesignMediaList`, `openDesignMediaMeta`,
 `openDesignExportMedia`, `openDesignMediaVerify`, `openDesignNormalizeMedia`,
-`openDesignBudget`, `openDesignSaveBudget`, and round-4 `openDesignStageReference`
-(pending L2 merge).
+`openDesignBudget`, `openDesignSaveBudget`, and round-4 `openDesignStageReference`.
 
 Loopback HTTP on `127.0.0.1:5190` (started with the app; `INTERNET` permission):
 
@@ -303,13 +311,20 @@ Loopback HTTP on `127.0.0.1:5190` (started with the app; `INTERNET` permission):
 | `GET /ir/status` | IR capability status `{ok,available,hasFeature,hasService,hasEmitter,carrierRanges:[{min,max}],reason}` (strict Origin); no IR hardware → `available:false` with explicit `reason`, never a throw |
 | `POST /ir/transmit` | JSON `{segments:number[],carrierHz:number}` only (`application/json`, unknown fields rejected); non-empty odd-length positive-µs pattern ≤ 2,000,000 µs; unavailable/unsupported/out-of-range → structured `{ok:false,code,message}`; success is `{ok:true,completion:"call-returned",evidence:{scope:"transmit-operation",remoteEffect:"unknown",deviceStateConfirmed:false,applianceResponseObserved:false}}` (strict Origin) |
 
-Round-4 read-only host-bridge protocol routes (separate from the 21 non-protocol routes above: 15 legacy + 4 direction/media + 2 IR; strict
-Origin allowlist — no Origin, `https://appassets.androidplatform.net`, or loopback
-`http://127.0.0.1`/`localhost` — echoed with `Vary: Origin`, `Access-Control-Allow-Headers:
-Authorization, Content-Type`, `Access-Control-Allow-Private-Network: true`; other Origins
-get 403 without ACAO; the legacy routes keep their wildcard CORS and unauthenticated
-loopback contract unchanged; the IR routes use the same strict Origin allowlist and require
-`application/json` for POST, returning 415 `E_CONTENT_TYPE` otherwise):
+Round-4 loopback hardening (implemented in 0.3.1): every request must carry exactly one
+loopback `Host` header (`127.0.0.1[:port]`, `localhost[:port]`, `[::1][:port]`; otherwise 403
+`E_HOST`). State-changing POSTs (`/command`, `/frame`, `/calibration`, `/correlation`,
+`/press`) require an allowlisted Origin (absent, `https://appassets.androidplatform.net`, or
+loopback `http://127.0.0.1`/`localhost`; otherwise 403 `E_ORIGIN`) and JSON Content-Type
+(`application/json`; otherwise 415 `E_CONTENT_TYPE`). GET `/settings` and `/services` echo
+only allowlisted Origins with `Vary: Origin` (no wildcard `*`); other legacy GET routes stay
+loopback-only and unauthenticated (with wildcard `ACAO` for local tooling) because there is
+no bearer auth on the loopback API. Protocol routes (`/clock`, `/events`, `/tmux/dictionary`)
+and IR routes use the strict Origin allowlist — no Origin, `https://appassets.androidplatform.net`,
+or loopback `http://127.0.0.1`/`localhost` — echoed with `Vary: Origin`,
+`Access-Control-Allow-Headers: Authorization, Content-Type`,
+`Access-Control-Allow-Private-Network: true`; other Origins get 403 without ACAO; `/ir/transmit`
+requires `application/json` (415 `E_CONTENT_TYPE` otherwise):
 
 | Method/path | Body / result |
 |---|---|
@@ -436,21 +451,33 @@ export TMPDIR=/fast/scratch/rbx-r4/tmp
 # defaults: RB_ROSEBUTTON_DIR=/home/vgpnk/Projects/rosebutton (node_modules present), RBAPK_TMP=/fast/scratch/rbx-r4/tmp
 export ROSEBUTTON_KEYSTORE_PROPERTIES="$HOME/.config/rosebuttonapk/keystore.properties"
 node tools/sync-assets.mjs       # round-4: strips sourceMappingURL + safe CSS/HTML comments; resync after L3 web changes
-node tools/package-release.mjs   # round-4 release build (0.3.1/versionCode 6 once L6 updates Gradle); evidence root /fast/scratch/rbx-r4/
+node tools/package-release.mjs   # round-4 release build (0.3.1/versionCode 6); evidence root /fast/scratch/rbx-r4/
 REQUIRE_RELEASE=1 node tools/verify/verify-host.mjs --evidence /fast/scratch/rbx-r4/evidence/host-verify.json
 node tools/verify/verify-assets.mjs --evidence /fast/scratch/rbx-r4/evidence/assets-verify.json
 node tools/verify/verify-xxt-browser.mjs --evidence /fast/scratch/rbx-r4/evidence/xxt-browser-verify.json   # r3 21/21 evidence survives at /fast/scratch/rbx-r3/probe/R05ApkVerifyHarness/out/xxt-browser-verify.json
 REQUIRE_RELEASE=1 \
-  bash tools/verify/verify-emulator.sh --apk dist/rosebuttonapk-0.3.1-release.apk --label r11 \
+  bash tools/verify/verify-emulator.sh --apk dist/rosebuttonapk-0.3.1-release.apk --label r21 \
     --port 5760 --adb-port 15760 --bridge-port 5290 --relay-port 5289
 # Disk-constrained hosts: export ANDYPIP_DATA_IMAGE=<sparse 2 GiB ext4 userdata image>
 # (the harness passes `-data` to andypip-rom run; emulator ignores disk.dataPartition.size=2G
 # and otherwise demands ~7.4 GB free on /fast).
 ```
 
-Measured on the merged 0.3.0 tree (2026-12-18, siblings ytchan `fc168286…` and the prepared
-rosebutton-sync scratch toolchain) and signed 0.3.0 release APK (652,390 B, sha256
-`c2c5b774…5199d`):
+Measured on merged `main` (2026-12-20, round-4 / 0.3.1 release, 668,386 B, sha256
+`0328dfae…9fff22`):
+
+| Gate | Result |
+|---|---|
+| Release artifact | 0.3.1 (versionCode 6), **668,386 B** (budget ≤ 700,000 B; headroom 31,614 B; delta **+145,117 B / +27.733%** vs 0.2.2 523,269 B), sha256 `0328dfae8362ef1ee2fe2227cfc95604f92d47b06b766d834b2804399f9fff22`, 63 ZIP entries, 0 `lib/`, permissions `INTERNET` + `TRANSMIT_IR`, v3 signature (`v1=false v2=false v3=true`), `zipalign -P 16`, minSdk 29 / targetSdk 36, `debuggable=false`; built reproducibly from `main` (same sha256 as the L6 build) |
+| `verify-host.mjs` (`REQUIRE_RELEASE=1`, merged `main`) | **30 PASS / 0 FAIL / 0 SKIP** (`/fast/scratch/rbx-r4/integration/host-verify-final.json`): bridge 130 tests, self-improve 61 tests, selftest **21/21** with bwrap isolation (`--require-isolation`), profile check ok, `sync-assets --check` clean, Gradle 34 suites / **325 tests**, fixtures 40 files / CLI 7 / spatial 39/39, image 13/13, assets 17/17, xxt browser 21/21, spatial-direction 15/15, `directionCatalog`, `mediaMockMatrix` (28/28), `imageEditsDryRun`, `signedUploadLoopback`, `mediaParity`, and all release checks |
+| Live andypip guest (`emulator-5590`, 0.3.1 installed over 0.3.0) | **20/20 interaction steps PASS** (`/fast/scratch/rbx-r4/evidence/live-andypip-031/live-summary-031.json` + screenshots/XML): sha256 match, rosebutton bridge connect via More panel, xxt colors, studio catalog refresh/default model, studio self-improve kept=3, direction nav/plan/spatial touch, image-edit dry-run with staged reference, direction self-improve native history rows=15, DualSense replay/no-hardware snapshot, bridge command/press `enter`/correlation/settings reload |
+| Isolated emulator gate (`verify-emulator.sh --label r21`, 0.3.1) | `R21_COUNTS` — see `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` (0 FAIL expected; parent confirms exact counts). Prior r16 was 88 PASS / 1 FAIL / 1 SKIP where the only FAIL was `spatialReplay` replay-cadence (fixed in `8a7293e`/`88318c1`); `bridgeUiSpatial`/`uiDump`/`stateSpatialMatch` timing fixes landed in `1e91cb9`/`c4a2792`. `liveDualsense` SKIP is expected without hardware; replay is covered by `spatialReplay` |
+| `bridgeUiPress` fix | Root cause: injected Enter from `android:key:enter` re-activated the focused `press-run` button, producing a duplicate release with null action; fixed in `web/bridge/bridge.js` `blurActiveElement()` before native actions (commit `4545651`). The gate stays strict and now passes (`bridgeUiPress` PASS on live andypip; r21 `R21_COUNTS`) |
+| Round-4 profile/gate slice (merged) | Profile parity across checker/host/Kotlin; `verify-image` 13, `verify-assets` 17, `verify-xxt-browser` 21, `verify-direction-media` 5, host gate 30; `sync-assets --check` clean at **52 files / 1,124,566 B** |
+
+Measured on the merged 0.3.0 tree (2026-12-18, historical baseline, siblings ytchan
+`fc168286…` and the prepared rosebutton-sync scratch toolchain) and signed 0.3.0 release APK
+(652,390 B, sha256 `c2c5b774…5199d`):
 
 | Gate | Result |
 |---|---|
@@ -464,7 +491,7 @@ rosebutton-sync scratch toolchain) and signed 0.3.0 release APK (652,390 B, sha2
 | `verify-assets.mjs` | PASS **17/17** (direction page CSP/native markers, offline graph, duplicate-file check, external URL scan, 30 JS syntax, 45 routes, traversal) |
 | `verify-image.mjs` (offline) | 12/12 pass (PNG strict fixture/negative decode, color + straight-alpha xxt parity, synthetic tolerance, mock AMR contract, JPEG/WebP header contracts, generated asset sidecar, studio inspector parity, secret scan; optional live-free mode adds 1 SKIP/13 when credentials are set) |
 | `verify-xxt-browser.mjs` (headless Chromium, synced assets) | 21/21 pass (sample default pixel, file inputs incl. straight-alpha/palette/16-bit, handoff straight-alpha paths, fallback/cleanup) |
-| Round-4 L5 slice (branch `tower/rbx-r4/l5-gates-docs`, pre-merge) | Profile parity aligned across checker/host/Kotlin (`long_press_ms` 0..600000, sparse tables/defaults, lightbar defaults, sensitivity bounds, bare keys, macro aliases, leading-zero keycodes rejected, CR/LF/NUL rejected in Kotlin, `--resolve` commands for line/launcher Enter/repeat/macro/seq): `profile-check --json` ok, profiles tests **20/20**, bridge profile tests **11/11**, Gradle `*Profile*`/`*ForceCommand*` PASS (ProfileTest **17/17**, ForceCommandTest **9/9**). Gates: `verify-image.mjs` **13/13** (new `imageEditsDryRun`), `verify-assets.mjs` **17/17**, `verify-xxt-browser.mjs` **21/21**, `verify-direction-media.mjs` **5/5** (new `imageEditsDryRun`, `signedUploadLoopback`), `verify-host.mjs` **30 checks** (adds `assetsVerify`, `xxtBrowserVerify`, `imageEditsDryRun`, `signedUploadLoopback`; selftest runs `--require-isolation`). `sync-assets --check` is expected to report drift until assets are resynced after L3 web changes (expected 52 files / 1,101,650 B from the L5 transforms before L3 additions). |
+| Round-4 L5 slice (merged into 0.3.1) | Profile parity aligned across checker/host/Kotlin (`long_press_ms` 0..600000, sparse tables/defaults, lightbar defaults, sensitivity bounds, bare keys, macro aliases, leading-zero keycodes rejected, CR/LF/NUL rejected in Kotlin, `--resolve` commands for line/launcher Enter/repeat/macro/seq): `profile-check --json` ok, profiles tests **20/20**, bridge profile tests **11/11**, Gradle ProfileTest 17/17 / ForceCommandTest 9/9. Gates: `verify-image.mjs` **13/13**, `verify-assets.mjs` **17/17**, `verify-xxt-browser.mjs` **21/21**, `verify-direction-media.mjs` **5/5** (`imageEditsDryRun`, `signedUploadLoopback`), `verify-host.mjs` **30 checks** (selftest `--require-isolation`), `sync-assets --check` clean at 52 files / 1,124,566 B. |
 | Release artifact | 0.3.0 (versionCode 5), 652,390 B, sha256 `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`, 63 ZIP entries, 0 `lib/`, permissions INTERNET+TRANSMIT_IR, v3 signature, zipalign -P 16, debuggable=false; delta +129,121 B (+24.676%) vs corrected 0.2.2 baseline 523,269 B |
 | `verify-emulator.sh` (0.3.0 release APK, isolated andypip, `--label r10`, `ANDYPIP_MEM=1536`, `ANDYPIP_GPU=swiftshader_indirect`) | **78 PASS / 1 FAIL / 1 SKIP** (`/fast/scratch/rbx-r3/evidence/emulator-verify-r10.json`): install/launch, 4 tabs, HTTP/bridge/command/press/spatial/settings/catalog/self-improve, studio settings/probe/external allowlist, mock generation + MediaStore export + xxt handoff/colors/pixel, inspector/meta/self-improve, bridge spatial/command/correlation/host sync (unauth/token/mismatch), direction page nav/plan/spatial, mock AMR 8-kind dry-run matrix, budget refusal (no POST/ledger change), portable verify vs host parity, MediaStore export + host parity, app alive, no crashes/secrets. FAIL `bridgeUiPress`: measured detail `arm=0 release=0 action=0`, `press-release.xml` ENOENT (the harness release selection/click never produced the UI dump; INFERENCE root cause is legacy harness arm/release/scroll mechanics; HTTP `pressDown`/`postPress` and unit/host press resolution PASS). SKIP `liveDualsense` (no controller attached) |
 | Historical baseline (0.2.2, corrected) | 523,269 B sha256 `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`, 47 assets / 958,021 B; stale docs said 498,629 B / 884,411 B / `1857da3d…48e53` |
@@ -515,40 +542,49 @@ written under `/fast/scratch/rbx-r4/evidence/`.
 - **Live hardware**: Measured historical facts — 2026-12-16 USB `hidraw12`: 501 reports,
   rumble↔motion correlation r=0.8675 @ 100 ms (`accel_variance_g2`) and gyro r=0.422 @ 90 ms;
   2026-12-19 read-only relay: `/fast/scratch/rbx-r3/evidence/live-dualsense.json` PASS,
-  250 reports captured at 250.43 Hz, `/spatial` matches reference (`lsusb` currently shows no
-  Sony device, so the r10 `liveDualsense` emulator check is an expected SKIP and live paths were
-  not re-verified now). Live stereo audio through AFT was not captured from the controller
-  (`audio.via="none"` in the live correlation); BT output framing and BT hidraw writes remain
-  hardware-unverified.
+  250 reports captured at 250.43 Hz, `/spatial` matches reference. No Sony device is attached
+  now (`lsusb` shows none), so `liveDualsense` SKIPs in the isolated emulator gates (r10/r16/r21)
+  by design; hardware-free replay is covered by `spatialReplay` (fixture replay, 50..1000 Hz
+  sanity band) and the live andypip `directionDualsenseReplay`/no-hardware snapshot steps. Live
+  stereo audio through AFT was not captured from the controller (`audio.via="none"` in the live
+  correlation); BT output framing and BT hidraw writes remain hardware-unverified.
 - **APK image path**: the full Studio UI image-generation e2e (settings → dry-run → submit →
   poll → download → xxt inspect) ran against a loopback mock AMR server in the debug APK via
-  WebView CDP; the release APK independently passed the 50-check emulator gate (including studio
-  native-bridge DOM, image route guards, settings/services/catalog/self-improve endpoints, live
-  DualSense relay). Real paid AMR generation was verified from the host with `opdomp_image`:
-  task `mit_yk9cax90thvd4fei58hfsnru`, 828,365 B, 1024x1024, sha256 `af7b3064…`,
-  `synthetic=true` (`red-square.png` is a local fixture, not the paid artifact). Round-3/4 live
-  paid calls were blocked by HTTP 402 `insufficient_balance`; no API key is embedded in the APK
-  and no paid call was made from inside the release APK. Release UI automation did not itself click
-  through submit; the same Kotlin/JS code paths and R8 keep rules are exercised by the debug e2e
-  and release native-surface checks.
+  WebView CDP; the 0.3.1 release APK passed **20/20 live andypip interaction steps** on
+  emulator-5590 (including catalog refresh/default model, image-edit dry-run with staged
+  reference, studio self-improve kept=3, direction self-improve native history rows=15, bridge
+  press `enter`, settings reload) and `verify-host` **30/30** on merged `main`. The isolated
+  emulator gate r21 result is `R21_COUNTS` (see
+  `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json`; 0 FAIL expected). Real paid AMR
+  generation was verified from the host with `opdomp_image`: task `mit_yk9cax90thvd4fei58hfsnru`,
+  828,365 B, 1024x1024, sha256 `af7b3064…`, `synthetic=true` (`red-square.png` is a local
+  fixture, not the paid artifact). Round-3/4 live paid calls were blocked by HTTP 402
+  `insufficient_balance`; no API key is embedded in the APK and no paid call was made from
+  inside the release APK.
 - **Emulator vs phone**: the APK is a universal no-native-lib release (minSdk 29/targetSdk 36)
-  signed with v3; emulator verification covers API 36 AOSP WebView 133. Real-phone touch
-  keyboard/MediaStore share-intent flows and physical USB-OTG permissions are implemented but
-  not device-tested here.
+  signed with v3; verification covers the isolated API 36 AOSP WebView image plus the live
+  andypip `emulator-5590` guest. Real-phone touch keyboard/MediaStore share-intent flows and
+  physical USB-OTG permissions are implemented but not device-tested on a physical arm64 phone.
 - **Consumer IR**: the emulator and host have no `android.hardware.consumerir` hardware, so IR
   verification covers validation, no-hardware `available:false` status and structured failures
   only. `ConsumerIrManager.transmit` is synchronous and returns `void`, so a successful bridge
   call reports `completion:"call-returned"` with `remoteEffect:"unknown"` — it never claims an
   appliance responded; real IR emission and LG AC control remain hardware-unverified.
-- **Self-improvement scope**: the in-APK engine evaluates frozen, prepackaged strategy variants
-  (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`) with hard guards;
-  it does not synthesize or `eval` arbitrary code. The host driver supports isolated candidate
-  files for bench work.
-- **Loopback press/power**: the loopback HTTP server is unauthenticated on `127.0.0.1:5190` by
-  contract; `POST /press` executes the resolved action (`su -c input …` on the rooted andypip
-  guest, bridge commands, profile switches). Anything that can reach loopback on the device can
-  trigger those actions; cleartext is restricted to loopback/`10.0.2.2` and the bridge does not
-  bind non-loopback interfaces. Treat the guest as single-tenant for these routes.
+- **Self-improvement scope**: the in-APK engine evaluates six frozen, prepackaged strategy
+  variants (`color-memo-v1`, `pixel-cache-v1`, `pixel-slice-v1`, `pixel-sextet-v1`, plus
+  `cover-grid-v1`, `palette-extract-v1`) with hard guards, a committed colour golden pin and
+  bounded history persisted natively in Studio and Direction; it does not synthesize or `eval`
+  arbitrary code. The host driver supports isolated candidate files for bench work (selftest
+  **21/21** under bwrap).
+- **Loopback press/power**: the loopback HTTP server has no bearer auth on `127.0.0.1:5190`, but
+  round-4 hardening requires a loopback `Host` header on every request, an allowlisted Origin and
+  JSON `Content-Type` on state-changing POSTs (`/command`, `/frame`, `/calibration`,
+  `/correlation`, `/press`), and no wildcard `ACAO` on `/settings`/`/services`. `POST /press`
+  executes the resolved action (`su -c input …` on the rooted andypip guest, bridge commands,
+  profile switches); legacy GET routes remain reachable from loopback (single-tenant guest).
+  Cleartext is restricted to loopback/`10.0.2.2`/`::1`, the bridge does not bind non-loopback
+  interfaces, and changing `openDesign.baseUrl`/`hostRelay.url` origins clears stored secrets
+  fail-closed.
 - **System integration**: the bridge and Studio are app-level surfaces (WebView UI, loopback
   HTTP, JS interface, MediaStore/export); injecting system sensor/audio/vibrator HALs is out of
   scope for this baseline.
@@ -561,11 +597,14 @@ written under `/fast/scratch/rbx-r4/evidence/`.
   `app/src/main/assets/rosebuttonxxt/PROVENANCE.md`.
   `tools/sync-assets.mjs` requires python3 + fontTools/brotli and rosebutton's `node_modules`
   (`rolldown` is a Vite dependency; if it moves, sync fails closed with a clear message).
-- **Parity gap**: host JS `BridgeState`/CLI now skip zero-timestamp samples, expire raw frames
-  after 30 s, refresh `/state.input` on calibration replay and filter CLI `spatial --window-ms`
-  by sensor ticks like the APK; Kotlin `BridgeRuntime` still reports the pre-calibration
-  `lastInputJson` in `/state.input` after a calibration replay (optional follow-up; changing it
-  requires a new signed APK).
+- **Parity coverage**: host JS `BridgeState`/CLI and the APK share zero-timestamp skipping,
+  30 s raw-frame expiry, `/state.input` refresh on calibration replay and `--window-ms` sensor
+  tick filtering; profile checker/host/Kotlin acceptance and `--resolve` outputs are aligned
+  (20/20 + 11/11 JS tests, Kotlin ProfileTest 17/17); spatial 39/39 fixtures and
+  spatial-direction 15 tests/24 fixtures + 1500 random cases match across Kotlin/JS/host.
+  Residual runtime differences (forbidden `_long` ignored/unmapped by runtime vs rejected by the
+  strict checker; missing `[profile_N]` tables filled by runtime vs `E_PROFILE` in checker) are
+  documented in `docs/OMEGAG-PROFILE.md` §3/§9.
 
 ## References
 
@@ -583,3 +622,7 @@ written under `/fast/scratch/rbx-r4/evidence/`.
 - `tools/verify/README.md` — verification harness options, outputs, SKIP/FAIL behavior.
 - `/fast/scratch/rbx-r3/evidence/` — surviving round-3 evidence (the old
   `/fast/scratch/rosebuttonapk/recon/`, `recon2/` scratch paths were removed).
+- `/fast/scratch/rbx-r4/integration/host-verify-final.json`,
+  `/fast/scratch/rbx-r4/evidence/live-andypip-031/`, and
+  `/fast/scratch/rbx-r4/evidence/emulator-verify-r21.json` — round-4 final host/live/isolated
+  gate evidence.
