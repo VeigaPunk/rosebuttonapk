@@ -1,5 +1,6 @@
 package dev.rosebutton.apk
 
+import dev.rosebutton.apk.bridge.Hex
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -7,6 +8,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.security.MessageDigest
+import java.util.Base64
 
 class DirectionShellTest {
     private val native = RosebuttonNative()
@@ -61,6 +64,40 @@ class DirectionShellTest {
             "E_ARGUMENT",
             JSONObject(native.directionSpatial("not json")).getString("code"),
         )
+    }
+
+    @Test
+    fun openDesignStageReferenceStagesValidPngAndRejectsInvalidInputs() {
+        val pngBase64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        val pngBytes = Base64.getDecoder().decode(pngBase64)
+        val staged = JSONObject(native.openDesignStageReference(pngBase64, "tiny.png", "image/png"))
+        assertEquals(true, staged.getBoolean("ok"))
+        val id = staged.getString("id")
+        assertTrue(id.matches(Regex("ref_[0-9a-f]+")))
+        val path = staged.getString("path").replace('\\', '/')
+        assertTrue(path.contains("staged-references/"))
+        assertFalse(path.contains(".."))
+        assertEquals(pngBytes.size, staged.getInt("bytes"))
+        assertEquals("image/png", staged.getString("mime"))
+        assertEquals(
+            Hex.encode(MessageDigest.getInstance("SHA-256").digest(pngBytes)),
+            staged.getString("sha256"),
+        )
+
+        val contractCodes = setOf("E_ARGUMENT", "E_TOO_LARGE", "E_UNSUPPORTED")
+        val cases: List<Triple<String?, String, String?>> = listOf(
+            Triple(pngBase64, "tiny.png", "image/gif"),
+            Triple(pngBase64, "tiny.jpg", "image/jpeg"),
+            Triple("!!!not-base64!!!", "tiny.png", "image/png"),
+            Triple(null, "tiny.png", "image/png"),
+        )
+        for ((base64, name, mime) in cases) {
+            val failure = JSONObject(native.openDesignStageReference(base64, name, mime))
+            assertEquals(false, failure.getBoolean("ok"))
+            assertTrue(failure.getString("code") in contractCodes)
+            assertTrue(failure.getString("message").isNotBlank())
+        }
     }
 
     @Test
@@ -141,9 +178,9 @@ class DirectionShellTest {
             ),
             mapOf(
                 "round" to 2, "target" to "palette", "candidate" to "palette-extract-v1",
-                "baseline_ms" to 3.0, "best_ms" to 2.5, "guard_pass" to true,
-                "guard_errors" to emptyList<String>(), "kept" to false,
-                "reason" to "regressed", "timestamp" to 1700000001000L,
+                "baseline_ms" to 3.0, "best_ms" to 3.0, "candidate_ms" to 2.9,
+                "guard_pass" to true, "guard_errors" to emptyList<String>(), "kept" to false,
+                "reason" to "no_improvement", "timestamp" to 1700000001000L,
             ),
         )
         val saved = JSONObject(BridgeRuntime.saveSelfImproveHistoryJson(dev.rosebutton.apk.bridge.Json.stringify(entries)))

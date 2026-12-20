@@ -44,6 +44,7 @@ object BridgeRuntime {
     const val VERSION = "0.1.0"
     const val PORT = 5190
     const val SCHEMA = "rosebutton.bridge.v1"
+    private const val DEFAULT_APP_VERSION = "0.3.1"
     private const val MAX_RAW_IMU_FRAMES = 512
     private const val RAW_IMU_FRAME_TTL_MS = 30_000L
 
@@ -112,6 +113,7 @@ object BridgeRuntime {
                     externalOps = AndroidExternalOpenOps(app),
                     loopbackProbe = { loopbackProbeMap() },
                     directionCatalogLoader = { loadDirectionCatalogJson() },
+                    motionProbe = { motionProbeMap() },
                 )
                 historyStore = SelfImproveHistoryStore(AndroidHistoryBackend(app))
             }
@@ -169,7 +171,7 @@ object BridgeRuntime {
                 "hw.accelerometer=no", "hw.gyroscope=no",
                 "android.hardware.sensor.accelerometer", "android.hardware.sensor.gyroscope",
             ),
-            "available" to true,
+            "available" to motionAvailable(),
         ),
         Json.obj(
             "id" to "force",
@@ -207,6 +209,10 @@ object BridgeRuntime {
             "available" to true,
         ),
     )
+
+    @Synchronized
+    private fun motionAvailable(): Boolean =
+        usbConnected || lastImuInput != null || rawImuFrames.isNotEmpty()
 
     private fun profileSummary(): LinkedHashMap<String, Any?> = Json.obj(
         "name" to "android",
@@ -264,12 +270,24 @@ object BridgeRuntime {
         "error" to calibrationError,
     )
 
+    @Suppress("DEPRECATION")
+    fun appVersion(): String {
+        val context = appContext ?: return DEFAULT_APP_VERSION
+        return try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            info.versionName?.takeIf { it.isNotBlank() } ?: DEFAULT_APP_VERSION
+        } catch (_: Throwable) {
+            DEFAULT_APP_VERSION
+        }
+    }
+
     @Synchronized
     fun statusJson(): String {
         val map = Json.obj(
             "ok" to true,
             "name" to "rosebutton",
             "version" to VERSION,
+            "appVersion" to appVersion(),
             "bridgePort" to PORT,
             "profile" to profileSummary(),
             "hardware" to hardwareStatus(),
@@ -384,6 +402,7 @@ object BridgeRuntime {
         spatialHistory.clear()
         lastImuInput = null
         lastPhysicsJson = null
+        lastInputJson = null
         if (parsed != null && replayRaw) replayRawImuFramesLocked()
     }
 
@@ -406,6 +425,9 @@ object BridgeRuntime {
             spatialHistory.add(sample)
             lastPhysicsJson = physicsWindow.view()
         }
+        val latest = lastImuInput ?: return
+        lastInput = latest
+        lastInputJson = latest.toJson()
     }
 
     @Synchronized
@@ -418,6 +440,7 @@ object BridgeRuntime {
         spatialHistory.clear()
         lastImuInput = null
         lastPhysicsJson = null
+        lastInputJson = null
         rawImuFrames.clear()
     }
 
@@ -438,6 +461,7 @@ object BridgeRuntime {
         spatialHistory.clear()
         lastImuInput = null
         lastPhysicsJson = null
+        lastInputJson = null
         rawImuFrames.clear()
     }
 
@@ -458,7 +482,7 @@ object BridgeRuntime {
         if (allSamples.isEmpty()) return null
         val samples = filterSamplesByWindow(allSamples, windowMs)
         if (samples.isEmpty()) return null
-        return SpatialComputer.snapshot(input, samples, windowMs)
+        return SpatialComputer.snapshot(input, samples, windowMs, nowMs().toDouble())
     }
 
     private fun filterSamplesByWindow(samples: List<MotionSample>, windowMs: Int): List<MotionSample> {
@@ -750,9 +774,23 @@ object BridgeRuntime {
         "error" to if (httpListening) null else "E_NOT_RUNNING",
     )
 
+    @Synchronized
+    private fun motionProbeMap(): LinkedHashMap<String, Any?> {
+        val available = motionAvailable()
+        return Json.obj(
+            "configured" to true,
+            "ok" to available,
+            "latency_ms" to 0L,
+            "available" to available,
+            "status" to if (available) 200 else 0,
+            "error" to if (available) null else "E_NO_DEVICE",
+        )
+    }
+
     private fun defaultService(): OpenDesignService = OpenDesignService.inMemory(
         loopbackProbe = { loopbackProbeMap() },
         directionCatalogLoader = { loadDirectionCatalogJson() },
+        motionProbe = { motionProbeMap() },
     )
 
     private fun getService(): OpenDesignService = service ?: synchronized(serviceLock) {
@@ -785,6 +823,9 @@ object BridgeRuntime {
 
     fun openDesignExportImageJson(id: String?, action: String?): String =
         getService().openDesignExportImageJson(id, action)
+
+    fun openDesignStageReferenceJson(base64: String?, name: String?, mime: String?): String =
+        getService().openDesignStageReferenceJson(base64, name, mime)
 
     fun openDesignMediaListJson(): String = getService().openDesignMediaListJson()
 
@@ -916,4 +957,27 @@ object BridgeRuntime {
         }
         else -> value
     }
+}
+
+/**
+ * Compatibility overload for the L4 spatial staleness guard. Once SpatialComputer exposes its
+ * clock-aware snapshot overload, Kotlin member resolution selects that implementation; before the
+ * merge this extension applies the same 1000 ms wall-clock staleness rule so /spatial and
+ * /state.spatial already fail closed on stale samples.
+ */
+private fun SpatialComputer.snapshot(
+    input: DecodedInput?,
+    samples: List<MotionSample>,
+    windowMs: Int,
+    nowMs: Double?,
+): LinkedHashMap<String, Any?>? {
+    if (!SpatialComputer.isUsableInput(input) || samples.isEmpty()) return null
+    if (nowMs != null && nowMs.isFinite()) {
+        var newest = Double.NEGATIVE_INFINITY
+        for (sample in samples) {
+            if (sample.timeMs.isFinite() && sample.timeMs > newest) newest = sample.timeMs
+        }
+        if (newest.isFinite() && nowMs - newest > 1000.0) return null
+    }
+    return SpatialComputer.snapshot(input, samples, windowMs)
 }

@@ -540,6 +540,8 @@ data class OpenDesignModel(
 ) {
     fun isUsable(): Boolean = enabled && entitled != false
 
+    fun isSubmittable(): Boolean = isUsable() && entitled == true
+
     fun endpoint(edits: Boolean): OpenDesignEndpointSchema? = if (edits) editsEndpoint else generationEndpoint
 
     fun requireEndpoint(edits: Boolean): OpenDesignEndpointSchema {
@@ -672,6 +674,18 @@ data class OpenDesignCatalog(
         return model
     }
 
+    fun requireSubmittableModel(id: String, kind: String? = null): OpenDesignModel {
+        val model = requireModel(id, kind)
+        if (!model.isSubmittable()) {
+            val label = kind?.let { OpenDesignKinds.normalize(it) } ?: "media"
+            throw OpenDesignException(OpenDesignCodes.MODEL_NOT_FOUND, "model unavailable for $label generation in this catalog")
+        }
+        return model
+    }
+
+    private fun usableModelId(id: String?): String? =
+        id?.takeIf { candidate -> models.any { it.id == candidate && it.isUsable() } }
+
     /** Catalog envelope matching the JS `openDesignCatalog` response shape. */
     fun responseMap(
         sourceOverride: String? = null,
@@ -684,7 +698,7 @@ data class OpenDesignCatalog(
         out["source"] = sourceOverride ?: source
         out["catalog_version"] = catalogVersion
         out["generated_at"] = generatedAt
-        out["defaultModel"] = defaultModelOverride ?: defaultModel ?: models.firstOrNull { it.isUsable() }?.id
+        out["defaultModel"] = usableModelId(defaultModelOverride) ?: defaultModel ?: models.firstOrNull { it.isUsable() }?.id
         out["models"] = models.map { it.toMap() }
         out["imageModels"] = imageModels().map { it.toMap() }
         out["kinds"] = kinds()
@@ -853,7 +867,12 @@ data class OpenDesignCatalog(
             val syntheticRow = LinkedHashMap<String, Any?>(row)
             syntheticRow["kind"] = kind
             syntheticRow["id"] = id
-            syntheticRow["endpoints"] = listOf("/api/v1/media" + OpenDesignKinds.submitRoute(kind))
+            val declaredEndpoints = OpenDesignParse.stringList(row["endpoints"])
+            syntheticRow["endpoints"] = if (!declaredEndpoints.isNullOrEmpty()) {
+                declaredEndpoints
+            } else {
+                listOf("/api/v1/media" + OpenDesignKinds.submitRoute(kind))
+            }
             syntheticRow["input_schema"] = schema
             val limits = LinkedHashMap<String, Any?>()
             OpenDesignParse.asMap(row["limits"])?.let { limits.putAll(it) }

@@ -96,4 +96,51 @@ class GeneratedImageRouteTest {
         File(dir, "image.png.generation.json").writeText("{\"schema_version\":1,\"kind\":\"image\",\"synthetic\":true,\"output\":{}}")
         assertNull(store.find(id))
     }
+
+    @Test
+    fun generatedRouteAndListReuseCachedVerificationForUnchangedMedia() {
+        val root = File("build/generated-route-test/${UUID.randomUUID()}")
+        root.mkdirs()
+        dirs.add(root)
+        val id = "img-cache"
+        val dir = File(root, id).apply { mkdirs() }
+        val png = AmrMediaFixtures.pngBytes(16, 12)
+        val file = File(dir, "image.png").apply { writeBytes(png) }
+        val sha = OpenDesignHashes.hex(MessageDigest.getInstance("SHA-256").digest(png))
+        var hashCalls = 0
+        val store = GeneratedImageStore(root) { target ->
+            hashCalls++
+            OpenDesignHashes.hex(MessageDigest.getInstance("SHA-256").digest(target.readBytes()))
+        }
+        store.writeSidecar(
+            file,
+            OpenDesignSidecar.build(
+                OpenDesignSidecarInput(
+                    model = "gpt-image-2.6-flare",
+                    prompt = "A red square",
+                    output = OpenDesignSidecarOutput("image.png", sha, png.size.toLong(), 16, 12),
+                    aspectRatio = "1:1",
+                    resolution = "1K",
+                    providerTaskId = "task-1",
+                    startedAt = "2026-12-16T00:00:00Z",
+                    finishedAt = "2026-12-16T00:00:01Z",
+                ),
+            ),
+        )
+        val url = "https://appassets.androidplatform.net/opendesign/generated/$id"
+        val firstMatch = GeneratedImageRoute.resolve(url, "GET")
+        assertEquals(200, firstMatch.status)
+        val first = store.find(firstMatch.id!!)
+        assertNotNull(first)
+        assertEquals(1, hashCalls)
+        val secondMatch = GeneratedImageRoute.resolve(url, "GET")
+        assertEquals(200, secondMatch.status)
+        val second = store.find(secondMatch.id!!)
+        assertNotNull(second)
+        assertEquals(sha, second!!.sha256)
+        assertEquals(1, hashCalls)
+        assertEquals(listOf(id), store.list().map { it.id })
+        assertEquals(listOf(id), store.list().map { it.id })
+        assertEquals(1, hashCalls)
+    }
 }

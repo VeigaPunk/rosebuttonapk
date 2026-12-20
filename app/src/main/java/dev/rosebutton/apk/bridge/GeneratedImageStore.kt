@@ -7,9 +7,13 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Pure-JVM route classification for the same-origin generated image endpoint. */
 data class GeneratedRouteMatch(
@@ -120,8 +124,28 @@ object GeneratedMediaRoute {
  * `<kind>.<ext>.generation.json` provenance sidecar, where `<kind>` is one of
  * image|video|audio|asset. Reads validate sidecars and per-kind magic; callers never
  * receive paths derived from unvalidated input.
+ *
+ * Verified SHA-256 digests are cached per canonical sidecar path, keyed by media and sidecar
+ * mtime/length. A cache hit still re-parses the sidecar and re-runs magic, probe, dimension and
+ * duration checks; only the full-file SHA-256 read is skipped. Entries are stored only after
+ * every check passes and are invalidated when either file's identity changes or validation
+ * fails. Tradeoff: an in-place media rewrite that preserves both length and mtime while leaving
+ * the sidecar unchanged can reuse the cached digest without detection.
  */
-class GeneratedImageStore(private val root: File) {
+class GeneratedImageStore(
+    private val root: File,
+    private val hashFile: (File) -> String? = { file -> sha256File(file) },
+) {
+    private data class CacheEntry(
+        val fileMtime: FileTime,
+        val fileLength: Long,
+        val sidecarMtime: FileTime,
+        val sidecarLength: Long,
+        val sha256: String,
+    )
+
+    private val shaCache = ConcurrentHashMap<String, CacheEntry>()
+
     data class StoredImage(
         val id: String,
         val file: File,
@@ -159,6 +183,7 @@ class GeneratedImageStore(private val root: File) {
     fun writeSidecar(imageFile: File, record: Map<String, Any?>): File {
         val sidecarFile = File(imageFile.parentFile, imageFile.name + ".generation.json")
         val text = OpenDesignSidecar.serialize(record)
+        // writeAtomic drops the cached verification so the next read re-hashes once.
         writeAtomic(sidecarFile, text.toByteArray(Charsets.UTF_8))
         return sidecarFile
     }
@@ -234,7 +259,22 @@ class GeneratedImageStore(private val root: File) {
     )
 
     private fun readStored(id: String, imageFile: File, sidecarFile: File): StoredImage? {
-        if (sidecarFile.length() > 256L * 1024L) return null
+        // find() derives this path from root.canonicalFile, so it already matches cacheKeyFor().
+        val key = sidecarFile.path
+        val stored = readStoredVerified(id, imageFile, sidecarFile, key)
+        if (stored == null) shaCache.remove(key)
+        return stored
+    }
+
+    private fun readStoredVerified(id: String, imageFile: File, sidecarFile: File, cacheKey: String): StoredImage? {
+        val imageAttrs = fileAttributes(imageFile) ?: return null
+        val sidecarAttrs = fileAttributes(sidecarFile) ?: return null
+        if (!imageAttrs.isRegularFile || !sidecarAttrs.isRegularFile) return null
+        val fileLength = imageAttrs.size()
+        val fileMtime = imageAttrs.lastModifiedTime()
+        val sidecarLength = sidecarAttrs.size()
+        val sidecarMtime = sidecarAttrs.lastModifiedTime()
+        if (sidecarLength > 256L * 1024L) return null
         val sidecar = try {
             OpenDesignJson.parseObject(sidecarFile.readText(Charsets.UTF_8))
         } catch (_: Throwable) {
@@ -254,13 +294,23 @@ class GeneratedImageStore(private val root: File) {
         val output = OpenDesignParse.asMap(sidecar["output"]) ?: return null
         if (OpenDesignParse.asString(output["name"]) != imageFile.name) return null
         val bytes = OpenDesignParse.asLong(output["bytes"]) ?: return null
-        if (bytes <= 0L || bytes != imageFile.length()) return null
+        if (bytes <= 0L || bytes != fileLength) return null
         val sha = OpenDesignParse.asString(output["sha256"]) ?: return null
         if (!Regex("^[0-9a-f]{64}$").matches(sha)) return null
         val mime = mimeForFileName(imageFile.name) ?: return null
         val info = OpenDesignMedia.probeFile(imageFile, kind) ?: return null
         if (info.mime != mime) return null
-        if (sha256File(imageFile) != sha) return null
+        val cached = shaCache[cacheKey]
+        val cacheHit = cached != null &&
+            cached.fileMtime == fileMtime &&
+            cached.fileLength == fileLength &&
+            cached.sidecarMtime == sidecarMtime &&
+            cached.sidecarLength == sidecarLength &&
+            cached.sha256 == sha
+        if (!cacheHit) {
+            val actualSha = hashFile(imageFile) ?: return null
+            if (actualSha != sha) return null
+        }
         val width = OpenDesignParse.asInt(output["width"])
         val height = OpenDesignParse.asInt(output["height"])
         val duration = OpenDesignParse.asDouble(output["duration_seconds"])
@@ -291,7 +341,7 @@ class GeneratedImageStore(private val root: File) {
             ?: ""
         val model = OpenDesignParse.asString(sidecar["model"]) ?: ""
         val prompt = OpenDesignParse.asString(request?.get("prompt")) ?: ""
-        return StoredImage(
+        val stored = StoredImage(
             id = id,
             file = imageFile,
             sidecarFile = sidecarFile,
@@ -307,6 +357,29 @@ class GeneratedImageStore(private val root: File) {
             kind = kind,
             durationSeconds = duration ?: info.durationSeconds,
         )
+        if (!cacheHit) {
+            shaCache[cacheKey] = CacheEntry(fileMtime, fileLength, sidecarMtime, sidecarLength, sha)
+        }
+        return stored
+    }
+
+    private fun fileAttributes(file: File): BasicFileAttributes? = try {
+        Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun cacheKeyFor(file: File): String = try {
+        file.canonicalPath
+    } catch (_: IOException) {
+        file.absolutePath
+    }
+
+    private fun invalidateCacheFor(target: File) {
+        shaCache.remove(cacheKeyFor(target))
+        if (!target.name.endsWith(".generation.json")) {
+            shaCache.remove(cacheKeyFor(File(target.parentFile, target.name + ".generation.json")))
+        }
     }
 
     private fun writeAtomic(target: File, bytes: ByteArray) {
@@ -327,6 +400,9 @@ class GeneratedImageStore(private val root: File) {
             throw OpenDesignException(OpenDesignCodes.STORAGE_ERROR, "could not write image metadata")
         } finally {
             runCatching { Files.deleteIfExists(tmp.toPath()) }
+            // Invalidate after every write attempt so a changed or failed sidecar never reuses
+            // a previously cached verification.
+            invalidateCacheFor(target)
         }
     }
 

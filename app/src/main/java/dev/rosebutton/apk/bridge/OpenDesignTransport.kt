@@ -117,19 +117,32 @@ object OpenDesignUrls {
     }
 
     private fun isTraversalSegment(segment: String): Boolean {
-        val decoded = percentDecodeDots(segment).lowercase(Locale.ROOT)
-        return decoded == ".." || decoded == "." || decoded.contains("/../") || decoded.endsWith("/..")
+        val decoded = percentDecodeRepeatedly(segment) ?: return true
+        if (decoded == "." || decoded == "..") return true
+        if (decoded.any { it.isISOControl() }) return true
+        if (decoded.contains('/') || decoded.contains('\\')) return true
+        return decoded.split('/', '\\').any { it == "." || it == ".." }
     }
 
-    private fun percentDecodeDots(segment: String): String {
-        // Decode %2e / %2E (dot) and %2f / %2F (slash) to catch encoded traversal segments.
-        val sb = StringBuilder()
+    /** Decodes all `%XX` escapes until stable, capped at 4 iterations; null if still unstable. */
+    private fun percentDecodeRepeatedly(segment: String): String? {
+        var current = segment
+        repeat(4) {
+            val next = percentDecodeAll(current)
+            if (next == current) return current
+            current = next
+        }
+        return if (percentDecodeAll(current) == current) current else null
+    }
+
+    private fun percentDecodeAll(segment: String): String {
+        if (!segment.contains('%')) return segment
+        val sb = StringBuilder(segment.length)
         var i = 0
         while (i < segment.length) {
             if (segment[i] == '%' && i + 2 < segment.length) {
-                val hex = segment.substring(i + 1, i + 3)
-                val code = hex.toIntOrNull(16)
-                if (code != null && (code == '.'.code || code == '/'.code || code == '\\'.code)) {
+                val code = hexByte(segment, i + 1)
+                if (code != null) {
                     sb.append(code.toChar())
                     i += 3
                     continue
@@ -139,6 +152,21 @@ object OpenDesignUrls {
             i++
         }
         return sb.toString()
+    }
+
+    private fun hexByte(text: String, offset: Int): Int? {
+        var value = 0
+        for (i in 0 until 2) {
+            val ch = text[offset + i]
+            val digit = when (ch) {
+                in '0'..'9' -> ch - '0'
+                in 'a'..'f' -> ch - 'a' + 10
+                in 'A'..'F' -> ch - 'A' + 10
+                else -> return null
+            }
+            value = value * 16 + digit
+        }
+        return value
     }
 
     fun normalizeHost(raw: String?): String? {
