@@ -1,5 +1,6 @@
 package dev.rosebutton.apk
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -13,18 +14,22 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.util.Log
+import java.util.UUID
 
 /** Optional UsbManager path for a real DualSense/DualSense Edge attached over USB OTG; degrades cleanly. */
 class DualSenseUsb(private val context: Context, private val runtime: BridgeRuntime) {
     private val usbManager: UsbManager? = context.getSystemService(Context.USB_SERVICE) as? UsbManager
-    private var connection: UsbDeviceConnection? = null
-    private var device: UsbDevice? = null
-    private var iface: UsbInterface? = null
+    @Volatile private var connection: UsbDeviceConnection? = null
+    @Volatile private var device: UsbDevice? = null
+    @Volatile private var iface: UsbInterface? = null
     private var inEndpoint: UsbEndpoint? = null
-    private var outEndpoint: UsbEndpoint? = null
+    @Volatile private var outEndpoint: UsbEndpoint? = null
     private var readThread: Thread? = null
     @Volatile private var running = false
     private var receiver: BroadcastReceiver? = null
+    // Unguessable: before Android 13 the receiver below cannot be closed to other apps, and only the
+    // system may send the two USB_DEVICE_* actions.
+    private val permissionAction = "$ACTION_PERMISSION.${UUID.randomUUID()}"
 
     fun start() {
         if (usbManager == null) {
@@ -34,7 +39,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_DEVICE_ATTACHED)
             addAction(ACTION_USB_DEVICE_DETACHED)
-            addAction(ACTION_PERMISSION)
+            addAction(permissionAction)
         }
         val r = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
@@ -51,7 +56,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
                             disconnect("DualSense USB detached")
                         }
                     }
-                    ACTION_PERMISSION -> {
+                    permissionAction -> {
                         val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                         if (granted) refresh() else runtime.updateUsbStatus(false, "USB permission denied")
                     }
@@ -61,9 +66,9 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
         receiver = r
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(r, filter, Context.RECEIVER_EXPORTED)
+                context.registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
-                context.registerReceiver(r, filter)
+                registerLegacyReceiver(r, filter)
             }
         } catch (t: Throwable) {
             Log.w("Rosebutton", "USB receiver registration failed: ${t.message}")
@@ -73,6 +78,12 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
         } catch (t: Throwable) {
             runtime.updateUsbStatus(false, "USB init failed: ${t.message ?: t.javaClass.simpleName}")
         }
+    }
+
+    /** The exported flag does not exist before Android 13; [permissionAction] keeps other apps out. */
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
+    private fun registerLegacyReceiver(receiver: BroadcastReceiver, filter: IntentFilter) {
+        context.registerReceiver(receiver, filter)
     }
 
     private fun findDualSense(): UsbDevice? {
@@ -98,7 +109,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
                 dev.vendorId, dev.productId, dev.deviceName,
             )
             try {
-                val intent = Intent(ACTION_PERMISSION).setPackage(context.packageName)
+                val intent = Intent(permissionAction).setPackage(context.packageName)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
                 val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
@@ -191,13 +202,16 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
     private fun readLoop(conn: UsbDeviceConnection, ep: UsbEndpoint) {
         val size = Math.max(ep.maxPacketSize, 64)
         val buf = ByteArray(size)
+        val backoff = ReadBackoff()
         while (running && conn === connection) {
+            val startedNs = System.nanoTime()
             val n = try {
                 conn.bulkTransfer(ep, buf, buf.size, 250)
             } catch (t: Throwable) {
                 -1
             }
             if (n > 0) {
+                backoff.succeeded()
                 try {
                     runtime.ingestFrame(buf.copyOf(n))
                 } catch (t: Throwable) {
@@ -207,9 +221,19 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
                 val current = device ?: break
                 val stillAttached = usbManager?.deviceList?.get(current.deviceName) != null
                 if (!stillAttached) break
+                val pauseMs = backoff.failed((System.nanoTime() - startedNs) / 1_000_000L)
+                if (pauseMs > 0) {
+                    try {
+                        Thread.sleep(pauseMs)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
             }
         }
         if (running && conn === connection) {
+            // Lets a later refresh reconnect even when the device kept its name.
+            running = false
             runtime.onUsbDisconnected()
             runtime.updateUsbStatus(false, "DualSense USB read loop stopped")
         }
@@ -236,6 +260,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
     private fun disconnectInternal() {
         running = false
         try {
+            readThread?.interrupt()
             readThread?.join(300)
         } catch (_: InterruptedException) {
         }
