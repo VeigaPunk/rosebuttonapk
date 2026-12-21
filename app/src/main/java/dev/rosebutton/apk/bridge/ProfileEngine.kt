@@ -24,6 +24,8 @@ class ProfileEngine {
     var calibration: ImuCalibration? = null
     var clockMs: Long = 0
     var androidExecutor: ((String) -> Boolean)? = null
+    /** True while earlier Android commands are unfinished: held-button repeats then skip a beat. */
+    var androidBusy: (() -> Boolean)? = null
     /** Most recent resolved commands, bounded so a held repeat: action cannot grow it for the process lifetime. */
     val executedAndroidCommands = ArrayDeque<String>()
 
@@ -161,6 +163,7 @@ class ProfileEngine {
         val rgb = config.profileLightbar.getOrNull(index)
             ?: intArrayOf(config.lightbar.r, config.lightbar.g, config.lightbar.b)
         output.applyLightbar(rgb[0], rgb[1], rgb[2])
+        output.changed()
         if (rumble && config.rumble.onProfileSwitch) {
             ForceController.execute(output, "rumble 0 96 60", clockMs)
         }
@@ -369,7 +372,9 @@ class ProfileEngine {
     private fun fireAction(action: ResolvedAction) {
         when {
             action.type == "seq" -> action.steps?.forEach { fireAction(it) }
-            action.isRepeat -> action.inner?.let { fireAction(it) }
+            action.isRepeat -> action.inner?.let {
+                if (it.androidCommand == null || androidBusy?.invoke() != true) fireAction(it)
+            }
             action.isHold || action.kind == "click" -> { /* pointer event is reported in the action JSON */ }
             action.isProfileSwitch -> { /* handled on press edge or short release */ }
             action.kind == "mic-toggle" -> output.toggleMicMute()

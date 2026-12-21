@@ -37,6 +37,8 @@ import java.io.InputStreamReader
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Future
 
 /** Process-wide bridge state shared by window.RosebuttonNative, the loopback HTTP server and USB. */
 object BridgeRuntime {
@@ -86,7 +88,12 @@ object BridgeRuntime {
     @Volatile var usbVendorId: Int = 0
     @Volatile var usbProductId: Int = 0
     @Volatile var usbDeviceName: String? = null
-    @Volatile private var usbTransport: DualSenseUsb? = null
+    @Volatile internal var usbOutput: UsbOutputSender? = null
+    @Volatile internal var profileStore: ProfileStore? = null
+    private var profileSaved = false
+    private var profileText = DefaultProfile.TOML
+    private var sentRevision = 0L
+    private var scheduledRumble = 0L
     private val startNanos = System.nanoTime()
     private val tapEncoder = TapObservationEncoder()
     private val eventHub = BridgeEventHub()
@@ -95,10 +102,12 @@ object BridgeRuntime {
         if (initialized) return
         synchronized(this) {
             if (initialized) return
-            engine.androidExecutor = { command -> AndroidActionExecutor.execute(command) }
-            loadBundledProfile(context.applicationContext)
+            engine.androidExecutor = { command -> AndroidActionExecutor.enqueue(command) }
+            engine.androidBusy = { AndroidActionExecutor.busy }
+            profileStore = ProfileStore(File(context.applicationContext.filesDir, "profile.toml"))
             val app = context.applicationContext
             appContext = app
+            loadStartupProfile()
             synchronized(serviceLock) {
                 service = OpenDesignService(
                     settingsStore = SettingsStore(AndroidSettingsBackend(app)),
@@ -123,7 +132,7 @@ object BridgeRuntime {
             }
             try {
                 val usb = DualSenseUsb(context.applicationContext, this)
-                usbTransport = usb
+                usbOutput = UsbOutputSender(usb::sendOutput)
                 usb.start()
             } catch (t: Throwable) {
                 Log.w("Rosebutton", "USB DualSense path unavailable: ${t.message}")
@@ -140,17 +149,38 @@ object BridgeRuntime {
         }
     }
 
-    /** Prefer an assets/profiles/android.toml bundled at integration; otherwise keep DefaultProfile. */
-    private fun loadBundledProfile(context: Context) {
+    private fun installProfileLocked(toml: String, saved: Boolean): LinkedHashMap<String, Any?> {
+        val result = engine.loadProfileJson(toml, nowMs())
+        if (result["ok"] == true) {
+            profileText = toml
+            profileSaved = saved
+        }
+        return result
+    }
+
+    /** The profile the user saved, or the built-in one when none is saved or it no longer parses. */
+    private fun loadStartupProfile() {
+        val saved = profileStore?.read()
+        if (saved != null && installProfileLocked(saved, saved = true)["ok"] == true) return
+        loadBundledProfile()
+    }
+
+    /** Prefer an assets/profiles/android.toml bundled at integration; otherwise use DefaultProfile. */
+    private fun loadBundledProfile() {
+        val context = appContext ?: return installDefaultProfile()
         for (asset in listOf("profiles/android.toml", "android.toml")) {
             try {
                 val toml = context.assets.open(asset).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val result = engine.loadProfileJson(toml, nowMs())
-                if (result["ok"] == true) return
+                if (installProfileLocked(toml, saved = false)["ok"] == true) return
             } catch (_: java.io.IOException) {
             } catch (_: Throwable) {
             }
         }
+        installDefaultProfile()
+    }
+
+    private fun installDefaultProfile() {
+        installProfileLocked(DefaultProfile.TOML, saved = false)
     }
 
     fun nowMs(): Long = (System.nanoTime() - startNanos) / 1_000_000L
@@ -317,8 +347,13 @@ object BridgeRuntime {
         }
     }
 
-    @Synchronized
     fun statusJson(): String {
+        // The first check starts `su` and may wait on a root prompt; cache it before taking the lock.
+        AndroidActionExecutor.isSuAvailable()
+        return synchronized(this) { statusLocked() }
+    }
+
+    private fun statusLocked(): String {
         val map = Json.obj(
             "ok" to true,
             "name" to "rosebutton",
@@ -339,23 +374,55 @@ object BridgeRuntime {
     @Synchronized
     fun componentsJson(): String = Json.stringify(Json.obj("ok" to true, "components" to componentsList()))
 
-    @Synchronized
     fun commandJson(text: String): String {
-        val result = ForceController.execute(output, text, System.currentTimeMillis())
-        touch()
-        if (result["ok"] == true) {
-            val usbHex = result["wire_hex"] as? String
-            if (usbHex != null && usbConnected) {
-                val bytes = Hex.parse(usbHex)
-                val sent = bytes != null && usbTransport?.sendOutput(bytes) == true
-                if (!sent) {
-                    result["ok"] = false
-                    result["code"] = "E_SEND"
-                    result["message"] = "DualSense USB output write failed"
-                }
-            }
+        val result: LinkedHashMap<String, Any?>
+        val write: Future<Boolean>?
+        synchronized(this) {
+            result = ForceController.execute(output, text, System.currentTimeMillis())
+            touch()
+            if (result["ok"] != true || !usbConnected) return Json.stringify(result)
+            write = sendOutputLocked(required = true)
         }
-        return Json.stringify(result)
+        // Wait outside the lock: input frames keep flowing while the controller takes the write.
+        val sent = try {
+            write?.get() == true
+        } catch (_: ExecutionException) {
+            false
+        }
+        // The result also sits in the command history, so change it only under the lock.
+        return synchronized(this) {
+            if (!sent) {
+                result["ok"] = false
+                result["code"] = "E_SEND"
+                result["message"] = "DualSense USB output write failed"
+            }
+            Json.stringify(result)
+        }
+    }
+
+    /**
+     * Sends the current output state to the attached controller when it changed, whether a command,
+     * a profile action or a profile switch changed it, and ends a rumble after its duration: the
+     * controller itself keeps the motors on until told otherwise.
+     */
+    private fun sendOutputLocked(required: Boolean): Future<Boolean>? {
+        val sender = usbOutput
+        if (!usbConnected || sender == null || output.revision == sentRevision) return null
+        sentRevision = output.revision
+        val rumble = output.rumbleRevision
+        if (rumble != scheduledRumble) {
+            scheduledRumble = rumble
+            if (output.rumbleMs > 0) sender.schedule(output.rumbleMs.toLong()) { endRumble(rumble) }
+        }
+        return sender.submit(output.frameUsb(), required)
+    }
+
+    @Synchronized
+    private fun endRumble(startedBy: Long) {
+        if (output.rumbleRevision != startedBy) return
+        output.endRumble()
+        touch()
+        sendOutputLocked(required = false)
     }
 
     @Synchronized
@@ -393,6 +460,7 @@ object BridgeRuntime {
                 addSampleLocked(input, nowMs())
             }
             lastPointerEvents = engine.processInput(input, nowMs()).pointer
+            sendOutputLocked(required = false)
         }
         touch()
         return null
@@ -537,10 +605,32 @@ object BridgeRuntime {
 
     @Synchronized
     fun loadProfileJson(toml: String): String {
-        val result = engine.loadProfileJson(toml, nowMs())
+        val result = installProfileLocked(toml, saved = false)
+        if (result["ok"] == true) {
+            profileSaved = profileStore?.save(toml) == true
+            result["saved"] = profileSaved
+            sendOutputLocked(required = false)
+        }
         touch()
         return Json.stringify(result)
     }
+
+    /** Forgets the saved profile and returns to the built-in one. */
+    @Synchronized
+    fun resetProfileJson(): String {
+        if (profileStore?.clear() == false) {
+            return Json.stringify(error("E_STORAGE", "the saved profile could not be removed"))
+        }
+        loadBundledProfile()
+        sendOutputLocked(required = false)
+        touch()
+        return profileTextJson()
+    }
+
+    /** The active profile's own text, so the page can show it for editing. */
+    @Synchronized
+    fun profileTextJson(): String =
+        Json.stringify(Json.obj("ok" to true, "saved" to profileSaved, "toml" to profileText))
 
     @Synchronized
     fun profileJson(): String = Json.stringify(engine.profileResultJson())
@@ -548,6 +638,7 @@ object BridgeRuntime {
     @Synchronized
     fun pressJson(control: String, event: String, durationMs: Long): String {
         val result = engine.press(control, event, durationMs, nowMs())
+        sendOutputLocked(required = false)
         touch()
         return Json.stringify(result)
     }
@@ -560,7 +651,7 @@ object BridgeRuntime {
         return Json.stringify(report)
     }
 
-    @Synchronized
+    /** Not synchronized: the fetch may take seconds and must not stall controller input. */
     fun syncHostJson(url: String?): String {
         val relay = getService().hostRelayConfig()
         val configuredBase = relay.first.trim().trimEnd('/')
@@ -632,6 +723,9 @@ object BridgeRuntime {
         usbVendorId = vendorId
         usbProductId = productId
         usbDeviceName = deviceName
+        // A new connection gets the current output state (profile lightbar and LEDs) with its first
+        // input frame, but not a rumble that was requested while nothing was attached.
+        if (connected && !wasConnected) output.endRumble()
         if (wasConnected && !connected) {
             clearImuWindowLocked()
             if (calibrationSource == "device") {
@@ -879,7 +973,12 @@ object BridgeRuntime {
         lastPointerEvents = emptyList()
         tapEncoder.reset()
         eventHub.clear()
+        usbOutput = null
+        profileStore = null
+        installDefaultProfile()
         runCatching { engine.loadProfileJson(DefaultProfile.TOML, 0L) }
+        sentRevision = output.revision
+        scheduledRumble = output.rumbleRevision
         engine.executedAndroidCommands.clear()
         usbConnected = false
         usbStatus = "inactive"
