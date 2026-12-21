@@ -72,6 +72,10 @@ data class ProfileConfig(
 class ProfileParseException(message: String) : Exception(message)
 
 object ProfileParser {
+    private val INT_RE = Regex("^-?[0-9]+$")
+    private val DECIMAL_RE = Regex("^-?[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?$")
+    private val EXPONENT_RE = Regex("^-?[0-9]+[eE][+-]?[0-9]+$")
+
     val CONTROL_KEYS = listOf(
         "l1", "r1", "l2", "r2", "l2_full", "r2_full", "square", "share", "options", "cross",
         "circle", "triangle", "l3", "r3", "ps", "touchpad", "mute", "dpad_up", "dpad_down",
@@ -351,10 +355,10 @@ object ProfileParser {
             if (!parser.atEnd()) throw ProfileParseException("line $lineNo: trailing characters after array")
             return value
         }
-        if (text.matches(Regex("^-?[0-9]+$"))) {
+        if (INT_RE.matches(text)) {
             return text.toLongOrNull() ?: throw ProfileParseException("line $lineNo: integer out of range")
         }
-        if (text.matches(Regex("^-?[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?$")) || text.matches(Regex("^-?[0-9]+[eE][+-]?[0-9]+$"))) {
+        if (DECIMAL_RE.matches(text) || EXPONENT_RE.matches(text)) {
             return text.toDoubleOrNull() ?: throw ProfileParseException("line $lineNo: invalid number $text")
         }
         throw ProfileParseException("line $lineNo: unsupported value \"$text\"")

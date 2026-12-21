@@ -55,13 +55,11 @@ object Settings {
     const val KEY_LOCAL_MODEL_URL = "localModel.url"
     const val KEY_PROBE_TIMEOUT_MS = "probeTimeoutMs"
 
-    private val modelIdRegex = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-
     fun clampProbeTimeout(value: Long): Int =
         value.coerceIn(MIN_PROBE_TIMEOUT_MS.toLong(), MAX_PROBE_TIMEOUT_MS.toLong()).toInt()
 
     fun validateModel(raw: String): String {
-        if (!modelIdRegex.matches(raw)) invalid("openDesign.model is not a valid model id")
+        if (!OpenDesignSchema.isValidModelId(raw)) invalid("openDesign.model is not a valid model id")
         return raw
     }
 
@@ -102,7 +100,7 @@ class SettingsStore(private val backend: SettingsBackend) {
             runCatching { validateUrl(stored, "openDesign.baseUrl") }.getOrNull()
         } ?: Settings.DEFAULT_OPEN_DESIGN_BASE_URL
         val model = safePublic(Settings.KEY_OPEN_DESIGN_MODEL)?.let { stored ->
-            stored.takeIf { Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").matches(it) }
+            stored.takeIf { OpenDesignSchema.isValidModelId(it) }
         } ?: Settings.DEFAULT_OPEN_DESIGN_MODEL
         val relayUrl = safePublic(Settings.KEY_HOST_RELAY_URL)?.let { stored ->
             runCatching { validateUrl(stored, "hostRelay.url") }.getOrNull()

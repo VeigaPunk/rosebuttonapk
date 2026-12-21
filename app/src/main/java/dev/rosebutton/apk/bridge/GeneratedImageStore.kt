@@ -296,7 +296,7 @@ class GeneratedImageStore(
         val bytes = OpenDesignParse.asLong(output["bytes"]) ?: return null
         if (bytes <= 0L || bytes != fileLength) return null
         val sha = OpenDesignParse.asString(output["sha256"]) ?: return null
-        if (!Regex("^[0-9a-f]{64}$").matches(sha)) return null
+        if (!SHA256_HEX.matches(sha)) return null
         val mime = mimeForFileName(imageFile.name) ?: return null
         val info = OpenDesignMedia.probeFile(imageFile, kind) ?: return null
         if (info.mime != mime) return null
@@ -407,6 +407,7 @@ class GeneratedImageStore(
     }
 
     companion object {
+        private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
         val storeKinds = setOf("image", "video", "audio", "asset")
 
         fun mimeForFileName(name: String): String? {
