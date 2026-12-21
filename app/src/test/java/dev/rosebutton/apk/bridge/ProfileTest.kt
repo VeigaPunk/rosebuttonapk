@@ -637,6 +637,21 @@ class ProfileTest {
         assertTrue(engine.executedAndroidCommands.contains("input keyevent 111"))
     }
 
+    @Test
+    fun executedCommandHistoryIsBounded() {
+        val engine = ProfileEngine()
+        engine.loadProfileJson("[buttons]\ncross = \"android:key:enter\"\ncircle = \"android:key:back\"\n")
+        engine.press("circle", "press", 0, 0)
+        engine.press("circle", "release", 0, 1)
+        assertEquals(1, engine.executedAndroidCommands.size)
+        repeat(300) { i ->
+            engine.press("cross", "press", 0, 10L + i * 2)
+            engine.press("cross", "release", 0, 11L + i * 2)
+        }
+        assertEquals(256, engine.executedAndroidCommands.size)
+        assertEquals(setOf("input keyevent 66"), engine.executedAndroidCommands.toSet())
+    }
+
     private fun assertRepeatTab(result: LinkedHashMap<String, Any?>) {
         val action = result["action"] as Map<*, *>
         assertEquals("repeat", action["kind"])
