@@ -5,13 +5,18 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -33,16 +38,8 @@ import java.io.FileInputStream
 import java.io.IOException
 
 class MainActivity : android.app.Activity() {
-    private data class Tab(val label: String, val path: String, val description: String)
-
     private lateinit var webView: WebView
     private lateinit var tabStrip: LinearLayout
-    private val tabs = listOf(
-        Tab("rosebutton", "/rosebutton/index.html", "rosebutton tab"),
-        Tab("xxt", "/rosebuttonxxt/index.html", "rosebuttonxxt tab"),
-        Tab("bridge", "/bridge/index.html", "bridge tab"),
-        Tab("studio", "/studio/index.html", "studio tab"),
-    )
     private var activeTab = 0
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var backCallback: Any? = null
@@ -69,7 +66,7 @@ class MainActivity : android.app.Activity() {
         val density = resources.displayMetrics.density
         val padH = (4 * density).toInt()
         val padV = (10 * density).toInt()
-        for ((index, tab) in tabs.withIndex()) {
+        for ((index, tab) in ShellTabs.ALL.withIndex()) {
             val label = TextView(this).apply {
                 text = tab.label
                 contentDescription = tab.description
@@ -77,6 +74,10 @@ class MainActivity : android.app.Activity() {
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 setSingleLine(true)
+                minHeight = (48 * density).toInt()
+                isFocusable = true
+                foreground = selectableForeground()
+                accessibilityDelegate = tabAccessibility
                 setPadding(padH, padV, padH, padV)
                 setOnClickListener { selectTab(index) }
             }
@@ -86,6 +87,8 @@ class MainActivity : android.app.Activity() {
 
         webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            // Matches the pages, so switching tabs does not flash white while one loads.
+            setBackgroundColor(Color.parseColor("#0b0c0f"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = false
@@ -118,6 +121,22 @@ class MainActivity : android.app.Activity() {
                     if (view != null && RosebuttonBridgeHint.matchesPage(url)) {
                         runCatching { view.evaluateJavascript(RosebuttonBridgeHint.SCRIPT, null) }
                     }
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    // Back and in-page links change the page without a tab tap.
+                    ShellTabs.indexOf(url)?.let(::highlightTab)
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    // The system reclaimed or crashed the page renderer; without this the app dies too.
+                    Log.w("Rosebutton", "WebView renderer gone (crashed=${detail.didCrash()}); reopening the page")
+                    val now = SystemClock.elapsedRealtime()
+                    val repeated = lastRendererLossMs != 0L && now - lastRendererLossMs < RENDERER_RETRY_MS
+                    lastRendererLossMs = now
+                    // A page that kills its renderer again at once must not loop.
+                    if (repeated) finish() else if (!isFinishing && !isDestroyed) recreate()
+                    return true
                 }
 
                 override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
@@ -180,18 +199,42 @@ class MainActivity : android.app.Activity() {
             backCallback = callback
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
         }
-        selectTab(0)
+        // The bridge keeps running across a recreation; bring back the page and its back stack too.
+        val restored = savedInstanceState?.getBundle(STATE_WEB)?.let { webView.restoreState(it) }
+        val page = restored?.currentItem?.url
+        if (page == null) selectTab(savedInstanceState?.getInt(STATE_TAB, 0) ?: 0)
+        else highlightTab(ShellTabs.indexOf(page) ?: 0)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_TAB, activeTab)
+        outState.putBundle(STATE_WEB, Bundle().also { webView.saveState(it) })
+    }
+
+    private fun selectableForeground(): Drawable? {
+        val attrs = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+        return try {
+            attrs.getDrawable(0)
+        } finally {
+            attrs.recycle()
+        }
     }
 
     private fun selectTab(index: Int) {
+        highlightTab(index)
+        webView.loadUrl(ShellTabs.url(index))
+    }
+
+    private fun highlightTab(index: Int) {
         activeTab = index
         for (i in 0 until tabStrip.childCount) {
             val label = tabStrip.getChildAt(i) as TextView
             val selected = i == index
             label.setTextColor(if (selected) Color.parseColor("#101114") else Color.parseColor("#d8d8dc"))
             label.setBackgroundColor(if (selected) Color.parseColor("#ff8c00") else Color.TRANSPARENT)
+            label.isSelected = selected
         }
-        webView.loadUrl("https://${AssetRequestMapping.HOST}${tabs[index].path}")
     }
 
     private fun interceptRequest(request: WebResourceRequest): WebResourceResponse? {
@@ -290,6 +333,9 @@ class MainActivity : android.app.Activity() {
         if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else finish()
     }
 
+    // Android 13+ goes through the OnBackInvokedCallback registered in onCreate; this serves 10 to 12.
+    // The suggested OnBackPressedDispatcher needs AndroidX, which this app does not ship.
+    @SuppressLint("GestureBackNavigation")
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         handleBack()
@@ -297,6 +343,18 @@ class MainActivity : android.app.Activity() {
 
     companion object {
         private const val REQUEST_FILE_CHOOSER = 1001
+        private const val STATE_TAB = "tab"
+        private const val STATE_WEB = "web"
+        private const val RENDERER_RETRY_MS = 10_000L
+        private var lastRendererLossMs = 0L
+
+        /** Announces the strip's entries as tabs instead of plain text. */
+        private val tabAccessibility = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = "android.app.ActionBar\$Tab"
+            }
+        }
     }
 
     override fun onDestroy() {
