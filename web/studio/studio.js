@@ -65,6 +65,7 @@ function el(tag, props = {}, children = []) {
     if (key === "class" || key === "className") node.className = String(val);
     else if (key === "text") node.textContent = String(val);
     else if (key === "id") node.id = String(val);
+    else if (key === "for") node.htmlFor = String(val);
     else if (key === "dataset") {
       for (const [dk, dv] of Object.entries(val)) {
         if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);

@@ -17,6 +17,10 @@ and `/home/vgpnk/Projects/rosebutton/src/capture/hid/dualsense.ts`.
 > `docs/CONTRACT-ROUND2.md`. Where documents differ, the round-2 contract and later deltas take
 > precedence.
 
+> **After 0.3.1 (unreleased):** `profileText()` and `resetProfile()` bring the JS interface to
+> **45 annotations / 43 unique names**; loopback routes are unchanged. See "Controller output and
+> saved profile" at the end of §2.
+
 ## Product
 
 `rosebuttonapk` is the Android baseline for:
@@ -458,7 +462,8 @@ envelope across the measurement timeline; lag scan -100..+100 ms step 5 ms (choo
     `docs/CONTRACT-ROUND2.md` §2.
   - `press(control, event, durationMs)`: resolves the active profile action and **executes it**.
     Android actions run via `su -c <android_command>` when `su -c id` succeeds
-    (`AndroidActionExecutor`, 3 s per-command timeout; without `su` the command is recorded and
+    (`AndroidActionExecutor`, in order on a background thread, 3 s per-command timeout; `press`
+    returns once the command is queued; without `su` the command is recorded and
     logged and still returned), bridge commands are applied through `ForceController` (incl.
     `mic:toggle`), profile switches change the active profile, and `mic` actions toggle the
     output mic-mute state. `POST /press` and the bridge UI "Resolve press" call the same
@@ -641,6 +646,19 @@ Resolved action JSON:
 For an executed press, `android_command` is the exact command to run via `su -c` (or return when
 no su); `bridge_command` is the bridge command string for bridge/rumble actions; `pointer` is
 `{dx,dy,button?,wheel?}` for touchpad/mouse actions.
+
+### Controller output and saved profile (after 0.3.1)
+
+- While a DualSense is attached over USB, every change of the output state is written to it, whether
+  `command`, a profile action (`bridge:`, `rumble:`, `mic:toggle`) or a profile switch caused it. The
+  first input frame after connecting delivers the current lightbar, LEDs and triggers. `rumble` ends
+  after its `duration_ms`. A failed write returns `E_SEND` for `command` only.
+- `stop-all` still reports the frame above. If force flags were set in the previous frame, a copy with
+  those flags still set goes out first, because the controller ignores fields whose flag is clear.
+- `loadProfile(toml)` also saves the text in app-private storage and adds `saved` to its reply; the
+  saved profile is loaded at the next start. `profileText()` returns `{ok, saved, toml}`;
+  `resetProfile()` deletes the saved text, loads the bundled profile and returns the same shape.
+  A saved text that no longer parses is ignored in favour of the bundled profile.
 
 ## 3. Verification gates
 

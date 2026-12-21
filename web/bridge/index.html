@@ -104,7 +104,12 @@ body {
 }
 .topbar h1 .brand { color: var(--accent); }
 .topbar .sub { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
-.top-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.top-actions { display: flex; gap: 8px; min-width: 0; max-width: 100%; }
+.jump { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.jump a { display: flex; align-items: center; flex: none; min-height: 38px; padding: 0 10px; border-radius: 8px; color: var(--text-2); font-weight: 600; text-decoration: none; }
+.jump a:hover { color: var(--accent); }
+.jump a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.card { scroll-margin-top: var(--topbar, 120px); }
 .banner {
   max-width: 1400px;
   margin: 12px auto 0;
@@ -350,12 +355,13 @@ details.raw > pre { margin-bottom: 10px; }
   .card { padding: 12px; }
   .topbar { padding: 10px 12px; }
   .banner { margin: 12px 12px 0; }
-  .kv-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+  .kv-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 }
 @media (pointer: coarse) {
-  button, input, select, textarea { min-height: 44px; }
+  button, input, select, textarea, .jump a { min-height: 44px; }
   .field > label { font-size: 11px; }
   .spatial-live-toggle { min-height: 44px; }
+  details.raw > summary { padding: 14px 0; }
   .dpad-grid { grid-template-columns: repeat(3, 48px); grid-template-rows: repeat(3, 48px); }
   .dpad-cell { width: 48px; height: 48px; }
 }
@@ -369,6 +375,19 @@ details.raw > pre { margin-bottom: 10px; }
   </div>
   <div class="top-actions">
     <button type="button" id="refresh-all" data-testid="refresh-all">Refresh</button>
+    <nav class="jump" aria-label="Sections">
+      <a href="#section-status">Status</a>
+      <a href="#section-components">Components</a>
+      <a href="#section-physics">Physics</a>
+      <a href="#section-force">Force</a>
+      <a href="#section-touchpad">Touchpad</a>
+      <a href="#section-spatial">Spatial</a>
+      <a href="#section-profile">Profile</a>
+      <a href="#section-command">Commands</a>
+      <a href="#section-replay">Replay</a>
+      <a href="#section-correlation">Correlation</a>
+      <a href="#section-host">Host</a>
+    </nav>
   </div>
 </header>
 <div id="native-banner" class="banner" data-testid="native-banner" role="status" aria-live="polite">checking native bridge&hellip;</div>
@@ -419,7 +438,7 @@ details.raw > pre { margin-bottom: 10px; }
 
 <section id="section-profile" class="card span-2" data-testid="section-profile" aria-labelledby="heading-profile">
   <h2 id="heading-profile">Profile</h2>
-  <p class="hint">Active shortcut profile, button mappings, TOML reload and press resolution. &ldquo;Resolve press&rdquo; executes the resolved Android/bridge action (not a dry run).</p>
+  <p class="hint">Active shortcut profile, button mappings and press resolution. A profile you load is saved and stays active after a restart. &ldquo;Resolve press&rdquo; executes the resolved Android/bridge action (not a dry run).</p>
   <div id="profile-output" class="output-stack" data-testid="profile-output"></div>
   <h3>Button mappings</h3>
   <div id="mapping-output" class="output-stack" data-testid="mapping-output"></div>
@@ -432,6 +451,7 @@ details.raw > pre { margin-bottom: 10px; }
       </div>
       <div class="controls">
         <button type="button" id="load-profile" data-testid="load-profile">Load profile</button>
+        <button type="button" id="reset-profile" data-testid="reset-profile">Restore built-in profile</button>
       </div>
       <div id="load-profile-output" class="output-stack" data-testid="load-profile-output"></div>
     </div>
@@ -498,7 +518,7 @@ details.raw > pre { margin-bottom: 10px; }
 
 <section id="section-command" class="card" data-testid="section-command" aria-labelledby="heading-command">
   <h2 id="heading-command">Command console</h2>
-  <p class="hint">Strict bridge command grammar: <code>rumble</code>, <code>trigger</code>, <code>lightbar</code>, <code>player-leds</code>, <code>haptic-power</code>, <code>audio</code>, <code>stop-all</code>.</p>
+  <p class="hint">Strict bridge command grammar: <code>rumble</code>, <code>trigger</code>, <code>lightbar</code>, <code>player-leds</code>, <code>haptic-power</code>, <code>audio</code>, <code>mic</code>, <code>stop-all</code>. A controller attached over USB responds at once.</p>
   <div class="controls">
     <div class="field grow">
       <label for="command-input">Bridge command</label>
@@ -506,6 +526,8 @@ details.raw > pre { margin-bottom: 10px; }
     </div>
     <button type="button" class="primary" id="command-send" data-testid="command-send">Send</button>
   </div>
+  <h3 id="heading-quick">Try one</h3>
+  <div id="command-quick" class="controls" data-testid="command-quick" role="group" aria-labelledby="heading-quick"></div>
   <div id="command-output" class="output-stack" data-testid="command-output"></div>
 </section>
 
