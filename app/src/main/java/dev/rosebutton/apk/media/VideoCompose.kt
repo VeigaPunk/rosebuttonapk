@@ -841,7 +841,7 @@ object VideoCompose {
                 if (size > 0) {
                     buffer.position(0)
                     buffer.limit(size)
-                    info.set(0, size, ex.sampleTime, ex.sampleFlags)
+                    info.set(0, size, ex.sampleTime, muxerFlags(ex.sampleFlags))
                     muxer.writeSampleData(muxTracks[best], buffer, info)
                 }
                 if (!ex.advance()) done[best] = true
@@ -864,6 +864,20 @@ object VideoCompose {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    /**
+     * Extractor and codec flags share values but not meanings: an extractor's ENCRYPTED and PARTIAL_FRAME
+     * bits read as CODEC_CONFIG and END_OF_STREAM to the muxer.
+     */
+    internal fun muxerFlags(sampleFlags: Int): Int {
+        check(sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) { "encrypted samples cannot be remuxed" }
+        var flags = 0
+        if (sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) flags = MediaCodec.BUFFER_FLAG_KEY_FRAME
+        if (sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME != 0) {
+            flags = flags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+        }
+        return flags
     }
 
     private fun encodePcmToAacMp4(
