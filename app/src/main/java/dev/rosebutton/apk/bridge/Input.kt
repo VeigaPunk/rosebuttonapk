@@ -205,6 +205,12 @@ object InputDecoder {
         "dpad-up", "dpad-down", "dpad-left", "dpad-right",
     )
 
+    // Map keys written on every report, prebuilt so the per-frame path does no string formatting.
+    private val BUTTONS1_FIELDS = arrayOf("l1", "r1", "l2_digital", "r2_digital", "create", "options", "l3", "r3")
+        .map { "buttons1.$it" }
+    private val GYRO_CONTROLS = listOf("imu.gyro.x", "imu.gyro.y", "imu.gyro.z")
+    private val ACCEL_CONTROLS = listOf("imu.accel.x", "imu.accel.y", "imu.accel.z")
+
     fun normalizeStick(v: Int): Double = if (v >= 128) (v - 128) / 127.0 else (v - 128) / 128.0
     fun normalizeTrigger(v: Int): Double = v / 255.0
 
@@ -574,13 +580,13 @@ object InputDecoder {
         addSticks(lxRaw, lyRaw, rxRaw, ryRaw, l2Raw, r2Raw, controls)
 
         // IMU fields + calibrated controls.
-        val gyroCal = calibrateImu(gyro, accel, calibration ?: ImuCalibration.ZERO)
-        val axes = arrayOf("x", "y", "z")
         for (i in 0..2) {
-            controls["imu.gyro.${axes[i]}"] = gyro[i]
-            controls["imu.accel.${axes[i]}"] = accel[i]
+            controls[GYRO_CONTROLS[i]] = gyro[i]
+            controls[ACCEL_CONTROLS[i]] = accel[i]
         }
         if (calibration != null) {
+            val gyroCal = calibrateImu(gyro, accel, calibration)
+            val axes = arrayOf("x", "y", "z")
             for (i in 0..2) {
                 fields["gyro_${axes[i]}.calibrated_kernel_dps"] = gyroCal.gyroKernelDps[i]
                 fields["gyro_${axes[i]}.calibrated_sdl_dps"] = gyroCal.gyroSdlDps[i]
@@ -682,8 +688,7 @@ object InputDecoder {
         fields["buttons0.cross"] = ((b0 ushr 5) and 1) == 1
         fields["buttons0.circle"] = ((b0 ushr 6) and 1) == 1
         fields["buttons0.triangle"] = ((b0 ushr 7) and 1) == 1
-        val names = arrayOf("l1", "r1", "l2_digital", "r2_digital", "create", "options", "l3", "r3")
-        for (i in names.indices) fields["buttons1.${names[i]}"] = ((b1 ushr i) and 1) == 1
+        for (i in BUTTONS1_FIELDS.indices) fields[BUTTONS1_FIELDS[i]] = ((b1 ushr i) and 1) == 1
         fields["buttons2.ps_home"] = (b2 and 1) == 1
         fields["buttons2.touchpad_click"] = ((b2 ushr 1) and 1) == 1
         controls["face.bottom"] = if (((b0 ushr 5) and 1) == 1) 1 else 0

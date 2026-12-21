@@ -199,7 +199,7 @@ class DualSenseUsb(private val context: Context, private val runtime: BridgeRunt
             }
             if (n > 0) {
                 try {
-                    runtime.feedFrameBytes(buf.copyOf(n))
+                    runtime.ingestFrame(buf.copyOf(n))
                 } catch (t: Throwable) {
                     Log.w("Rosebutton", "USB frame processing failed: ${t.message}")
                 }

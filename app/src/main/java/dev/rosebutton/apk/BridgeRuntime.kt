@@ -3,7 +3,6 @@ package dev.rosebutton.apk
 import android.content.Context
 import android.util.Log
 import dev.rosebutton.apk.bridge.BridgeEventHub
-import dev.rosebutton.apk.bridge.CalibratedImu
 import dev.rosebutton.apk.bridge.CorrelationEngine
 import dev.rosebutton.apk.bridge.DecodedInput
 import dev.rosebutton.apk.bridge.DefaultProfile
@@ -47,6 +46,8 @@ object BridgeRuntime {
     private const val DEFAULT_APP_VERSION = "0.3.1"
     private const val MAX_RAW_IMU_FRAMES = 512
     private const val RAW_IMU_FRAME_TTL_MS = 30_000L
+    /** Placeholder while no SSE client listens; the encoder only reads it when collecting. */
+    private val UNOBSERVED_DEVICE = TapDeviceInfo("", "", "", "")
 
     val engine = ProfileEngine()
     val physicsWindow = PhysicsWindow(200)
@@ -57,8 +58,11 @@ object BridgeRuntime {
 
     @Volatile private var lastInput: DecodedInput? = null
     @Volatile private var lastImuInput: DecodedInput? = null
-    @Volatile private var lastInputJson: LinkedHashMap<String, Any?>? = null
-    @Volatile private var lastPhysicsJson: LinkedHashMap<String, Any?>? = null
+    // The `input` and `physics` views are rendered on first read, not per frame: USB streams at
+    // 250 Hz or more while /state readers poll far slower. Guarded by `this`, like physicsWindow.
+    private var viewInput: DecodedInput? = null
+    private var inputView: LinkedHashMap<String, Any?>? = null
+    private var physicsView: LinkedHashMap<String, Any?>? = null
     @Volatile private var correlationValue: Any? = null
     @Volatile private var hostStateValue: Any? = null
     @Volatile private var calibrationValue: ImuCalibration? = null
@@ -237,11 +241,43 @@ object BridgeRuntime {
         return Json.obj("contacts" to contacts, "click" to (input?.touchpadClick ?: false))
     }
 
+    private fun showInputLocked(input: DecodedInput?) {
+        viewInput = input
+        inputView = null
+    }
+
+    private fun inputViewLocked(): LinkedHashMap<String, Any?>? =
+        inputView ?: viewInput?.toJson()?.also { inputView = it }
+
+    private fun physicsViewLocked(): LinkedHashMap<String, Any?>? =
+        physicsView ?: physicsWindow.view()?.also { physicsView = it }
+
+    private fun addSampleLocked(input: DecodedInput, atMs: Long) {
+        val cal = input.calibrated(calibrationValue)
+        val sample = MotionSample(
+            sensorTicks = input.sensorTimestamp,
+            gyroDps = cal.gyroKernelDps,
+            accelG = cal.accelG,
+            timeMs = atMs.toDouble(),
+        )
+        physicsWindow.add(sample)
+        spatialHistory.add(sample)
+        physicsView = null
+    }
+
+    private fun clearSamplesLocked() {
+        physicsWindow.clear()
+        spatialHistory.clear()
+        physicsView = null
+        lastImuInput = null
+        showInputLocked(null)
+    }
+
     private fun stateMap(): LinkedHashMap<String, Any?> = Json.obj(
         "schema" to SCHEMA,
         "updated_ms" to updatedMs,
-        "input" to lastInputJson,
-        "physics" to lastPhysicsJson,
+        "input" to inputViewLocked(),
+        "physics" to physicsViewLocked(),
         "spatial" to spatialSnapshotLocked(Physics.DEFAULT_WINDOW_MS),
         "force" to output.toView(),
         "touchpad" to touchpadState(),
@@ -329,8 +365,18 @@ object BridgeRuntime {
         return Json.stringify(feedFrameBytes(bytes))
     }
 
+    /** Ingests one wire frame and returns the `/frame` response, including the rendered views. */
     @Synchronized
     fun feedFrameBytes(bytes: ByteArray): LinkedHashMap<String, Any?> {
+        ingestFrame(bytes)?.let { return it }
+        val response = Json.obj("ok" to true, "input" to inputViewLocked(), "physics" to physicsViewLocked())
+        if (lastInput?.audioVariant == true) response["audio_variant"] = true
+        return response
+    }
+
+    /** Ingests one wire frame without rendering any view; returns an error map, or null when accepted. */
+    @Synchronized
+    fun ingestFrame(bytes: ByteArray): LinkedHashMap<String, Any?>? {
         val productId = if (usbConnected && usbProductId != 0) usbProductId else InputDecoder.PID_DUALSENSE
         val input = InputDecoder.decodeWire(bytes, productId, calibrationValue)
             ?: return error("E_FRAME", "unrecognized DualSense input frame (expected 64/78/10-byte wire hex)")
@@ -338,34 +384,18 @@ object BridgeRuntime {
             return error("E_CRC", "DualSense Bluetooth 0x31 CRC mismatch")
         }
         lastInput = input
-        lastInputJson = input.toJson()
+        showInputLocked(input)
         publishTapLocked(input)
-        if (input.audioVariant) {
-            touch()
-            return Json.obj("ok" to true, "input" to lastInputJson, "physics" to lastPhysicsJson, "audio_variant" to true)
+        if (!input.audioVariant) {
+            if (SpatialComputer.isUsableInput(input)) {
+                lastImuInput = input
+                rememberRawFrame(bytes)
+                addSampleLocked(input, nowMs())
+            }
+            lastPointerEvents = engine.processInput(input, nowMs()).pointer
         }
-        if (!SpatialComputer.isUsableInput(input)) {
-            val outcome = engine.processInput(input, nowMs())
-            lastPointerEvents = outcome.pointer
-            touch()
-            return Json.obj("ok" to true, "input" to lastInputJson, "physics" to lastPhysicsJson)
-        }
-        lastImuInput = input
-        rememberRawFrame(bytes)
-        val cal: CalibratedImu = input.calibrated(calibrationValue)
-        val sample = MotionSample(
-            sensorTicks = input.sensorTimestamp,
-            gyroDps = cal.gyroKernelDps,
-            accelG = cal.accelG,
-            timeMs = nowMs().toDouble(),
-        )
-        physicsWindow.add(sample)
-        spatialHistory.add(sample)
-        lastPhysicsJson = physicsWindow.view()
-        val outcome = engine.processInput(input, nowMs())
-        lastPointerEvents = outcome.pointer
         touch()
-        return Json.obj("ok" to true, "input" to lastInputJson, "physics" to lastPhysicsJson)
+        return null
     }
 
     private fun rememberRawFrame(bytes: ByteArray) {
@@ -398,11 +428,7 @@ object BridgeRuntime {
         // Old-calibration samples must never mix with new units: clear the rolling window and
         // latest IMU input, then rebuild from the bounded raw-frame ring under the new calibration
         // so host-pushed windows remain usable after a calibration update.
-        physicsWindow.clear()
-        spatialHistory.clear()
-        lastImuInput = null
-        lastPhysicsJson = null
-        lastInputJson = null
+        clearSamplesLocked()
         if (parsed != null && replayRaw) replayRawImuFramesLocked()
     }
 
@@ -414,20 +440,11 @@ object BridgeRuntime {
             val input = InputDecoder.decodeWire(frame.bytes, productId, calibrationValue) ?: continue
             if (input.crcOk == false || !SpatialComputer.isUsableInput(input)) continue
             lastImuInput = input
-            val cal = input.calibrated(calibrationValue)
-            val sample = MotionSample(
-                sensorTicks = input.sensorTimestamp,
-                gyroDps = cal.gyroKernelDps,
-                accelG = cal.accelG,
-                timeMs = frame.atMs.toDouble(),
-            )
-            physicsWindow.add(sample)
-            spatialHistory.add(sample)
-            lastPhysicsJson = physicsWindow.view()
+            addSampleLocked(input, frame.atMs)
         }
         val latest = lastImuInput ?: return
         lastInput = latest
-        lastInputJson = latest.toJson()
+        showInputLocked(latest)
     }
 
     @Synchronized
@@ -436,11 +453,7 @@ object BridgeRuntime {
         engine.calibration = null
         calibrationSource = "none"
         calibrationError = message
-        physicsWindow.clear()
-        spatialHistory.clear()
-        lastImuInput = null
-        lastPhysicsJson = null
-        lastInputJson = null
+        clearSamplesLocked()
         rawImuFrames.clear()
     }
 
@@ -457,11 +470,7 @@ object BridgeRuntime {
     }
 
     private fun clearImuWindowLocked() {
-        physicsWindow.clear()
-        spatialHistory.clear()
-        lastImuInput = null
-        lastPhysicsJson = null
-        lastInputJson = null
+        clearSamplesLocked()
         rawImuFrames.clear()
     }
 
@@ -859,9 +868,7 @@ object BridgeRuntime {
     @Synchronized
     internal fun resetForTests() {
         lastInput = null
-        lastImuInput = null
-        lastInputJson = null
-        lastPhysicsJson = null
+        clearSamplesLocked()
         correlationValue = null
         hostStateValue = null
         calibrationValue = null
@@ -869,8 +876,6 @@ object BridgeRuntime {
         calibrationSource = "none"
         calibrationError = null
         rawImuFrames.clear()
-        physicsWindow.clear()
-        spatialHistory.clear()
         lastPointerEvents = emptyList()
         tapEncoder.reset()
         eventHub.clear()
@@ -911,11 +916,12 @@ object BridgeRuntime {
         if (input.audioVariant) return
         // Encoder state advances even with no SSE subscribers, so a subscriber connecting later
         // never resets the shared baseline/packet sequence for existing subscribers.
+        val collect = eventHub.hasListeners()
         val observations = tapEncoder.encode(
             input,
             System.nanoTime() / 1000,
-            tapDeviceLocked(input),
-            collect = eventHub.hasListeners(),
+            if (collect) tapDeviceLocked(input) else UNOBSERVED_DEVICE,
+            collect,
         )
         if (observations.isNotEmpty()) eventHub.publish(observations)
     }

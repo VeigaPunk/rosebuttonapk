@@ -93,7 +93,8 @@ class TapObservationEncoder {
         if (input.audioVariant) return emptyList()
         val controls = input.controls
         val previous = previousControls
-        previousControls = LinkedHashMap<String, Any?>(controls)
+        // Decoded controls are never mutated after decoding, so the reference is a safe baseline.
+        previousControls = controls
         if (previous == null) {
             for ((control, raw) in controls) {
                 if (AXIS.containsKey(control)) {

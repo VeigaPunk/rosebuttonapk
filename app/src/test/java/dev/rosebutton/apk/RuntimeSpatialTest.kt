@@ -34,6 +34,30 @@ class RuntimeSpatialTest {
     }
 
     @Test
+    fun ingestedFramesRenderTheSameStateViewsAsFedFrames() {
+        fun views(): List<String> = JSONObject(BridgeRuntime.stateJson()).let {
+            listOf(it.get("input").toString(), it.get("physics").toString())
+        }
+        val frames = Fixtures.lines("rest.hex").take(10)
+        val fed = frames.map { frame ->
+            val response = BridgeRuntime.feedFrameBytes(frame)
+            assertEquals(listOf("ok", "input", "physics"), response.keys.toList())
+            views()
+        }
+        BridgeRuntime.resetForTests()
+        assertTrue(JSONObject(BridgeRuntime.stateJson()).isNull("input"))
+        assertTrue(JSONObject(BridgeRuntime.stateJson()).isNull("physics"))
+        // Reading between frames must never serve the previous frame's cached view.
+        val ingested = frames.map { frame ->
+            assertEquals(null, BridgeRuntime.ingestFrame(frame))
+            views()
+        }
+        assertEquals(fed, ingested)
+        assertEquals("E_FRAME", BridgeRuntime.ingestFrame(byteArrayOf(1, 2, 3))?.get("code"))
+        assertEquals(fed.last(), views())
+    }
+
+    @Test
     fun clampWindowUsesDoubleDomainAndPhysicsWindowBoundsSamples() {
         for (value in listOf(4294967296.0, 1e20, Double.MAX_VALUE, 5000.0)) {
             assertEquals("clamp $value", 2000, Physics.clampWindow(value))
