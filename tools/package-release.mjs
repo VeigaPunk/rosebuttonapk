@@ -26,8 +26,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXPECTED_PACKAGE = 'dev.rosebutton.apk';
-const EXPECTED_VERSION_CODE = 6;
-const EXPECTED_VERSION_NAME = '0.3.1';
+const EXPECTED_VERSION_CODE = 7;
+const EXPECTED_VERSION_NAME = '0.4.0';
 const EXPECTED_MIN_SDK = 29;
 const EXPECTED_TARGET_SDK = 36;
 const SIZE_BUDGET_BYTES = 700_000;

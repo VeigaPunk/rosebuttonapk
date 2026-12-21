@@ -45,7 +45,7 @@ object BridgeRuntime {
     const val VERSION = "0.1.0"
     const val PORT = 5190
     const val SCHEMA = "rosebutton.bridge.v1"
-    private const val DEFAULT_APP_VERSION = "0.3.1"
+    private const val DEFAULT_APP_VERSION = "0.4.0"
     private const val MAX_RAW_IMU_FRAMES = 512
     private const val RAW_IMU_FRAME_TTL_MS = 30_000L
     /** Placeholder while no SSE client listens; the encoder only reads it when collecting. */
