@@ -3,6 +3,7 @@
 
 const NATIVE_UNAVAILABLE_PHRASE = 'native bridge unavailable';
 const SPATIAL_POLL_MS = 100;
+const HISTORY_SHOWN = 5;
 
 const FRAME_PRESETS = {
   'rest': '0180807e7d0000f708000000074e572b0300faff0300dbff3b1f58057871625c05800000008000000000090900000000007d8d625c290800eea89580a0f5d3e5',
@@ -13,23 +14,19 @@ const FRAME_PRESETS = {
 
 const CALIBRATION_HEX = '050000fdff00008b2271dd8b2267dd8e2273dd1c021c020a20eedfca1fafdff21fdbdf070000000000';
 
-const DEFAULT_PROFILE_TOML = `# Minimal rosebutton Android shortcut profile (TOML subset)
-profiles = 2
-long_press_ms = 750
-profile_lightbar = [[255, 140, 0], [79, 214, 232]]
+const RESET_LABEL = 'Restore built-in profile';
 
-[buttons]
-cross = "android:key:enter"
-circle = "android:key:back"
-square = "android:tap:960,540"
-triangle = "bridge:rumble 0 96 60"
-l1 = "android:key:volume-down"
-r1 = "android:key:volume-up"
-touchpad = "mouse:left"
-
-[profile_1]
-cross = "android:key:home"
-`;
+/** One-tap samples of the command grammar: [label, command line]. */
+const QUICK_COMMANDS = [
+  ['Rumble', 'rumble 160 96 400'],
+  ['Stiff R2', 'trigger r2 feedback 1023 5'],
+  ['Buzz R2', 'trigger r2 vibration 1023 6 80'],
+  ['Release R2', 'trigger r2 off'],
+  ['Orange light', 'lightbar 255 140 0'],
+  ['Cyan light', 'lightbar 79 214 232'],
+  ['Mic on/off', 'mic toggle'],
+  ['Stop all', 'stop-all']
+];
 
 const store = {
   lastState: null,
@@ -51,7 +48,8 @@ const store = {
   spatialTimer: null,
   spatialLive: true,
   spatialResizeBound: false,
-  spatialObserver: null
+  spatialObserver: null,
+  resetTimer: null
 };
 
 // ---------------------------------------------------------------------------
@@ -88,6 +86,8 @@ function el(tag, props = {}, children = []) {
       node.className = String(val);
     } else if (key === 'text') {
       node.textContent = String(val);
+    } else if (key === 'for') {
+      node.htmlFor = String(val);
     } else if (key === 'id') {
       node.id = String(val);
     } else if (key === 'dataset') {
@@ -292,7 +292,7 @@ function checkNativeBanner() {
     showNativeUnavailable(`accessing window.RosebuttonNative threw: ${native.__accessError && native.__accessError.message ? native.__accessError.message : String(native.__accessError)}`);
     return false;
   }
-  setBanner('ok', 'native bridge connected — window.RosebuttonNative is available (APK WebView JS interface).');
+  setBanner('ok', 'native bridge connected. Checking for a controller…');
   return true;
 }
 
@@ -369,8 +369,7 @@ function renderStatus(res) {
     kv('name', stringifyValue(res.name)),
     kv('version', stringifyValue(res.version)),
     kv('bridgePort', numText(res.bridgePort)),
-    kv('profile', summarizeObject(res.profile)),
-    kv('hardware', summarizeObject(res.hardware))
+    kv('profile', summarizeObject(res.profile))
   );
   host.append(grid);
   if (res.hardware && typeof res.hardware === 'object' && !Array.isArray(res.hardware)) {
@@ -384,9 +383,17 @@ function renderStatus(res) {
   host.append(jsonDetails('Raw status JSON', res));
 }
 
+function controllerText(usb) {
+  if (usb.connected) return `Controller attached: ${usb.device || 'DualSense'}.`;
+  if (/permission/.test(usb.status || '')) return `Controller: ${usb.status}.`;
+  return 'No controller attached: plug in a DualSense with a USB cable, or try the replay frames below.';
+}
+
 async function refreshStatus() {
   const res = await callNative('status');
   renderStatus(res);
+  const usb = res && res.hardware && res.hardware.usb;
+  if (usb) setBanner('ok', `native bridge connected. ${controllerText(usb)}`);
 }
 
 function renderComponents() {
@@ -690,19 +697,24 @@ function renderForce() {
   if (!history.length) {
     host.append(el('div', { class: 'msg empty', text: 'no history yet' }));
   } else {
-    const list = el('ul', { class: 'list' });
-    history.forEach((item, idx) => {
+    // Newest first; older entries fold away so the page stays short.
+    const items = history.map((item, idx) => {
       if (!item || typeof item !== 'object') {
-        list.append(el('li', { text: `#${idx + 1} ${stringifyValue(item)}` }));
-        return;
+        return el('li', { text: `#${idx + 1} ${stringifyValue(item)}` });
       }
-      list.append(el('li', {}, [
+      return el('li', {}, [
         el('div', { class: 'history-cmd', text: `#${idx + 1} ${stringifyValue(item.command)}` }),
         el('div', { class: 'history-meta', text: `timestamp_ms=${numText(item.timestamp_ms)}` }),
         el('div', { class: 'history-hex', text: stringifyValue(item.wire_hex) })
+      ]);
+    }).reverse();
+    host.append(el('ul', { class: 'list' }, items.slice(0, HISTORY_SHOWN)));
+    if (items.length > HISTORY_SHOWN) {
+      host.append(el('details', { class: 'raw' }, [
+        el('summary', { text: `Earlier commands (${items.length - HISTORY_SHOWN})` }),
+        el('ul', { class: 'list' }, items.slice(HISTORY_SHOWN))
       ]));
-    });
-    host.append(list);
+    }
   }
   host.append(jsonDetails('Raw force JSON', f));
 }
@@ -1557,16 +1569,15 @@ function renderMappings() {
     host.append(jsonDetails('Raw mappings JSON', res.mappings));
     return;
   }
-  const columns = [];
-  for (const row of rows) {
-    for (const k of Object.keys(row)) {
-      if (!columns.includes(k)) columns.push(k);
-    }
-  }
+  // The resolved action objects repeat the raw text; they stay in the JSON below the table.
+  const named = [['control', 'Control'], ['action_raw', 'Press'], ['long_raw', 'Long press']];
+  const columns = rows.every((row) => 'action_raw' in row)
+    ? named
+    : [...new Set(rows.flatMap((row) => Object.keys(row)))].map((k) => [k, k]);
   const thead = el('thead', {}, [
-    el('tr', {}, columns.map((c) => el('th', { text: c })))
+    el('tr', {}, columns.map(([, label]) => el('th', { scope: 'col', text: label })))
   ]);
-  const tbody = el('tbody', {}, rows.map((row) => el('tr', {}, columns.map((c) => {
+  const tbody = el('tbody', {}, rows.map((row) => el('tr', {}, columns.map(([c]) => {
     const text = formatMappingCell(row[c]);
     const isObject = row[c] !== null && typeof row[c] === 'object';
     return el('td', { class: isObject ? 'mono' : '', text });
@@ -1606,8 +1617,51 @@ async function onLoadProfile() {
     if (res && typeof res === 'object') out.append(jsonDetails('Raw loadProfile() JSON', res));
     return;
   }
-  out.append(el('div', { class: 'msg ok', text: 'profile loaded' }));
+  out.append(res.saved === false
+    ? el('div', { class: 'msg info', text: 'profile loaded, but it could not be saved: it lasts until the app closes' })
+    : el('div', { class: 'msg ok', text: 'profile loaded and saved: it stays active after a restart' }));
   out.append(jsonDetails('Raw loadProfile() JSON', res));
+  await Promise.all([refreshProfile(), refreshState()]);
+}
+
+async function showProfileText() {
+  const textarea = $('load-profile-text');
+  if (!textarea) return;
+  const res = await callNative('profileText');
+  // Never overwrite text the user has started to edit.
+  if (res && res.ok && textarea.value === textarea.defaultValue) setProfileText(textarea, res.toml);
+}
+
+function setProfileText(textarea, toml) {
+  textarea.defaultValue = toml;
+  textarea.value = toml;
+}
+
+/** Restoring drops the saved profile, so it takes a second tap. */
+async function onResetProfile() {
+  const button = $('reset-profile');
+  const out = $('load-profile-output');
+  if (!button || !out) return;
+  clearTimeout(store.resetTimer);
+  const disarm = () => {
+    button.textContent = RESET_LABEL;
+    delete button.dataset.armed;
+  };
+  if (!button.dataset.armed) {
+    button.dataset.armed = '1';
+    button.textContent = 'Tap again to restore';
+    store.resetTimer = setTimeout(disarm, 4000);
+    return;
+  }
+  disarm();
+  const res = await callNative('resetProfile');
+  clear(out);
+  if (!res || res.ok !== true) {
+    out.append(errorNode('resetProfile', res));
+    return;
+  }
+  setProfileText($('load-profile-text'), res.toml);
+  out.append(el('div', { class: 'msg ok', text: 'built-in profile restored' }));
   await Promise.all([refreshProfile(), refreshState()]);
 }
 
@@ -2133,8 +2187,7 @@ function initControls() {
   }
   const calibrationHex = $('calibration-hex');
   if (calibrationHex) calibrationHex.value = CALIBRATION_HEX;
-  const profileText = $('load-profile-text');
-  if (profileText && !profileText.value.trim()) profileText.value = DEFAULT_PROFILE_TOML;
+  showProfileText();
 
   const spatialLive = $('spatial-live');
   if (spatialLive) {
@@ -2149,12 +2202,24 @@ function initControls() {
   bindClick('frame-feed', onFrameFeed, 'frame-output', 'frame feed');
   bindClick('calibration-apply', onCalibrationApply, 'calibration-output', 'calibration');
   bindClick('load-profile', onLoadProfile, 'load-profile-output', 'load profile');
+  bindClick('reset-profile', onResetProfile, 'load-profile-output', 'restore profile');
   bindClick('press-run', onPressRun, 'press-output', 'press');
   bindClick('measure-demo', onMeasureDemo, 'correlation-action-output', 'measure demo');
   bindClick('correlation-set', onSetCorrelation, 'correlation-action-output', 'set correlation');
   bindClick('sync-host', onSyncHost, 'sync-output', 'sync host');
 
   const commandInput = $('command-input');
+  const quick = $('command-quick');
+  if (quick && commandInput) {
+    quick.append(...QUICK_COMMANDS.map(([label, line]) =>
+      el('button', { type: 'button', text: label, title: line, 'data-command': line })));
+    quick.addEventListener('click', (ev) => {
+      const button = ev.target.closest('button[data-command]');
+      if (!button) return;
+      commandInput.value = button.dataset.command;
+      $('command-send').click();
+    });
+  }
   if (commandInput) {
     commandInput.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
@@ -2169,7 +2234,24 @@ function initControls() {
   }
 }
 
+/** Section links stop below the sticky header, whose height follows the font size. */
+function trackHeaderHeight() {
+  const bar = document.querySelector('.topbar');
+  if (!bar || typeof ResizeObserver !== 'function') return;
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--topbar', `${bar.offsetHeight + 8}px`);
+  }).observe(bar);
+}
+
 function init() {
+  trackHeaderHeight();
+  document.querySelector('.jump')?.addEventListener('click', (ev) => {
+    const link = ev.target.closest('a');
+    if (!link) return;
+    // Replace, so Back leaves the page instead of stepping through visited sections.
+    ev.preventDefault();
+    location.replace(link.href);
+  });
   initControls();
   initSpatial();
   startSpatialPoll();

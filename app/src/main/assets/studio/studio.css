@@ -333,6 +333,7 @@ button.palette-item { cursor: pointer; flex-wrap: wrap; }
   .banner { margin: 12px 12px 0; }
 }
 @media (pointer: coarse) {
+  details.raw > summary { padding: 14px 0; }
   button, input, select, textarea { min-height: 44px; }
   input[type="checkbox"] { min-height: auto; }
   .check-label { min-height: 44px; }

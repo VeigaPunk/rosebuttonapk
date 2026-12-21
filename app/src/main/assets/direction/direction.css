@@ -326,6 +326,7 @@ audio.preview-media { width: 100%; min-height: 44px; }
   .palette-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (pointer: coarse) {
+  details.raw > summary { padding: 14px 0; }
   button, .btn-link, input, select, textarea { min-height: 44px; }
   input[type="checkbox"] { min-height: auto; }
   .check-label { min-height: 44px; }

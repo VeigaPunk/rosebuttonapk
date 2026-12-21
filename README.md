@@ -34,7 +34,7 @@ printed.
 |---|---|---|
 | `rosebutton` | fresh Vite build of `/home/vgpnk/Projects/rosebutton` (`f1ff264`; provenance `app/src/main/assets/rosebutton/PROVENANCE.md`) | universal input inspector (keys, pointer, touch, gamepad, DualSense/raw HID, bridge, interpretations) served from `https://appassets.androidplatform.net/rosebutton/`; the in-APK page gets a small native hint pre-filling the loopback host bridge (`127.0.0.1:5190`) |
 | `xxt` (`rosebuttonxxt`) | real `/home/vgpnk/Projects/rosebuttonxxt` ES modules (`9b7af43`; provenance `app/src/main/assets/rosebuttonxxt/PROVENANCE.md`) | color core (43 notations), font core (70 rows), PNG/JPEG/WebP pixel sampler, and panel renderers without any `chrome.*` API; can receive a generated image via `?handoff=/opendesign/generated/<id>` |
-| `bridge` | native Kotlin bridge dashboard | live physics, force output frames, touchpad surface, spatial pose snapshot (windowMs), shortcut profile + press resolution (executes the resolved action), command console, fixture replay, correlation panel, host sync (stored relay URL/token) |
+| `bridge` | native Kotlin bridge dashboard | live physics, force output frames, touchpad surface, spatial pose snapshot (windowMs), shortcut profile (saved across restarts, one-tap restore) + press resolution (executes the resolved action), command console with one-tap samples that a USB controller plays back, fixture replay, correlation panel, host sync (stored relay URL/token) |
 | `studio` | OpenDesign generation, image inspector, self-improvement, settings & services | native-brokered AMR image generation, 43-notation pixel inspector with generated-image metadata, guarded self-improvement over frozen rosebuttonxxt strategies, write-only encrypted settings with credential-origin binding, free service probes (incl. `motion`), catalog refresh/default model; same-origin **Direction** link opens the direction sub-page |
 | `direction` (sub-page) | `web/direction/**` served at `/direction/index.html` (not a 5th tab) | 6-platform ytchan target planner, all-kind AMR generation (8 kinds, 28 entitled models), image edits/upscale with staged references + mask/markup (`gen-edit-toggle`, `gen-ref-file`, `gen-ref-list`, `gen-mask-file`, `gen-markup-file`, `gen-task`), budget/ledger, media library/verify/normalize/export, synthetic-media disclosure, DualSense/touch spatial direction (incl. replay), guarded self-improvement with native history persistence (`si-history`, `si-storage`) |
 
@@ -272,11 +272,11 @@ reports lacking IMU are excluded from windows; a live USB capture verified 250 r
 
 ## Android bridge API
 
-`window.RosebuttonNative` (all methods return JSON strings; canonical inventory **43
-`@JavascriptInterface` annotations -> 41 unique JS names**, because `openDesignTaskStatus` and
+`window.RosebuttonNative` (all methods return JSON strings; canonical inventory **45
+`@JavascriptInterface` annotations -> 43 unique JS names**, 43 -> 41 in 0.3.1, because `openDesignTaskStatus` and
 `openDesignNormalizeMedia` have overloads and round 4 adds `openDesignStageReference`):
 `status`, `state`, `components`, `command`, `feedFrame`, `calibration`, `correlation`,
-`setCorrelation`, `loadProfile`, `profile`, `press`, `measureDemo`, `syncHost`, `spatial`,
+`setCorrelation`, `loadProfile`, `profileText`, `resetProfile`, `profile`, `press`, `measureDemo`, `syncHost`, `spatial`,
 `spatialWindow`, `settings`, `saveSettings`, `openDesignCatalog`, `openDesignDryRun`,
 `openDesignSubmit`, `openDesignTaskStatus`, `openDesignImageList`, `openDesignImageMeta`,
 `openDesignExportImage`, `openDesignOpenExternal`, `probeServices`, `selfImproveHistory`,
