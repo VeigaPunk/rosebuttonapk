@@ -115,6 +115,10 @@ android {
 
     androidResources {
         noCompress += "woff2"
+        // AGP's default ignore list plus the synced bundles' PROVENANCE.md: repository build records
+        // that no page or native code reads. Licence texts still ship.
+        ignoreAssetsPattern =
+            "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:!PROVENANCE.md"
     }
 
     lint {
