@@ -353,6 +353,9 @@ object ForceController {
             }
         }
 
+        state.changed()
+        if (command is BridgeCommand.Rumble) state.rumbleStarted(command.durationMs)
+        if (command is BridgeCommand.RumbleStop || command is BridgeCommand.StopAll) state.rumbleStarted(0)
         val (usb, bt) = state.buildFrames()
         val usbHex = Hex.encode(usb)
         val btHex = Hex.encode(bt)

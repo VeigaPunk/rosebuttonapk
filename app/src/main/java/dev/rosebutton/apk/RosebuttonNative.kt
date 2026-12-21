@@ -42,6 +42,12 @@ class RosebuttonNative {
     }
 
     @JavascriptInterface
+    fun profileText(): String = safe { BridgeRuntime.profileTextJson() }
+
+    @JavascriptInterface
+    fun resetProfile(): String = safe { BridgeRuntime.resetProfileJson() }
+
+    @JavascriptInterface
     fun profile(): String = safe { BridgeRuntime.profileJson() }
 
     @JavascriptInterface

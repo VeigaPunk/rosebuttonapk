@@ -189,6 +189,31 @@ object TriggerEffectCodec {
 /** Mutable 47-byte DualSense output common block plus valid-flag accumulation and frame builders. */
 class OutputState {
     val common = ByteArray(47)
+    /** Counts output changes, so the runtime can tell when there is a new frame to send. */
+    var revision: Long = 0
+        private set
+    /** Requested length of the newest rumble, and the revision that started it. */
+    var rumbleMs: Int = 0
+        private set
+    var rumbleRevision: Long = 0
+        private set
+
+    fun changed() {
+        revision++
+    }
+
+    fun rumbleStarted(durationMs: Int) {
+        rumbleMs = durationMs
+        rumbleRevision = revision
+    }
+
+    /** Zeroes the motors, keeping their valid flags so the controller applies the zeroes. */
+    fun endRumble() {
+        common[2] = 0
+        common[3] = 0
+        changed()
+    }
+
     var seq: Int = 0
     var lastBuiltSeq: Int = 0
     var lastCommand: LinkedHashMap<String, Any?>? = null
