@@ -1,5 +1,7 @@
 package dev.rosebutton.apk.bridge
 
+import java.util.zip.CRC32
+
 /**
  * CRC-32 (IEEE 802.3, reflected poly 0xEDB88320, init 0xFFFFFFFF, final xor) as used by the
  * DualSense over Bluetooth: checksum covers a one-byte seed followed by the report bytes.
@@ -9,37 +11,16 @@ object Crc32 {
     const val SEED_OUTPUT = 0xA2
     const val SEED_FEATURE = 0xA3
 
-    private val TABLE = IntArray(256) { n ->
-        var c = n
-        repeat(8) { c = if ((c and 1) != 0) 0xEDB88320.toInt() xor (c ushr 1) else c ushr 1 }
-        c
-    }
+    /** Platform CRC-32 already primed with the one-byte [seed]. */
+    private fun seeded(seed: Int) = CRC32().apply { update(seed and 0xff) }
 
-    private fun update(crcIn: Int, bytes: ByteArray, offset: Int, length: Int): Int {
-        var c = crcIn
-        val end = offset + length
-        var i = offset
-        while (i < end) {
-            c = TABLE[(c xor (bytes[i].toInt() and 0xff)) and 0xff] xor (c ushr 8)
-            i++
-        }
-        return c
-    }
+    fun crc32(bytes: ByteArray): Long = CRC32().apply { update(bytes) }.value
 
-    fun crc32(bytes: ByteArray): Long =
-        (update(0xFFFFFFFF.toInt(), bytes, 0, bytes.size) xor 0xFFFFFFFF.toInt()).toLong() and 0xFFFFFFFFL
+    fun crc32Seeded(seed: Int, vararg chunks: ByteArray): Long =
+        seeded(seed).apply { for (chunk in chunks) update(chunk) }.value
 
-    fun crc32Seeded(seed: Int, vararg chunks: ByteArray): Long {
-        var c = update(0xFFFFFFFF.toInt(), byteArrayOf((seed and 0xff).toByte()), 0, 1)
-        for (chunk in chunks) c = update(c, chunk, 0, chunk.size)
-        return (c xor 0xFFFFFFFF.toInt()).toLong() and 0xFFFFFFFFL
-    }
-
-    fun crc32SeededRange(seed: Int, data: ByteArray, offset: Int, length: Int): Long {
-        var c = update(0xFFFFFFFF.toInt(), byteArrayOf((seed and 0xff).toByte()), 0, 1)
-        c = update(c, data, offset, length)
-        return (c xor 0xFFFFFFFF.toInt()).toLong() and 0xFFFFFFFFL
-    }
+    fun crc32SeededRange(seed: Int, data: ByteArray, offset: Int, length: Int): Long =
+        seeded(seed).apply { update(data, offset, length) }.value
 
     data class BtCrcCheck(val stored: Long, val computed: Long, val ok: Boolean)
 
@@ -48,10 +29,10 @@ object Crc32 {
         if (data.size < 4) return null
         val end = data.size - 4
         val stored = u32le(data, end)
-        var c = update(0xFFFFFFFF.toInt(), byteArrayOf((seed and 0xff).toByte()), 0, 1)
-        c = update(c, byteArrayOf((reportId and 0xff).toByte()), 0, 1)
-        c = update(c, data, 0, end)
-        val computed = (c xor 0xFFFFFFFF.toInt()).toLong() and 0xFFFFFFFFL
+        val computed = seeded(seed).apply {
+            update(reportId and 0xff)
+            update(data, 0, end)
+        }.value
         return BtCrcCheck(stored, computed, stored == computed)
     }
 
