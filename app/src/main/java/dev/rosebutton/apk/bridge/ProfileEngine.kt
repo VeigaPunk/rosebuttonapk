@@ -24,7 +24,8 @@ class ProfileEngine {
     var calibration: ImuCalibration? = null
     var clockMs: Long = 0
     var androidExecutor: ((String) -> Boolean)? = null
-    val executedAndroidCommands = ArrayList<String>()
+    /** Most recent resolved commands, bounded so a held repeat: action cannot grow it for the process lifetime. */
+    val executedAndroidCommands = ArrayDeque<String>()
 
     private val slots = LinkedHashMap<String, SlotState>()
     private val currentDown = LinkedHashMap<String, Boolean>()
@@ -240,6 +241,7 @@ class ProfileEngine {
 
     private fun handleControl(control: String, down: Boolean, nowMs: Long): List<ResolvedAction> {
         val slot = slots.getValue(control)
+        if (!down && !slot.down) return emptyList()
         val mapping = mappings.getOrNull(activeProfile)?.get(control)
         val wasDown = slot.down
         val fired = ArrayList<ResolvedAction>()
@@ -383,7 +385,8 @@ class ProfileEngine {
     }
 
     private fun executeAndroid(command: String) {
-        executedAndroidCommands.add(command)
+        if (executedAndroidCommands.size == MAX_EXECUTED_COMMANDS) executedAndroidCommands.removeFirst()
+        executedAndroidCommands.addLast(command)
         androidExecutor?.invoke(command)
     }
 
@@ -485,5 +488,9 @@ class ProfileEngine {
             }
         }
         return FrameOutcome(fired, pointerEvents)
+    }
+
+    private companion object {
+        const val MAX_EXECUTED_COMMANDS = 256
     }
 }
