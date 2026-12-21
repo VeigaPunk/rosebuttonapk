@@ -1837,10 +1837,13 @@ object OpenDesignSchema {
 }
 
 object OpenDesignStrings {
+    private val TASK_ID = Regex("^[A-Za-z0-9._-]{1,128}$")
+    private val ASSET_ID = Regex("^ma_[A-Za-z0-9_-]+$")
+
     /** Length in Unicode code points, matching the unit used by `minLength`/`maxLength`. */
     fun codePointLength(value: String): Int = value.codePointCount(0, value.length)
 
-    fun isValidTaskId(value: String): Boolean = Regex("^[A-Za-z0-9._-]{1,128}$").matches(value)
+    fun isValidTaskId(value: String): Boolean = TASK_ID.matches(value)
 
-    fun isAssetId(value: String): Boolean = Regex("^ma_[A-Za-z0-9_-]+$").matches(value)
+    fun isAssetId(value: String): Boolean = ASSET_ID.matches(value)
 }

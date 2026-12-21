@@ -22,11 +22,12 @@ sealed class CommandParseResult {
 
 object CommandParser {
     private val INT_RE = Regex("^-?[0-9]+$")
+    private val WHITESPACE_RE = Regex("\\s+")
 
     fun parse(line: String): CommandParseResult {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return CommandParseResult.Err("E_EMPTY", "empty command")
-        val tokens = trimmed.split(Regex("\\s+"))
+        val tokens = trimmed.split(WHITESPACE_RE)
         return when (tokens[0]) {
             "rumble" -> parseRumble(tokens)
             "trigger" -> parseTrigger(tokens)

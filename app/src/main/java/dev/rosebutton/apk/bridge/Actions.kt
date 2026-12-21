@@ -83,6 +83,8 @@ object ActionResolver {
         put("win", 117)
     }
 
+    private val WHITESPACE_RE = Regex("\\s+")
+    private val DIGITS_RE = Regex("^[0-9]+$")
     private val AM_TOKEN_RE = Regex("^[A-Za-z0-9_.$-]+$")
     private val SIMPLE_SHELL_ARG_RE = Regex("^[A-Za-z0-9_%.,:/@+=-]+$")
 
@@ -207,7 +209,7 @@ object ActionResolver {
         if (raw.startsWith("seq:")) {
             val rest = raw.removePrefix("seq:").trim()
             if (rest.isEmpty()) return null
-            val tokens = rest.split(Regex("\\s+"))
+            val tokens = rest.split(WHITESPACE_RE)
             if (tokens.size < 2) return null
             val actions = ArrayList<ResolvedAction>()
             for (tok in tokens) {
@@ -292,7 +294,7 @@ object ActionResolver {
             val y1 = parseCoord(parts[1]) ?: return null
             val x2 = parseCoord(parts[2]) ?: return null
             val y2 = parseCoord(parts[3]) ?: return null
-            val ms = parts[4].takeIf { it.matches(Regex("^[0-9]+$")) }?.toIntOrNull() ?: return null
+            val ms = parts[4].takeIf { it.matches(DIGITS_RE) }?.toIntOrNull() ?: return null
             if (ms !in 1..60000) return null
             return ResolvedAction(
                 raw = raw, type = "android", kind = "swipe",
@@ -303,7 +305,7 @@ object ActionResolver {
         if (rest.startsWith("am:")) {
             val am = rest.removePrefix("am:")
             if (am.isEmpty() || am != am.trim()) return null
-            val tokens = am.split(Regex("\\s+"))
+            val tokens = am.split(WHITESPACE_RE)
             if (tokens.isEmpty()) return null
             when (tokens[0]) {
                 "start" -> {
@@ -337,7 +339,7 @@ object ActionResolver {
     }
 
     private fun parseCoord(token: String): Int? {
-        if (!token.matches(Regex("^[0-9]+$"))) return null
+        if (!token.matches(DIGITS_RE)) return null
         val v = token.toIntOrNull() ?: return null
         if (v > 100000) return null
         return v
@@ -346,7 +348,7 @@ object ActionResolver {
     private fun resolveRumble(raw: String, rest: String): ResolvedAction? {
         val parts = rest.split(",")
         if (parts.size != 3) return null
-        if (!parts.all { it.matches(Regex("^[0-9]+$")) }) return null
+        if (!parts.all { it.matches(DIGITS_RE) }) return null
         val left = parts[0].toIntOrNull() ?: return null
         val right = parts[1].toIntOrNull() ?: return null
         val ms = parts[2].toIntOrNull() ?: return null
@@ -366,7 +368,7 @@ object ActionResolver {
                 profileChange = rest,
             )
         }
-        if (!rest.matches(Regex("^[0-9]+$"))) return null
+        if (!rest.matches(DIGITS_RE)) return null
         val n = rest.toIntOrNull() ?: return null
         if (n !in 1..5) return null
         return ResolvedAction(
@@ -432,7 +434,7 @@ object ActionResolver {
                 }
                 token.startsWith("~") -> {
                     val msToken = token.substring(1)
-                    if (!msToken.matches(Regex("^[0-9]+$"))) return null
+                    if (!msToken.matches(DIGITS_RE)) return null
                     val ms = msToken.toIntOrNull() ?: return null
                     if (ms !in 0..5000) return null
                     steps.add(linkedMapOf("type" to "wait", "ms" to ms))

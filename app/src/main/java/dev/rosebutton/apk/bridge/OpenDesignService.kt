@@ -858,7 +858,7 @@ class OpenDesignService(
         val probe = probeMediaFor(stored)
         val plan = VideoCompose.plan(probe, platformMap, roleId, options)
         if (plan["ok"] != true) {
-            val code = (plan["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_ARGUMENT"
+            val code = (plan["code"] as? String)?.takeIf { ERROR_CODE.matches(it) } ?: "E_ARGUMENT"
             throw CodedFailure(code, plan["message"] as? String ?: "media compose plan failed")
         }
         if (plan["needs_host_render"] == true || plan["action"] == "needs_host_render") {
@@ -933,7 +933,7 @@ class OpenDesignService(
             throw CodedFailure("E_PROBE", "media probe failed")
         }
         if (probe["ok"] == false) {
-            val code = (probe["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_PROBE"
+            val code = (probe["code"] as? String)?.takeIf { ERROR_CODE.matches(it) } ?: "E_PROBE"
             throw CodedFailure(code, (probe["message"] as? String)?.take(200) ?: "media probe failed")
         }
         if (!probe.containsKey("bytes")) probe["bytes"] = stored.bytes
@@ -1011,7 +1011,7 @@ class OpenDesignService(
         }
         if (result["ok"] != true) {
             runCatching { Files.deleteIfExists(temp.toPath()) }
-            val code = (result["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_ENCODE"
+            val code = (result["code"] as? String)?.takeIf { ERROR_CODE.matches(it) } ?: "E_ENCODE"
             throw CodedFailure(code, (result["message"] as? String)?.take(200) ?: "image normalization failed")
         }
         val info = OpenDesignMedia.probeFile(temp, "image")
@@ -1064,7 +1064,7 @@ class OpenDesignService(
                 throw CodedFailure("E_DECODE", "frame extraction failed")
             }
             if (result["ok"] != true) {
-                val code = (result["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_DECODE"
+                val code = (result["code"] as? String)?.takeIf { ERROR_CODE.matches(it) } ?: "E_DECODE"
                 throw CodedFailure(code, (result["message"] as? String)?.take(200) ?: "frame extraction failed")
             }
             val info = OpenDesignMedia.probeFile(out, "image")
@@ -1170,7 +1170,7 @@ class OpenDesignService(
     ): LinkedHashMap<String, Any?> {
         if (result["ok"] != true) {
             runCatching { Files.deleteIfExists(temp.toPath()) }
-            val code = (result["code"] as? String)?.takeIf { Regex("^E_[A-Z0-9_]{1,32}$").matches(it) } ?: "E_MUX"
+            val code = (result["code"] as? String)?.takeIf { ERROR_CODE.matches(it) } ?: "E_MUX"
             throw CodedFailure(code, (result["message"] as? String)?.take(200) ?: "media compose failed")
         }
         val dir = stored.file.parentFile ?: throw CodedFailure("E_STORAGE", "media directory unavailable")
@@ -2132,7 +2132,7 @@ class OpenDesignService(
         val code = result["code"] as? String ?: "E_INTERNAL"
         val message = result["message"] as? String ?: "operation failed"
         return errorResult(
-            if (Regex("^E_[A-Z0-9_]{1,32}$").matches(code)) code else "E_INTERNAL",
+            if (ERROR_CODE.matches(code)) code else "E_INTERNAL",
             message.take(160),
         )
     }
@@ -2208,6 +2208,7 @@ class OpenDesignService(
         )
         private val SIDECAR_NULLABLE_KEYS = setOf("platform", "source", "provider_task_id", "role")
         private val OPDOMP_META_KEYS = setOf("tool", "transport", "source")
+        private val ERROR_CODE = Regex("^E_[A-Z0-9_]{1,32}$")
         private val SAFE_OUTPUT_NAME = Regex("^[A-Za-z0-9._-]{1,80}$")
         private val SAFE_POSTPROCESS = Regex("^[A-Za-z0-9._:-]{1,80}$")
         private val SAFE_PROVENANCE_TOKEN = Regex("^[A-Za-z0-9._:-]{1,64}$")

@@ -203,7 +203,10 @@ object OpenDesignWire {
     private val sha256Regex = Regex("^[0-9a-f]{64}$")
     private val safeNameRegex = Regex("^[A-Za-z0-9._-]{1,80}$")
     private val safeIdRegex = Regex("^[A-Za-z0-9._-]{1,80}$")
-    private val modelIdRegex = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    private val displayRateRegex = Regex("\\$([0-9]+(?:\\.[0-9]+)?)")
+    private val upToRegex = Regex("^up\\s+to\\s+([0-9][0-9,_]*)$", RegexOption.IGNORE_CASE)
+    private val kiloEdgeRegex = Regex("^([0-9]+(?:\\.[0-9]+)?)k$")
+    private val fixedPriceRegex = Regex("^\\$([0-9]+(?:\\.[0-9]+)?)\\s*/")
     private val quotaBodyCodes = setOf(
         "tier_limit_exceeded", "insufficient_quota", "quota_exceeded", "insufficient_balance",
     )
@@ -227,7 +230,7 @@ object OpenDesignWire {
         }
         val modelRaw = root["model"]
         val model = modelRaw as? String ?: invalid("model is required")
-        if (!modelIdRegex.matches(model)) invalid("invalid model id")
+        if (!OpenDesignSchema.isValidModelId(model)) invalid("invalid model id")
 
         val kind = if (root.containsKey("kind") && root["kind"] != null) {
             val rawKind = root["kind"] as? String ?: invalid("kind must be a string")
@@ -1304,7 +1307,7 @@ object OpenDesignWire {
     }
 
     private fun parseRateFromDisplay(display: String?): Double? {
-        val match = Regex("\\$([0-9]+(?:\\.[0-9]+)?)").find(display ?: return null) ?: return null
+        val match = displayRateRegex.find(display ?: return null) ?: return null
         return match.groupValues[1].toDoubleOrNull()
     }
 
@@ -1333,7 +1336,6 @@ object OpenDesignWire {
         val upTo = ArrayList<Pair<Long, Double>>()
         var above: Double? = null
         var matched = false
-        val upToRegex = Regex("^up\\s+to\\s+([0-9][0-9,_]*)$", RegexOption.IGNORE_CASE)
         for (tier in tiers) {
             val label = tier.label.trim()
             val match = upToRegex.matchEntire(label)
@@ -1354,7 +1356,7 @@ object OpenDesignWire {
         val res = resolution?.trim()?.lowercase(Locale.ROOT) ?: return null
         val known = imageResolutionPixels[res]
         if (known != null) return known
-        val match = Regex("^([0-9]+(?:\\.[0-9]+)?)k$").matchEntire(res) ?: return null
+        val match = kiloEdgeRegex.matchEntire(res) ?: return null
         val edge = match.groupValues[1].toDoubleOrNull()?.times(1024.0) ?: return null
         if (!edge.isFinite() || edge <= 0.0) return null
         return (edge * edge).toLong()
@@ -1396,7 +1398,7 @@ object OpenDesignWire {
             if (model.priceTiers.size == 1) return model.priceTiers[0].usd * n
         }
         val display = model.price ?: return null
-        val fixed = Regex("^\\$([0-9]+(?:\\.[0-9]+)?)\\s*/").find(display.trim()) ?: return null
+        val fixed = fixedPriceRegex.find(display.trim()) ?: return null
         return fixed.groupValues[1].toDoubleOrNull()?.times(n)
     }
 
