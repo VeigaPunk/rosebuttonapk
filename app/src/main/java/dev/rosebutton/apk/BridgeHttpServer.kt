@@ -71,7 +71,8 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
         var keepOpen = false
         try {
             socket.soTimeout = 5000
-            val input = socket.getInputStream()
+            // readLine() pulls single bytes; buffering keeps that from being one syscall per byte.
+            val input = socket.getInputStream().buffered()
             val output = socket.getOutputStream()
             val requestLine = readLine(input, 8192) ?: return
             val parts = requestLine.split(" ")
@@ -431,11 +432,15 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
     private fun errorBody(code: String, message: String): String =
         Json.stringify(Json.obj("ok" to false, "code" to code, "message" to message))
 
-    private fun isArgumentError(json: String): Boolean = try {
-        val obj = JSONObject(json)
-        obj.optBoolean("ok", true) == false && obj.optString("code") == "E_ARGUMENT"
-    } catch (_: Throwable) {
-        false
+    private fun isArgumentError(json: String): Boolean {
+        // Skip re-parsing a large success body: an argument error always contains its code verbatim.
+        if (!json.contains("\"E_ARGUMENT\"")) return false
+        return try {
+            val obj = JSONObject(json)
+            !obj.optBoolean("ok", true) && obj.optString("code") == "E_ARGUMENT"
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun respondJson(
@@ -483,8 +488,8 @@ class BridgeHttpServer(private val runtime: BridgeRuntime, private val port: Int
             }
             append("\r\n")
         }
-        output.write(headers.toByteArray(Charsets.US_ASCII))
-        if (bytes.isNotEmpty()) output.write(bytes)
+        // One write per response: a separate small header segment can stall on Nagle + delayed ACK.
+        output.write(headers.toByteArray(Charsets.US_ASCII) + bytes)
         output.flush()
     }
 
