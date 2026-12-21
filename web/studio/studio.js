@@ -5,6 +5,11 @@
 import bundledModels from "./models-data.js";
 import * as inspector from "./inspector.js";
 import { parseColor, formatAll, fromRgba8 } from "../rosebuttonxxt/src/color/index.js";
+import {
+  GENERATED_PREFIX, $, clear, getNative, callNative, normalizePairsMap, firstPairOf, pairIsValid,
+  readOptionValue, requestKey, shouldPollStatus, sameOriginGeneratedUrl, formatBytes,
+  bytesToBase64, parseHistoryValue, clampInt, safeRun, createHistoryStore,
+} from "./shared.js";
 
 const COLOR_CORE = Object.freeze({ parseColor, formatAll, fromRgba8 });
 const COLOR_GOLDEN_SHA256 = "94693d1569bfc265033d282bc0cb925deb2aeef7a212e18d52992bb3c1565a35";
@@ -12,10 +17,8 @@ const COLOR_GOLDEN_RGBA8 = [[255, 0, 0, 255], [0, 128, 255, 128], [-20, 300, 12.
 const SAMPLE_IMAGE_URL = "../rosebuttonxxt/sample.png";
 const SELF_IMPROVE_ENGINE_URL = new URL("../self-improve/engine.mjs", import.meta.url).href;
 const HISTORY_STORAGE_KEY = "rosebutton.studio.selfimprove.history.v1";
-const HISTORY_LIMIT = 64;
 const POLL_INTERVAL_MS = 1500;
 const EXTERNAL_IDS = new Set(["docs", "catalog", "studio", "daemon"]);
-const GENERATED_PREFIX = "/opendesign/generated/";
 
 const state = {
   catalog: null,
@@ -41,15 +44,6 @@ const state = {
 // ---------------------------------------------------------------------------
 // DOM helpers
 // ---------------------------------------------------------------------------
-
-function $(id) {
-  return document.getElementById(id);
-}
-
-function clear(node) {
-  if (!node) return;
-  while (node.firstChild) node.removeChild(node.firstChild);
-}
 
 function appendChildren(node, children) {
   if (children === null || children === undefined || children === false) return;
@@ -183,49 +177,6 @@ function announce(text) {
 // Native access layer (never throws; never echoes secrets)
 // ---------------------------------------------------------------------------
 
-function getNative() {
-  try {
-    const native = window.RosebuttonNative;
-    if (native && (typeof native === "object" || typeof native === "function")) return native;
-  } catch (err) {
-    return { __accessError: err };
-  }
-  return null;
-}
-
-async function callNative(method, ...args) {
-  const native = getNative();
-  if (!native || native.__accessError) {
-    const detail = native && native.__accessError
-      ? `accessing window.RosebuttonNative threw: ${native.__accessError.message || native.__accessError}`
-      : `window.RosebuttonNative is not defined (method ${method})`;
-    return { ok: false, code: "E_NATIVE_UNAVAILABLE", error: `native bridge unavailable: ${detail}` };
-  }
-  if (typeof native[method] !== "function") {
-    return { ok: false, code: "E_NATIVE_METHOD", error: `window.RosebuttonNative.${method} is not a function` };
-  }
-  let raw;
-  try {
-    raw = native[method](...args);
-    if (raw && typeof raw.then === "function") raw = await raw;
-  } catch (err) {
-    return { ok: false, code: "E_NATIVE_THROW", error: `${method} threw: ${err && err.message ? err.message : String(err)}` };
-  }
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (trimmed === "") return { ok: false, code: "E_BAD_RESPONSE", error: `${method} returned an empty string` };
-    try {
-      return JSON.parse(trimmed);
-    } catch (err) {
-      return { ok: false, code: "E_BAD_JSON", error: `${method} returned invalid JSON: ${err && err.message ? err.message : String(err)}` };
-    }
-  }
-  if (raw === undefined || raw === null) {
-    return { ok: false, code: "E_BAD_RESPONSE", error: `${method} returned no data` };
-  }
-  return raw;
-}
-
 function setNativeBanner() {
   const banner = $("studio-native-banner");
   if (!banner) return;
@@ -339,24 +290,6 @@ function generationsSchema(raw) {
   }
 }
 
-function normalizePairsMap(value) {
-  const out = {};
-  if (!value || typeof value !== "object") return out;
-  for (const [resolution, aspects] of Object.entries(value)) {
-    if (!Array.isArray(aspects)) continue;
-    const clean = aspects.filter((a) => typeof a === "string" && a.length > 0);
-    if (clean.length) out[resolution] = [...new Set(clean)];
-  }
-  return out;
-}
-
-function firstPairOf(pairs) {
-  for (const [resolution, aspects] of Object.entries(pairs)) {
-    if (aspects.length) return `${aspects[0]}@${resolution}`;
-  }
-  return "";
-}
-
 function normalizeModel(raw) {
   if (!raw || typeof raw !== "object") return null;
   if (raw.kind && raw.kind !== "image") return null;
@@ -410,15 +343,6 @@ function normalizeModel(raw) {
     defaultPair,
     options
   };
-}
-
-function pairIsValid(pairs, pairText) {
-  if (typeof pairText !== "string") return false;
-  const at = pairText.lastIndexOf("@");
-  if (at <= 0) return false;
-  const aspect = pairText.slice(0, at);
-  const resolution = pairText.slice(at + 1);
-  return Array.isArray(pairs[resolution]) && pairs[resolution].includes(aspect);
 }
 
 function normalizeCatalog(catalog) {
@@ -689,31 +613,6 @@ function updateGenerateButton() {
   button.disabled = !ready;
 }
 
-function readOptionValue(key, spec) {
-  const input = document.getElementById(`gen-opt-${key}`);
-  if (!input) return { ok: true, omit: true };
-  if (Array.isArray(spec.enum)) {
-    const raw = input.value;
-    const match = spec.enum.find((value) => String(value) === raw);
-    if (match === undefined) return { ok: false, error: `${key} must be one of: ${spec.enum.join(", ")}` };
-    return { ok: true, value: match };
-  }
-  if (spec.type === "boolean") return { ok: true, value: Boolean(input.checked) };
-  if (spec.type === "integer" || spec.type === "number") {
-    const raw = String(input.value ?? "").trim();
-    if (raw === "") return { ok: true, omit: true };
-    const num = Number(raw);
-    if (!Number.isFinite(num)) return { ok: false, error: `${key} must be a finite number` };
-    if (spec.type === "integer" && !Number.isInteger(num)) return { ok: false, error: `${key} must be an integer` };
-    if (spec.min !== undefined && num < spec.min) return { ok: false, error: `${key} must be >= ${spec.min}` };
-    if (spec.max !== undefined && num > spec.max) return { ok: false, error: `${key} must be <= ${spec.max}` };
-    return { ok: true, value: num };
-  }
-  const raw = String(input.value ?? "");
-  if (raw === "") return { ok: true, omit: true };
-  return { ok: true, value: raw };
-}
-
 function buildRequest(includeConfirm) {
   const model = selectedModel();
   if (!model) return { ok: false, error: "select a model first" };
@@ -741,14 +640,6 @@ function buildRequest(includeConfirm) {
   }
   if (includeConfirm) request.confirm = true;
   return { ok: true, request };
-}
-
-function requestKey(request) {
-  try {
-    return JSON.stringify(request);
-  } catch {
-    return "";
-  }
 }
 
 async function loadCatalog(refresh) {
@@ -872,12 +763,6 @@ function stopPolling() {
   state.pollTaskId = null;
 }
 
-function shouldPollStatus(res) {
-  if (!res || res.ok === false) return false;
-  const status = String(res.status || "").toLowerCase();
-  return status === "queued" || status === "running" || status === "submitted" || status === "pending";
-}
-
 function schedulePoll(delay) {
   if (!state.pollTaskId) return;
   if (state.pollTimer) {
@@ -964,27 +849,6 @@ function applyTaskStatus(res, taskId) {
     showGenMessage("info", `Task ${next.task_id} status: ${next.status}`);
   }
   renderTask();
-}
-
-function sameOriginGeneratedUrl(rawUrl) {
-  if (typeof rawUrl !== "string" || rawUrl.trim() === "") return null;
-  let parsed;
-  try {
-    parsed = new URL(rawUrl, document.baseURI);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-  if (parsed.origin !== window.location.origin) return null;
-  if (!parsed.pathname.startsWith(GENERATED_PREFIX)) return null;
-  return parsed;
-}
-
-function formatBytes(n) {
-  if (!Number.isFinite(n)) return "—";
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
-  return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 function renderAssets(assets) {
@@ -1126,16 +990,6 @@ function loadHtmlImage(src) {
     img.onerror = () => reject(new Error("Cannot decode image: the browser could not load it."));
     img.src = src;
   });
-}
-
-function bytesToBase64(bytes) {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    const slice = bytes.subarray(i, Math.min(bytes.length, i + chunk));
-    binary += String.fromCharCode.apply(null, slice);
-  }
-  return btoa(binary);
 }
 
 function buildSamplePixelFixture(decoded) {
@@ -1553,79 +1407,7 @@ async function refreshGeneratedImages() {
 // Self-improvement
 // ---------------------------------------------------------------------------
 
-function parseHistoryValue(value) {
-  if (Array.isArray(value)) return value;
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) return [];
-    try {
-      return parseHistoryValue(JSON.parse(trimmed));
-    } catch {
-      return null;
-    }
-  }
-  if (value && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "history")) return parseHistoryValue(value.history);
-  }
-  return null;
-}
-
-function trimHistory(entries) {
-  if (!Array.isArray(entries)) return [];
-  return entries.slice(-HISTORY_LIMIT);
-}
-
-async function loadHistory() {
-  const res = await callNative("selfImproveHistory");
-  if (res && res.ok !== false && Object.prototype.hasOwnProperty.call(res, "history")) {
-    const parsed = parseHistoryValue(res.history);
-    if (parsed || res.history === null || res.history === "") {
-      state.history = trimHistory(parsed || []);
-      state.historyStorage = "native";
-      renderHistory();
-      return state.history;
-    }
-  }
-  try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
-    const parsed = parseHistoryValue(raw);
-    if (parsed) {
-      state.history = trimHistory(parsed);
-      state.historyStorage = "localStorage";
-      renderHistory();
-      return state.history;
-    }
-  } catch {
-    // localStorage may be unavailable; history simply starts empty.
-  }
-  state.history = [];
-  state.historyStorage = "localStorage";
-  renderHistory();
-  return state.history;
-}
-
-async function saveHistory(entries) {
-  const bounded = trimHistory(entries);
-  const json = JSON.stringify(bounded);
-  const res = await callNative("saveSelfImproveHistory", json);
-  if (res && res.ok !== false) {
-    state.historyStorage = "native";
-    if (Object.prototype.hasOwnProperty.call(res, "history")) {
-      const parsed = parseHistoryValue(res.history);
-      if (parsed) bounded.splice(0, bounded.length, ...trimHistory(parsed));
-    }
-    state.history = bounded;
-    return { storage: "native", ok: true };
-  }
-  try {
-    window.localStorage.setItem(HISTORY_STORAGE_KEY, json);
-    state.historyStorage = "localStorage";
-    state.history = bounded;
-    return { storage: "localStorage", ok: true };
-  } catch (error) {
-    return { storage: "none", ok: false, error: error && error.message ? error.message : String(error) };
-  }
-}
+const { loadHistory, saveHistory } = createHistoryStore(state, HISTORY_STORAGE_KEY, renderHistory);
 
 function renderHistory() {
   const host = $("si-history");
@@ -1786,12 +1568,6 @@ async function onAdversarialSelfTest() {
     if (adv) adv.disabled = false;
     if (run) run.disabled = false;
   }
-}
-
-function clampInt(raw, min, max, fallback) {
-  const value = Number(raw);
-  if (!Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, Math.trunc(value)));
 }
 
 function renderSelfImproveSummary(result) {
@@ -2174,14 +1950,6 @@ async function refreshAll() {
     safeRun(refreshGeneratedImages(), "generated images")
   ]);
   applySettingsModelSelection();
-}
-
-async function safeRun(promise, label) {
-  try {
-    await promise;
-  } catch (error) {
-    console.error(label, error);
-  }
 }
 
 function bindClick(id, handler, label) {

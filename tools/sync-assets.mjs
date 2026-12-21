@@ -780,7 +780,7 @@ function copyOwnedPage(srcRel, destDir, requiredFiles) {
 }
 
 function copyStudioPage(destDir, fontTargets) {
-  copyOwnedPage("web/studio", destDir, ["index.html", "studio.js", "studio.css", "models.json", "inspector.js"]);
+  copyOwnedPage("web/studio", destDir, ["index.html", "studio.js", "shared.js", "studio.css", "models.json", "inspector.js"]);
   const cssPath = join(destDir, "studio.css");
   writeFileSync(cssPath, rewriteSharedFontRefs(
     readFileSync(cssPath, "utf8"), "../rosebuttonxxt/src/assets/fonts/", "../rosebutton/assets/", fontTargets, "studio/studio.css",
