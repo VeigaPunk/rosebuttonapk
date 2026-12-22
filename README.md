@@ -18,7 +18,8 @@ them and to other guest tools over a loopback HTTP API.
 | Package / version (round 4) | `dev.rosebutton.apk`, versionName `0.3.1`, versionCode `6`, minSdk 29, targetSdk 36, `debuggable=false`; APK Signature Scheme v3, `zipalign -P 16` |
 | Signed release APK (previous, 0.3.0) | `dist/rosebuttonapk-0.3.0-release.apk` - **652,390 bytes** (budget ≤ 700,000 B), sha256 `c2c5b774c4b488ea125ee3b83b2ca23df38f2c44c5d3ab182aec5ee59bf5199d`; versionCode `5`, 63 ZIP entries, no native `lib/` entries |
 | Permissions | exactly `android.permission.INTERNET` + `android.permission.TRANSMIT_IR` |
-| Signing | APK Signature Scheme v3, `CN=rosebutton, O=rosebutton, C=US`, cert sha256 `c5be5a1932bd7a2e12b6f0f2a53addb7fda8e99ad826cd20a983435a4903059d`; key lives outside the repo in `~/.config/rosebuttonapk/` |
+| Signing from 0.4.0 | cert sha256 `c0d0e8fafc390d87aaeb906e417e19eb57aa40eaea2b9063530252ccd233a742`; uninstall 0.3.1 or older first |
+| Signing up to 0.3.1 | APK Signature Scheme v3, `CN=rosebutton, O=rosebutton, C=US`, cert sha256 `c5be5a1932bd7a2e12b6f0f2a53addb7fda8e99ad826cd20a983435a4903059d`; key lives outside the repo in `~/.config/rosebuttonapk/` |
 | Release metadata | `dist/rosebuttonapk-0.3.1-release.json`, `dist/rosebuttonapk-0.3.1-release.sha256` (0.3.0 metadata historical at `dist/rosebuttonapk-0.3.0-release.{json,sha256}`) |
 | 0.2.2 baseline (corrected) | `dist/rosebuttonapk-0.2.2-release.apk` - **523,269 bytes**, sha256 `134907751c10a5d66bc6528a3812f291198da2b7363494660eb00b463fb24f14`; 47 assets / 958,021 B; 0.3.0 delta **+129,121 B (+24.676%)**, 0.3.1 delta **+145,117 B (+27.733%)** |
 | Debug APK (dev) | `app/build/outputs/apk/debug/app-debug.apk` |
