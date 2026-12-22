@@ -1,5 +1,7 @@
 # rosebuttonapk
 
+**[Download the APK (0.4.0)](https://github.com/VeigaPunk/rosebuttonapk/raw/downloads/rosebuttonapk-0.4.0-release.apk)** · Android 10 or newer · [checksum and install steps](https://github.com/VeigaPunk/rosebuttonapk/tree/downloads)
+
 Android baseline for the **rosebutton** and **rosebuttonxxt** implementations, plus the
 **rosebutton dualsense integration bridge**: a host-side Node tool and an in-APK native bridge
 that parse DualSense reports, interpret physics and force-driven outputs, supply the components
