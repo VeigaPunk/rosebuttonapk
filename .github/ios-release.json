@@ -1,0 +1,9 @@
+{
+  "tag": "v0.4.0",
+  "title": "Rosebutton 0.4.0",
+  "file": "rosebutton-0.4.0.ipa",
+  "run": 52432773922,
+  "artifact": "rosebutton-ipa",
+  "sha256": "188518c314a5e27e4e9f9f676d5f41b167e4803148d230d341ce1a4980e6683a",
+  "notes": "## iPhone\n\n`rosebutton-0.4.0.ipa` is the iPhone and iPad version, for iOS 16.0 or later. Install it with SideStore, AltStore or Sideloadly, which sign it with your own Apple ID; with a free Apple ID it has to be refreshed every 7 days. It was tested on the iPhone simulator, not yet on a real iPhone.\n\nSHA-256: `188518c314a5e27e4e9f9f676d5f41b167e4803148d230d341ce1a4980e6683a`\n"
+}
