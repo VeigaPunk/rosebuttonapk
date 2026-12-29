@@ -28,9 +28,9 @@ final class PhoneSide: Phone {
         }
     }
 
-    func open(url: String) -> Bool {
+    func open(address: String) -> Bool {
         onMain {
-            guard let to = URL(string: url), UIApplication.shared.canOpenURL(to) else { return false }
+            guard let to = URL(string: address), UIApplication.shared.canOpenURL(to) else { return false }
             UIApplication.shared.open(to)
             return true
         }

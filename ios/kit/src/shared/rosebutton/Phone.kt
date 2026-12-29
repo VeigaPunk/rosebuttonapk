@@ -22,7 +22,7 @@ interface Phone {
     fun encodeAac(path: String, track: Int, bitrate: Int, file: String): String?
 
     fun share(path: String): String?
-    fun open(url: String): Boolean
+    fun open(address: String): Boolean
 
     /** 32 random bytes in hex, made at the first use and kept in the Keychain; null when that is not to be had. */
     fun masterKey(): String?
@@ -38,7 +38,7 @@ private object Missing : Phone {
     override fun compose(paths: List<String>, tracks: List<Int>, file: String) = "not there"
     override fun encodeAac(path: String, track: Int, bitrate: Int, file: String) = "not there"
     override fun share(path: String) = "not there"
-    override fun open(url: String) = false
+    override fun open(address: String) = false
     override fun masterKey(): String? = null
     override fun send(orders: PadOrders) = false
 }

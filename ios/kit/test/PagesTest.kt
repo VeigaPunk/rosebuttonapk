@@ -24,7 +24,7 @@ private class Pretend(private val key: String? = "0123456789abcdef".repeat(4)) :
     override fun compose(paths: List<String>, tracks: List<Int>, file: String) = "not here"
     override fun encodeAac(path: String, track: Int, bitrate: Int, file: String) = "not here"
     override fun share(path: String): String? = null.also { asked += "share $path" }
-    override fun open(url: String) = asked.add("open $url")
+    override fun open(address: String) = asked.add("open $address")
     override fun masterKey() = key
     override fun send(orders: PadOrders) = false
 }

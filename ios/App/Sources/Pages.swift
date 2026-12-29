@@ -92,7 +92,7 @@ extension Pages: WKUIDelegate {
         ask(message, [("Cancel", { completionHandler(false) }), ("OK", { completionHandler(true) })])
     }
 
-    private func ask(_ message: String, _ answers: [(String, () -> Void)]) {
+    @MainActor private func ask(_ message: String, _ answers: [(String, () -> Void)]) {
         guard let top = PhoneSide.top else { answers[0].1(); return }
         let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         for (word, then) in answers { a.addAction(UIAlertAction(title: word, style: word == "Cancel" ? .cancel : .default) { _ in then() }) }
