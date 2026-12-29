@@ -21,7 +21,7 @@ final class RosebuttonUITests: XCTestCase {
     }
 
     private func find(_ part: String) -> XCUIElement {
-        app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", part, part)).firstMatch
+        app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", part, part)).firstMatch
     }
 
     private func see(_ part: String, _ wait: TimeInterval = 30, line: UInt = #line) { XCTAssertTrue(find(part).waitForExistence(timeout: wait), "no “\(part)” on the page", line: line) }
@@ -55,8 +55,13 @@ final class RosebuttonUITests: XCTestCase {
         XCTFail("\(e) cannot be reached", line: line)
     }
 
+    private func field(_ name: String) -> XCUIElement {
+        app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] %@ AND elementType IN %@", name, [XCUIElement.ElementType.textField, .textView].map(\.rawValue))).firstMatch
+    }
+
     private func press(_ name: String, line: UInt = #line) {
-        let b = app.webViews.buttons[name].firstMatch
+        // What works like a switch is one for the system, and styles write some words in capitals.
+        let b = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] %@ AND elementType IN %@", name, [XCUIElement.ElementType.button, .switch].map(\.rawValue))).firstMatch
         reach(b, line: line)
         b.tap()
     }
@@ -120,7 +125,7 @@ final class RosebuttonUITests: XCTestCase {
         launch(reset: true)
         tab(2)
         see("Command console")
-        let line = app.webViews.textFields["Bridge command"].firstMatch
+        let line = field("Bridge command")
         type("rumble 10 10", into: line)
         press("Send")
         pause(2)
@@ -162,7 +167,7 @@ final class RosebuttonUITests: XCTestCase {
         press("Sample pixel")
         pause(2)
         shot("21-pixel")
-        reach(app.webViews.staticTexts["Font"].firstMatch)
+        reach(find("Load sample.png"))
         shot("22-font")
         let copy = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'copy'")).firstMatch
         if copy.exists {
@@ -177,7 +182,7 @@ final class RosebuttonUITests: XCTestCase {
         launch(reset: true)
         tab(3)
         see("OpenDesign Generate")
-        type("A red rose on a desk", into: app.webViews.textViews["Prompt"].firstMatch)
+        type("A red rose on a desk", into: field("Prompt"))
         press("Dry run (free)")
         pause(3)
         shot("30-dry-run")
@@ -187,13 +192,13 @@ final class RosebuttonUITests: XCTestCase {
         press("Adversarial self-test")
         pause(4)
         shot("32-self-test")
-        type("test-model", into: app.webViews.textFields["OpenDesign model"].firstMatch)
+        type("test-model", into: field("OpenDesign model"))
         press("Save settings")
         pause(2)
         shot("33-settings")
         launch(reset: false)
         see("OpenDesign Generate", 60)
-        let model = app.webViews.textFields["OpenDesign model"].firstMatch
+        let model = field("OpenDesign model")
         reach(model)
         XCTAssertEqual(model.value as? String, "test-model")
         press("Probe services")
