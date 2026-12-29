@@ -72,7 +72,8 @@ final class RosebuttonUITests: XCTestCase {
         e.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         let lesson = app.buttons["Continue"]
         if app.keyboards.firstMatch.waitForExistence(timeout: 6), lesson.exists { lesson.tap() }
-        if let old = e.value as? String, !old.isEmpty, old != e.placeholderValue { app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count)) }
+        // What it holds can be the very words that stand in it while it is empty.
+        if let old = e.value as? String, !old.isEmpty { app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count)) }
         app.typeText(text)
         let done = app.toolbars.buttons["Done"]
         if done.exists { done.tap() }

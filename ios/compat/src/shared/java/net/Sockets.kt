@@ -47,10 +47,17 @@ import platform.posix.shutdown
 import platform.posix.socket
 import platform.posix.socklen_tVar
 import platform.posix.timeval
+import platform.posix.usleep
 
 /** The system may give a closed number to the next socket, so it is closed when nobody uses it any more. */
 private class Handle(private val number: Int) {
     private var users = 0
+
+    /** Whether the number was given back to the system. */
+    @Volatile
+    var free = false
+        private set
+
     @Volatile
     var closed = false
         private set
@@ -63,7 +70,7 @@ private class Handle(private val number: Int) {
         try {
             return block(number)
         } finally {
-            synchronized(this) { if (--users == 0 && closed) close(number) }
+            synchronized(this) { if (--users == 0 && closed) giveBack() }
         }
     }
 
@@ -71,7 +78,12 @@ private class Handle(private val number: Int) {
         if (closed) return@synchronized
         closed = true
         shutdown(number, SHUT_RDWR)
-        if (users == 0) close(number)
+        if (users == 0) giveBack()
+    }
+
+    private fun giveBack() {
+        close(number)
+        free = true
     }
 }
 
@@ -145,7 +157,13 @@ class ServerSocket() : java.io.Closeable {
 
     override fun close() {
         isClosed = true
-        handle?.close()
+        val handle = handle ?: return
+        handle.close()
+        // A thread that waits in accept() lets go within 200 ms. Until then the port is taken, and a server that starts again needs it.
+        for (turn in 0 until 200) {
+            if (handle.free) return
+            usleep(5_000u)
+        }
     }
 }
 
