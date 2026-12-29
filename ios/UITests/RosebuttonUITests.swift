@@ -68,7 +68,8 @@ final class RosebuttonUITests: XCTestCase {
 
     private func type(_ text: String, into e: XCUIElement, line: UInt = #line) {
         reach(e, line: line)
-        e.tap()
+        // At its end, so that what it holds is before the cursor and can be deleted.
+        e.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         let lesson = app.buttons["Continue"]
         if app.keyboards.firstMatch.waitForExistence(timeout: 6), lesson.exists { lesson.tap() }
         if let old = e.value as? String, !old.isEmpty, old != e.placeholderValue { app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count)) }
@@ -142,8 +143,8 @@ final class RosebuttonUITests: XCTestCase {
 
         let health = try ask("/health")
         XCTAssertEqual(health["ok"] as? Bool, true)
-        XCTAssertEqual(health["bridge"] as? String, "rosebutton-dualsense-bridge")
-        XCTAssertNotNil(try ask("/state")["ok"])
+        XCTAssertEqual(health["bridge"] as? String, "rosebutton")
+        XCTAssertNotNil(try ask("/state")["schema"])
         XCTAssertNotNil(try ask("/command", ["command": "rumble 10 10"])["ok"])
         // iOS may close the server while the app sleeps; it is there again afterwards.
         XCUIDevice.shared.press(.home)
@@ -182,7 +183,10 @@ final class RosebuttonUITests: XCTestCase {
         launch(reset: true)
         tab(3)
         see("OpenDesign Generate")
+        let wide = field("Prompt").frame.width
         type("A red rose on a desk", into: field("Prompt"))
+        // Writing must not leave the page enlarged.
+        XCTAssertEqual(field("Prompt").frame.width, wide, accuracy: 2)
         press("Dry run (free)")
         pause(3)
         shot("30-dry-run")
