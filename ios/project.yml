@@ -1,0 +1,70 @@
+# XcodeGen spec: `xcodegen generate` in this folder writes Rosebutton.xcodeproj (not tracked). tools/build-kit.sh comes first.
+name: Rosebutton
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ARCHS: arm64
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    # The Android versionName. Raise CURRENT_PROJECT_VERSION for every published build.
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # No team: CI builds for iPhone unsigned and the sideloading tool signs with the person's own Apple ID.
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+targets:
+  Rosebutton:
+    type: application
+    platform: iOS
+    sources:
+      - App/Sources
+      - App/Assets.xcassets
+      # What the APK carries.
+      - path: build/assets
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: build/RosebuttonKit.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: Rosebutton
+        PRODUCT_MODULE_NAME: RosebuttonApp
+        PRODUCT_BUNDLE_IDENTIFIER: dev.rosebutton.apk
+        INFOPLIST_FILE: App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_IDENTITY: ""
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+  RosebuttonTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Rosebutton
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.rosebutton.apk.tests
+        GENERATE_INFOPLIST_FILE: YES
+  RosebuttonUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Rosebutton
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.rosebutton.apk.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Rosebutton:
+    build:
+      targets:
+        Rosebutton: all
+        RosebuttonTests: [test]
+        RosebuttonUITests: [test]
+    test:
+      targets: [RosebuttonTests, RosebuttonUITests]
