@@ -1,4 +1,4 @@
-# rosebuttonapk 0.4.0 downloads
+# rosebuttonapk 0.4.1 downloads
 
 This branch holds the signed app only. The rest of the project is on [`main`](https://github.com/VeigaPunk/rosebuttonapk).
 
