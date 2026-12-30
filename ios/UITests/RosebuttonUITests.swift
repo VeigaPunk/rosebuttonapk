@@ -112,6 +112,12 @@ final class RosebuttonUITests: XCTestCase {
         see("Platform plan")
         XCTAssertTrue(app.buttons.element(boundBy: 3).isSelected)
         shot("05-direction")
+        // Back returns to Studio with its tab still marked.
+        let back = app.buttons["shell-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        see("OpenDesign Generate")
+        XCTAssertTrue(app.buttons.element(boundBy: 3).isSelected)
         // The tab that was open is open again after a start.
         tab(1)
         see("Format color")

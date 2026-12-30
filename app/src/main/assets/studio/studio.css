@@ -43,7 +43,7 @@
   --text: #e8eaf0;
   --text-2: #c2c7d3;
   --muted: #8d95a8;
-  --dim: #5f6679;
+  --dim: #8d95a8;
   --accent: #ffb347;
   --accent-2: #ff8c00;
   --accent-wash: rgba(255, 179, 71, 0.12);
@@ -262,6 +262,7 @@ td.mono { color: var(--text); word-break: break-all; }
 
 .pixel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .file-btn { position: relative; overflow: hidden; display: inline-flex; align-items: center; }
+.file-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .coord-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
 .coord-field { display: grid; gap: 3px; flex: 0 1 110px; min-width: 0; }
 .pixel-controls { display: grid; gap: 10px; min-width: 0; }

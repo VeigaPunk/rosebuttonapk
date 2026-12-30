@@ -77,11 +77,35 @@ internal class FilesExportPlatform(private val context: Context) : ExportPlatfor
         }
     }
 
+    /** Stages in a temp folder of its own, never in the Files app. PhoneSide.share deletes it when the sheet closes. */
+    override fun insertShare(file: File, displayName: String, mime: String, collection: ExportMediaCollection, relativePath: String): String {
+        val mark = File.createTempFile(SHARE_FOLDER_PREFIX, "")
+        mark.delete()
+        val folder = File(mark.path)
+        if (!folder.mkdirs()) throw IOException("share folder failed")
+        try {
+            val out = File(folder, displayName)
+            file.copyTo(out, overwrite = true)
+            return out.path
+        } catch (t: Throwable) {
+            folder.deleteRecursively()
+            throw t
+        }
+    }
+
     override fun delete(handle: String) {
-        File(handle).delete()
+        val file = File(handle)
+        file.delete()
+        // When the sheet never opened, PhoneSide's completion handler never runs, so drop the temp folder here.
+        val folder = file.parentFile
+        if (folder != null && folder.name.startsWith(SHARE_FOLDER_PREFIX)) folder.deleteRecursively()
     }
 
     override fun launchShare(mediaHandle: String, mime: String): Throwable? = phone.share(mediaHandle)?.let(::IllegalStateException)
+
+    private companion object {
+        const val SHARE_FOLDER_PREFIX = "rosebutton-share-"
+    }
 }
 
 /** The iPhone's browser for the allowlisted external ids. */

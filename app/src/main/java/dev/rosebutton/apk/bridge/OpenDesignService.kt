@@ -615,7 +615,10 @@ class OpenDesignService(
                     "assets" to emptyList<Any?>(),
                 )
             }
-            "succeeded" -> succeededTaskResponse(id, task, client, record, effectiveKind)
+            "succeeded" -> synchronized(lockOf(id)) {
+                // A look that waited here sees what the one before it stored.
+                succeededTaskResponse(id, task, client, loadTaskRecord(id) ?: record, effectiveKind)
+            }
             else -> {
                 updateTaskStatus(id, "failed")
                 val terminal = OpenDesignWire.terminalError(task)
@@ -1558,6 +1561,11 @@ class OpenDesignService(
         return raw
     }
 
+    /** Two looks at one finished task must not write the same files. */
+    private val taskLocks = HashMap<String, Any>()
+
+    private fun lockOf(taskId: String): Any = synchronized(taskLocks) { taskLocks.getOrPut(taskId) { Any() } }
+
     private fun taskFile(taskId: String): File =
         File(taskDir, OpenDesignHashes.sha256Hex(taskId.toByteArray(Charsets.UTF_8)) + ".json")
 
@@ -1656,45 +1664,43 @@ class OpenDesignService(
         }
         val saved = ArrayList<LinkedHashMap<String, Any?>>()
         val mediaIds = ArrayList<String>()
+
+        // Goes on where a failed download stopped: files stored by an earlier look are kept, not fetched again.
+        fun keep(download: (String) -> GeneratedImageStore.StoredImage) {
+            val generationId = OpenDesignWire.taskGenerationId(taskId, mediaIds.size)
+            val stored = generatedStore.find(generationId) ?: download(generationId)
+            saved.add(generatedStore.assetMap(stored))
+            mediaIds.add(stored.id)
+        }
         val subtitles = ArrayList<String>()
         when (kind) {
             OpenDesignKinds.IMAGE -> {
                 if (task.assets.isEmpty()) throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")
                 for (asset in task.assets) {
-                    val generationId = OpenDesignWire.safeGenerationId()
-                    val stored = downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "image")
-                    saved.add(generatedStore.assetMap(stored))
-                    mediaIds.add(stored.id)
+                    keep { generationId -> downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "image") }
                 }
             }
             OpenDesignKinds.VIDEO -> {
-                val generationId = OpenDesignWire.safeGenerationId()
-                val stored = downloadContentAndStore(kind, taskId, effectiveRecord, client, generationId, null)
-                saved.add(generatedStore.assetMap(stored))
-                mediaIds.add(stored.id)
+                keep { generationId -> downloadContentAndStore(kind, taskId, effectiveRecord, client, generationId, null) }
             }
             OpenDesignKinds.AUDIO_SPEECH, OpenDesignKinds.AUDIO_MUSIC, OpenDesignKinds.AUDIO_SOUND_EFFECTS -> {
                 if (task.assets.isEmpty()) throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")
                 for (asset in task.assets) {
-                    val generationId = OpenDesignWire.safeGenerationId()
-                    val stored = downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "audio")
-                    saved.add(generatedStore.assetMap(stored))
-                    mediaIds.add(stored.id)
+                    keep { generationId -> downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "audio") }
                 }
             }
             OpenDesignKinds.AUDIO_GENERATIONS -> {
                 if (task.assets.isEmpty()) throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")
                 for (asset in task.assets) {
-                    val generationId = OpenDesignWire.safeGenerationId()
-                    val stored = if (asset.url.isNotEmpty()) {
-                        downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "audio")
-                    } else if (asset.assetId != null) {
-                        downloadAssetContentAndStore(taskId, asset.assetId!!, effectiveRecord, client, generationId)
-                    } else {
-                        throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "invalid or unsupported audio asset")
+                    keep { generationId ->
+                        if (asset.url.isNotEmpty()) {
+                            downloadSignedAndStore(taskId, asset, effectiveRecord, client, generationId, "audio")
+                        } else if (asset.assetId != null) {
+                            downloadAssetContentAndStore(taskId, asset.assetId!!, effectiveRecord, client, generationId)
+                        } else {
+                            throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "invalid or unsupported audio asset")
+                        }
                     }
-                    saved.add(generatedStore.assetMap(stored))
-                    mediaIds.add(stored.id)
                 }
                 val requested = record?.include ?: emptyList()
                 for (file in requested) {
@@ -1714,10 +1720,7 @@ class OpenDesignService(
             OpenDesignKinds.THREE_D, OpenDesignKinds.WORLD -> {
                 val artifacts: List<String?> = if (task.artifacts.isNotEmpty()) task.artifacts else listOf<String?>(null)
                 for (artifact in artifacts) {
-                    val generationId = OpenDesignWire.safeGenerationId()
-                    val stored = downloadContentAndStore(kind, taskId, effectiveRecord, client, generationId, artifact)
-                    saved.add(generatedStore.assetMap(stored))
-                    mediaIds.add(stored.id)
+                    keep { generationId -> downloadContentAndStore(kind, taskId, effectiveRecord, client, generationId, artifact) }
                 }
             }
             else -> throw OpenDesignException(OpenDesignCodes.ASSET_ERROR, "task succeeded without assets")

@@ -3,7 +3,29 @@ package dev.rosebutton.apk
 import android.webkit.JavascriptInterface
 
 /** window.RosebuttonNative: every method returns a JSON string; calls arrive on the JavaBridge thread. */
-class RosebuttonNative {
+class RosebuttonNative(
+    private val downloadWriter: (name: String, mime: String, text: String) -> String = { _, _, _ ->
+        throw IllegalStateException("Downloads are unavailable")
+    },
+) {
+    @JavascriptInterface
+    fun exportFile(name: String?, mime: String?, text: String?): String = safe {
+        val cleanName = RosebuttonExport.fileName(name)
+            ?: return@safe errorJson("E_ARGUMENT", "invalid download file name")
+        val cleanMime = RosebuttonExport.mimeType(mime) ?: "application/octet-stream"
+        if (text == null || text.length > RosebuttonExport.MAX_TEXT_LENGTH) {
+            return@safe errorJson("E_ARGUMENT", "export text is missing or too large")
+        }
+        try {
+            val path = downloadWriter(cleanName, cleanMime, text)
+            dev.rosebutton.apk.bridge.Json.stringify(
+                dev.rosebutton.apk.bridge.Json.obj("ok" to true, "path" to path, "name" to cleanName),
+            )
+        } catch (t: Throwable) {
+            errorJson("E_DOWNLOAD", "could not save to Downloads")
+        }
+    }
+
     @JavascriptInterface
     fun status(): String = safe { BridgeRuntime.statusJson() }
 

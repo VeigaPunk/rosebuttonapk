@@ -128,4 +128,45 @@ class PagesTest {
         assertNull(export.launchShare(first, "image/png"))
         assertEquals(listOf("share $first"), phoneHere.asked)
     }
+
+    @Test
+    fun sharesStageInTempWhileSaveWritesToTheFilesApp() {
+        val context = Context(home, home, File(home, "shown"), "")
+        val export = FilesExportPlatform(context)
+        val from = File(home, "a.png").also { it.writeText("picture") }
+        val name = { export.uniqueDisplayName("a.png", ExportMediaCollection.IMAGE, "Pictures/rosebutton") }
+        val stagedPaths = ArrayList<String>()
+        try {
+            val staged = File(export.insertShare(from, name(), "image/png", ExportMediaCollection.IMAGE, "Pictures/rosebutton"))
+            stagedPaths += staged.path
+            val folder = staged.parentFile!!
+            assertEquals("picture", staged.readText())
+            assertEquals("a.png", staged.name)
+            assertTrue(folder.name.startsWith("rosebutton-share-"))
+            assertFalse(staged.path.startsWith(context.shownFiles.path + "/"))
+            assertFalse(File(context.shownFiles, "Pictures").exists())
+            assertNull(export.launchShare(staged.path, "image/png"))
+            assertEquals(listOf("share ${staged.path}"), phoneHere.asked)
+
+            // When the sheet never opened (or for a test phone that does not remove it), delete() removes the temp folder.
+            export.delete(staged.path)
+            stagedPaths.remove(staged.path)
+            assertFalse(staged.exists())
+            assertFalse(folder.exists())
+
+            // Save still writes into the Files app and is not touched by sharing or share cleanup.
+            val saved = export.insertPending(from, name(), "image/png", ExportMediaCollection.IMAGE, "Pictures/rosebutton")
+            val second = export.insertShare(from, name(), "image/png", ExportMediaCollection.IMAGE, "Pictures/rosebutton")
+            stagedPaths += second
+            assertTrue(second.endsWith("/a-1.png"))
+            export.delete(second)
+            stagedPaths.remove(second)
+            assertFalse(File(second).exists())
+            assertFalse(File(second).parentFile!!.exists())
+            assertEquals("picture", File(saved).readText())
+            assertEquals(1, File(home, "shown/Pictures/rosebutton").list()!!.size)
+        } finally {
+            for (path in stagedPaths) export.delete(path)
+        }
+    }
 }

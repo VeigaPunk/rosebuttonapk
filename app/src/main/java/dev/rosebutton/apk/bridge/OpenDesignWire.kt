@@ -1666,6 +1666,11 @@ object OpenDesignWire {
 
     fun safeGenerationId(): String = UUID.randomUUID().toString()
 
+    /** One file of a finished task always gets the same id, so a retry finds what was stored before a download failed. */
+    fun taskGenerationId(taskId: String, index: Int): String =
+        OpenDesignHashes.sha256Hex("$taskId#$index".toByteArray(Charsets.UTF_8))
+            .let { "${it.substring(0, 8)}-${it.substring(8, 12)}-${it.substring(12, 16)}-${it.substring(16, 20)}-${it.substring(20, 32)}" }
+
     fun validateGenerationId(raw: String): String {
         if (!safeIdRegex.matches(raw) || raw == "." || raw == "..") invalid("invalid generation id")
         return raw

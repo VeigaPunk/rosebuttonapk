@@ -20,7 +20,19 @@ final class PhoneSide: Phone {
     func share(path: String) -> String? {
         onMain {
             guard let top = PhoneSide.top else { return "no screen to share from" }
-            let sheet = UIActivityViewController(activityItems: [URL(fileURLWithPath: path)], applicationActivities: nil)
+            let url = URL(fileURLWithPath: path)
+            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            // Share copies are staged in temp: remove them once the sheet closes, shared or cancelled, never after Save.
+            sheet.completionWithItemsHandler = { _, _, _, _ in
+                let base = FileManager.default.temporaryDirectory.standardizedFileURL.path
+                let temp = base.hasSuffix("/") ? base : base + "/"
+                let folder = url.deletingLastPathComponent().standardizedFileURL
+                if folder.path.hasPrefix(temp), folder.lastPathComponent.hasPrefix("rosebutton-share-") {
+                    try? FileManager.default.removeItem(at: folder)
+                } else if url.standardizedFileURL.path.hasPrefix(temp) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
             sheet.popoverPresentationController?.sourceView = top.view
             sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY, width: 0, height: 0)
             top.present(sheet, animated: true)

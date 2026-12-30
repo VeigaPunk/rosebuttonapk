@@ -10,7 +10,10 @@ final class Shell: UIViewController {
     private let pages = Pages(Start.app)
     private let strip = UIStackView()
     private lazy var web = WKWebView(frame: .zero, configuration: pages.configuration())
+    private let back = UIButton(type: .system)
+    private lazy var stripStart = strip.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor)
     private var watch: NSKeyValueObservation?
+    private var backWatch: NSKeyValueObservation?
     private var ended = Date.distantPast
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -43,9 +46,10 @@ final class Shell: UIViewController {
         for v in [strip, web] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
-            NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor), v.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor)])
+            v.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
+            stripStart, web.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             strip.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), strip.heightAnchor.constraint(equalToConstant: 48),
             web.topAnchor.constraint(equalTo: strip.bottomAnchor), web.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
         ])
@@ -53,6 +57,32 @@ final class Shell: UIViewController {
         watch = web.observe(\.url) { [weak self] web, _ in
             guard let self, let at = web.url?.absoluteString, case let tab = Int(self.app.tabOf(address: at)), tab >= 0 else { return }
             self.mark(tab)
+        }
+        // A way back that VoiceOver and iPad users can find, which a left-edge swipe is not.
+        var style = UIButton.Configuration.plain()
+        style.image = UIImage(systemName: "chevron.left")
+        style.baseForegroundColor = color(0xFF8C00)
+        back.configuration = style
+        back.backgroundColor = color(0x181A1F)
+        back.accessibilityLabel = "Back"
+        back.accessibilityIdentifier = "shell-back"
+        back.isHidden = true
+        back.addAction(UIAction { [weak self] _ in
+            guard let self, self.web.canGoBack else { return }
+            self.web.goBack()
+        }, for: .touchUpInside)
+        // It stands before the tabs, which make room for it, so it covers nothing of the page.
+        view.addSubview(back)
+        back.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            back.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            back.topAnchor.constraint(equalTo: strip.topAnchor),
+            back.bottomAnchor.constraint(equalTo: strip.bottomAnchor),
+            back.widthAnchor.constraint(equalToConstant: 44),
+        ])
+        backWatch = web.observe(\.canGoBack) { [weak self] web, _ in
+            self?.back.isHidden = !web.canGoBack
+            self?.stripStart.constant = web.canGoBack ? 44 : 0
         }
         open(UserDefaults.standard.integer(forKey: "tab"))
     }
