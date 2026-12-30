@@ -31,8 +31,11 @@ final class RosebuttonUITests: XCTestCase {
         app.launch()
     }
 
+    /// A tab by its name: the Back button stands before the tabs once there is a way back.
+    private func tabButton(_ at: Int) -> XCUIElement { app.buttons[["rosebutton tab", "rosebuttonxxt tab", "bridge tab", "studio tab"][at]] }
+
     private func tab(_ at: Int, line: UInt = #line) {
-        let b = app.buttons.element(boundBy: at)
+        let b = tabButton(at)
         XCTAssertTrue(b.waitForExistence(timeout: 30), line: line)
         b.tap()
         let chosen = expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: b)
@@ -110,14 +113,14 @@ final class RosebuttonUITests: XCTestCase {
         shot("04-studio")
         app.webViews.links["Direction"].firstMatch.tap()
         see("Platform plan")
-        XCTAssertTrue(app.buttons.element(boundBy: 3).isSelected)
+        XCTAssertTrue(tabButton(3).isSelected)
         shot("05-direction")
         // Back returns to Studio with its tab still marked.
         let back = app.buttons["shell-back"]
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         back.tap()
         see("OpenDesign Generate")
-        XCTAssertTrue(app.buttons.element(boundBy: 3).isSelected)
+        XCTAssertTrue(tabButton(3).isSelected)
         // The tab that was open is open again after a start.
         tab(1)
         see("Format color")

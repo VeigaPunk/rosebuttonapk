@@ -62,8 +62,11 @@ final class Shell: UIViewController {
         var style = UIButton.Configuration.plain()
         style.image = UIImage(systemName: "chevron.left")
         style.baseForegroundColor = color(0xFF8C00)
+        // Square like the strip it stands in; iOS 26 rounds a button's own background.
+        style.cornerStyle = .fixed
+        style.background.cornerRadius = 0
+        style.background.backgroundColor = color(0x181A1F)
         back.configuration = style
-        back.backgroundColor = color(0x181A1F)
         back.accessibilityLabel = "Back"
         back.accessibilityIdentifier = "shell-back"
         back.isHidden = true
