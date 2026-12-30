@@ -1,0 +1,21 @@
+{
+  "tag": "v0.4.1",
+  "title": "rosebuttonapk 0.4.1",
+  "notes": "Installs over 0.4.0 and keeps your settings, keys and generated images.\n\n## What is new\n\n- Every tab keeps its page, so switching tabs no longer loses what you typed, your place or your results.\n- Exporting JSONL in rosebutton saves the file to Downloads.\n- When a download of a finished generation is interrupted, the next look goes on with the files that are missing instead of fetching all of them again.\n- Small texts and hints are easier to read, and tab names stay whole with large text.\n- The **Choose image** buttons show when they have the keyboard focus.\n\n## iPhone\n\n`rosebutton-0.4.1.ipa` is the iPhone and iPad version, for iOS 16.0 or later. Install it with SideStore, AltStore or Sideloadly, which sign it with your own Apple ID; with a free Apple ID it has to be refreshed every 7 days. It was tested on the iPhone simulator, not yet on a real iPhone.\n\n- A Back button beside the tabs goes back when a page can, without the edge swipe.\n- Copies made for sharing are deleted when the share sheet closes, instead of staying in the Files app.\n\nSHA-256:\n- `rosebuttonapk-0.4.1-release.apk`: `bade6457f94503f931caf498b367780bc2f532e7f5a60176e86ec4ae258a81bd`\n- `rosebutton-0.4.1.ipa`: `f7f65bd66b5b44e36844a5328a959891855bcc69aa37460364962d0bc809abe1`\n",
+  "files": [
+    {
+      "name": "rosebuttonapk-0.4.1-release.apk",
+      "branch": "downloads",
+      "path": "rosebuttonapk-0.4.1-release.apk",
+      "sha256": "bade6457f94503f931caf498b367780bc2f532e7f5a60176e86ec4ae258a81bd"
+    }
+  ],
+  "ipas": [
+    {
+      "run": 52838829499,
+      "artifact": "rosebutton-ipa",
+      "name": "rosebutton-0.4.1.ipa",
+      "sha256": "f7f65bd66b5b44e36844a5328a959891855bcc69aa37460364962d0bc809abe1"
+    }
+  ]
+}
