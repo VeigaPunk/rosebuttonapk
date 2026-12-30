@@ -365,6 +365,44 @@ class OpenDesignServiceTest {
     }
 
     @Test
+    fun aFailedDownloadGoesOnWhereItStopped() {
+        val transport = FakeTransport()
+        val root = tempRoot("task-resume")
+        val svc = service(transport, root)
+        assertTrue(obj(svc.saveSettingsJson("""{"openDesign":{"apiKey":"sk-canary-task-resume-1"}}""")).getBoolean("ok"))
+        transport.handler = { req ->
+            if (req.url.endsWith("/images/tasks/task-two")) {
+                OpenDesignHttpResponse(
+                    200,
+                    """{"task_id":"task-two","status":"succeeded","assets":[{"url":"https://storage.example/one.png"},{"url":"https://storage.example/two.png"}]}""".toByteArray(),
+                )
+            } else {
+                OpenDesignHttpResponse(404, "{}".toByteArray())
+            }
+        }
+        val png = pngBytes(32, 24)
+        val fetched = ArrayList<String>()
+        var broken = true
+        transport.downloadHandler = { req, dest, _ ->
+            fetched.add(req.url.substringAfterLast('/'))
+            if (broken && req.url.endsWith("two.png")) throw OpenDesignException(OpenDesignCodes.NETWORK_ERROR, "connection lost")
+            dest.parentFile.mkdirs()
+            dest.writeBytes(png)
+            OpenDesignDownloadResult("image/png", png.size.toLong(), sha256(png), 32, 24)
+        }
+        assertEquals(false, obj(svc.openDesignTaskStatusJson("task-two")).getBoolean("ok"))
+        assertEquals(1, File(root, "generated").listFiles()!!.count { it.isDirectory })
+
+        broken = false
+        val done = obj(svc.openDesignTaskStatusJson("task-two"))
+        assertEquals(true, done.getBoolean("ok"))
+        assertEquals(2, done.getJSONArray("assets").length())
+        assertEquals(listOf("one.png", "two.png", "two.png"), fetched)
+        assertEquals(2, File(root, "generated").listFiles()!!.count { it.isDirectory })
+        assertEquals(0, transport.requests.count { it.method == "POST" })
+    }
+
+    @Test
     fun taskStatusPollsDownloadsStoresAndReturnsSameOriginAssets() {
         val transport = FakeTransport()
         val root = tempRoot("task")

@@ -87,7 +87,7 @@
       }
 
       .text-input::placeholder {
-        color: var(--dim);
+        color: var(--muted);
       }
 
       .text-input:focus-visible,
@@ -208,6 +208,11 @@
       .file-btn {
         position: relative;
         overflow: hidden;
+      }
+
+      .file-btn:focus-within {
+        outline: 2px solid var(--rose-2);
+        outline-offset: 2px;
       }
 
       .coord-form {

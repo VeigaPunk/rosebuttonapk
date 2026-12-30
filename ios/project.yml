@@ -10,8 +10,8 @@ settings:
     ARCHS: arm64
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
     # The Android versionName. Raise CURRENT_PROJECT_VERSION for every published build.
-    MARKETING_VERSION: "0.4.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.4.1"
+    CURRENT_PROJECT_VERSION: "2"
     # No team: CI builds for iPhone unsigned and the sideloading tool signs with the person's own Apple ID.
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: ""

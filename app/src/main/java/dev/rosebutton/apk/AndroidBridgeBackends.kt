@@ -310,6 +310,9 @@ internal object ShareLaunchGate {
 internal interface ExportPlatform {
     fun uniqueDisplayName(original: String, collection: ExportMediaCollection, relativePath: String): String
     fun insertPending(file: File, displayName: String, mime: String, collection: ExportMediaCollection, relativePath: String): String
+    /** Stages a copy for the share sheet; defaults to [insertPending]. Platforms that stage in temp delete it once the sheet closes. */
+    fun insertShare(file: File, displayName: String, mime: String, collection: ExportMediaCollection, relativePath: String): String =
+        insertPending(file, displayName, mime, collection, relativePath)
     fun delete(handle: String)
     /** Launches the share chooser; returns null on success or the failure (exception/timeout). */
     fun launchShare(mediaHandle: String, mime: String): Throwable?
@@ -350,7 +353,7 @@ class AndroidImageExportOps internal constructor(private val platform: ExportPla
         val storedMime = storeMimeFor(mime)
         val mediaHandle = try {
             val mediaName = platform.uniqueDisplayName(file.name, target, target.relativePath)
-            platform.insertPending(file, mediaName, storedMime, target, target.relativePath)
+            platform.insertShare(file, mediaName, storedMime, target, target.relativePath)
         } catch (_: Throwable) {
             return mapOf("ok" to false, "code" to "E_SHARE", "message" to "could not prepare media for sharing").toLinkedMap()
         }
@@ -512,5 +515,67 @@ class AndroidExternalOpenOps(private val context: Context) : ExternalOpenOps {
         } catch (_: Throwable) {
             LinkedHashMap(mapOf("ok" to false, "code" to "E_NO_BROWSER", "message" to "no browser available"))
         }
+    }
+}
+
+/** MediaStore save into public Downloads (API 29+, no storage permission) for the JSONL export bridge. */
+fun writeDownloadToDownloads(context: Context, name: String, mime: String, text: String): String {
+    val safeName = RosebuttonExport.fileName(name)
+        ?: throw IllegalArgumentException("Invalid download file name")
+    val safeMime = RosebuttonExport.mimeType(mime) ?: "application/octet-stream"
+    val resolver = context.applicationContext.contentResolver
+    val relativePath = Environment.DIRECTORY_DOWNLOADS
+    val collectionUri = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val existing = runCatching {
+        val names = HashSet<String>()
+        resolver.query(
+            collectionUri,
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?)",
+            arrayOf(relativePath, "$relativePath/"),
+            null,
+        )?.use { cursor ->
+            val index = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            if (index >= 0) {
+                while (cursor.moveToNext()) {
+                    cursor.getString(index)?.let { names.add(it) }
+                }
+            }
+        }
+        names
+    }.getOrNull()
+    val displayName = if (existing != null) {
+        resolveUniqueExportDisplayName(safeName, existing)
+    } else {
+        uniqueExportDisplayName(safeName) { candidate ->
+            runCatching {
+                resolver.query(
+                    collectionUri,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                    arrayOf(candidate),
+                    null,
+                )?.use { it.count > 0 } == true
+            }.getOrDefault(true)
+        }
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+        put(MediaStore.MediaColumns.MIME_TYPE, safeMime)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = resolver.insert(collectionUri, values) ?: throw IOException("download insert failed")
+    try {
+        resolver.openOutputStream(uri)?.use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+        } ?: throw IOException("openOutputStream failed")
+        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+        resolver.update(uri, done, null, null)
+        return "Downloads/$displayName"
+    } catch (t: Throwable) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw t
     }
 }

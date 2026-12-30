@@ -43,7 +43,7 @@
   --text: #e8eaf0;
   --text-2: #c2c7d3;
   --muted: #8d95a8;
-  --dim: #5f6679;
+  --dim: #8d95a8;
   --accent: #ffb347;
   --accent-2: #ff8c00;
   --accent-wash: rgba(255, 179, 71, 0.12);
@@ -220,6 +220,7 @@ input::placeholder, textarea::placeholder { color: var(--dim); }
 .edit-panel[hidden] { display: none; }
 .file-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--bg-2); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
 .file-btn:hover { border-color: var(--accent); color: var(--accent); }
+.file-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .staged-ref { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--bg-2); }
 .staged-ref .hint { flex: 1 1 160px; overflow-wrap: anywhere; }
 .staged-ref button { min-height: 32px; padding: 4px 10px; font-size: 11.5px; }
